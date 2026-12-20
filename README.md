@@ -79,7 +79,7 @@ The standalone compiler checks each CPU C translation against its source before 
 
 ## Standalone compiler
 
-[Lispect 0.8](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable.
+[Lispect 0.9](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable.
 
 ```sh
 make bootstrap

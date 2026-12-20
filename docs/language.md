@@ -1,4 +1,4 @@
-# Lispect 0.8 language specification
+# Lispect 0.9 language specification
 
 Lispect is a statically typed Lisp. A file is one compilation unit. Sections 1–9 describe the first-order core and its optimized implementation. [Section 10](#10-managed-types-and-operations-in-02) adds typed closures, managed data and compiler I/O. The [verification rules](verification.md) are part of the specification.
 
