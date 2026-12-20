@@ -7,3 +7,6 @@ description = "A typed Lisp with executable contracts and native compilation"
 [profile.release]
 lto = "thin"
 strip = true
+
+[dependencies]
+rustyline = { version = "19.0.0", default-features = false, features = ["with-file-history"] }

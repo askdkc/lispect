@@ -63,38 +63,42 @@ fn params(form: &Form) -> Result<Params> {
         .collect()
 }
 
-fn builtin(name: &str) -> bool {
-    primitive(name).is_some()
-        || matches!(
-            name,
-            "if" | "let"
-                | "let*"
-                | "progn"
-                | "cond"
-                | "when"
-                | "unless"
-                | "fold"
-                | "quote"
-                | "list"
-                | "print"
-                | "quasiquote"
-                | "unquote"
-                | "defun"
-                | "defthm"
-                | "defmacro"
-                | "requires"
-                | "ensures"
-                | "decreases"
-                | "invariant"
-                | "implies"
-                | "and"
-                | "or"
-                | "="
-                | "/="
-                | "+"
-                | "-"
-                | "*"
-        )
+const SPECIAL: &[&str] = &[
+    "if",
+    "let",
+    "let*",
+    "progn",
+    "cond",
+    "when",
+    "unless",
+    "fold",
+    "quote",
+    "list",
+    "print",
+    "quasiquote",
+    "unquote",
+    "defun",
+    "defthm",
+    "defmacro",
+    "requires",
+    "ensures",
+    "decreases",
+    "invariant",
+    "implies",
+    "and",
+    "or",
+    "=",
+    "/=",
+    "+",
+    "-",
+    "*",
+];
+
+pub fn builtins() -> impl Iterator<Item = &'static str> {
+    SPECIAL
+        .iter()
+        .copied()
+        .chain(PRIMITIVES.iter().map(|p| p.0))
 }
 
 pub fn check(forms: &[Form]) -> Result<Program> {
@@ -111,7 +115,7 @@ pub fn check(forms: &[Form]) -> Result<Program> {
             return Err(form.error("missing definition name"));
         };
         let name = identifier(name)?;
-        if builtin(name) || !seen.insert(name) {
+        if builtins().any(|n| n == name) || !seen.insert(name) {
             return Err(form.error(format!("duplicate or built-in definition '{name}'")));
         }
         match def.atom() {
@@ -720,30 +724,36 @@ impl Checker<'_> {
 }
 
 fn primitive(name: &str) -> Option<(Op, &'static [Type], Type)> {
+    PRIMITIVES
+        .iter()
+        .find(|p| p.0 == name)
+        .map(|&(_, op, args, ret)| (op, args, ret))
+}
+
+pub const PRIMITIVES: &[(&str, Op, &[Type], Type)] = {
     use Op::*;
     use Type::*;
-    Some(match name {
-        "/" => (Div, &[I64, I64], I64),
-        "rem" => (Rem, &[I64, I64], I64),
-        "<" => (Lt, &[I64, I64], Bool),
-        "<=" => (Le, &[I64, I64], Bool),
-        ">" => (Gt, &[I64, I64], Bool),
-        ">=" => (Ge, &[I64, I64], Bool),
-        "not" => (Not, &[Bool], Bool),
-        "logand" => (BitAnd, &[I64, I64], I64),
-        "logior" => (BitOr, &[I64, I64], I64),
-        "logxor" => (BitXor, &[I64, I64], I64),
-        "shl" => (Shl, &[I64, I64], I64),
-        "shr" => (Shr, &[I64, I64], I64),
-        "cons" => (Cons, &[I64, List], List),
-        "car" => (Car, &[List], I64),
-        "cdr" => (Cdr, &[List], List),
-        "endp" => (Endp, &[List], Bool),
-        "length" => (Length, &[List], I64),
-        "assert" => (Assert, &[Bool], Unit),
-        "argc" => (Argc, &[], I64),
-        "arg-int" => (ArgInt, &[I64], I64),
-        "arg-int-or" => (ArgIntOr, &[I64, I64], I64),
-        _ => return None,
-    })
-}
+    &[
+        ("/", Div, &[I64, I64], I64),
+        ("rem", Rem, &[I64, I64], I64),
+        ("<", Lt, &[I64, I64], Bool),
+        ("<=", Le, &[I64, I64], Bool),
+        (">", Gt, &[I64, I64], Bool),
+        (">=", Ge, &[I64, I64], Bool),
+        ("not", Not, &[Bool], Bool),
+        ("logand", BitAnd, &[I64, I64], I64),
+        ("logior", BitOr, &[I64, I64], I64),
+        ("logxor", BitXor, &[I64, I64], I64),
+        ("shl", Shl, &[I64, I64], I64),
+        ("shr", Shr, &[I64, I64], I64),
+        ("cons", Cons, &[I64, List], List),
+        ("car", Car, &[List], I64),
+        ("cdr", Cdr, &[List], List),
+        ("endp", Endp, &[List], Bool),
+        ("length", Length, &[List], I64),
+        ("assert", Assert, &[Bool], Unit),
+        ("argc", Argc, &[], I64),
+        ("arg-int", ArgInt, &[I64], I64),
+        ("arg-int-or", ArgIntOr, &[I64, I64], I64),
+    ]
+};

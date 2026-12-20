@@ -28,49 +28,61 @@ pub fn possible_grid(forms: &[Form]) -> bool {
             .is_some_and(|f| f.head() == Some("defun") && contains(f, "fold") && contains(f, "shl"))
 }
 
+const SPECIAL: &[&str] = &[
+    "defkernel",
+    "lambda",
+    "function",
+    "funcall",
+    "fn",
+    "while",
+    "emits",
+];
+
+// Additional primitive signatures from the self-hosted compiler's builtins.
+pub const PRIMITIVES: &[(&str, &[&str], &str)] = &[
+    ("arg", &["i64"], "str"),
+    ("node", &["str"], "node"),
+    ("tag", &["node"], "str"),
+    ("set-tag!", &["node", "str"], "unit"),
+    ("size", &["node"], "i64"),
+    ("at", &["node", "i64"], "node"),
+    ("same-node?", &["node", "node"], "bool"),
+    ("push!", &["node", "node"], "unit"),
+    ("set-at!", &["node", "i64", "node"], "unit"),
+    ("join", &["node", "str"], "str"),
+    ("cat", &["str", "str"], "str"),
+    ("byte-at", &["str", "i64"], "i64"),
+    ("bytes", &["str"], "i64"),
+    ("slice", &["str", "i64", "i64"], "str"),
+    ("lower", &["str"], "str"),
+    ("decimal", &["i64"], "str"),
+    ("integer", &["str"], "i64"),
+    ("integer?", &["str"], "bool"),
+    ("read-file", &["str"], "str"),
+    ("write", &["str"], "unit"),
+    ("error", &["str"], "unit"),
+    ("gc", &[], "unit"),
+    ("gc-live", &[], "i64"),
+    ("gc-count", &[], "i64"),
+    ("probe-z3", &["str"], "str"),
+    ("root20", &["i64"], "i64"),
+    ("z3-query", &["str"], "str"),
+    ("native-build", &["str", "str", "str"], "unit"),
+    ("native-run", &["str", "i64"], "unit"),
+];
+
+pub fn builtins() -> impl Iterator<Item = &'static str> {
+    SPECIAL
+        .iter()
+        .copied()
+        .chain(PRIMITIVES.iter().map(|p| p.0))
+}
+
 pub fn needed(forms: &[Form]) -> bool {
     forms.iter().any(|form| {
-        matches!(
-            form.head(),
-            Some(
-                "defkernel"
-                    | "lambda"
-                    | "function"
-                    | "funcall"
-                    | "fn"
-                    | "while"
-                    | "emits"
-                    | "same-node?"
-                    | "node"
-                    | "tag"
-                    | "set-tag!"
-                    | "size"
-                    | "at"
-                    | "set-at!"
-                    | "push!"
-                    | "join"
-                    | "cat"
-                    | "byte-at"
-                    | "bytes"
-                    | "slice"
-                    | "lower"
-                    | "integer"
-                    | "integer?"
-                    | "decimal"
-                    | "arg"
-                    | "read-file"
-                    | "write"
-                    | "error"
-                    | "gc"
-                    | "gc-live"
-                    | "gc-count"
-                    | "native-build"
-                    | "native-run"
-                    | "z3-query"
-                    | "probe-z3"
-                    | "root20"
-            )
-        ) || form.atom() == Some("node")
+        form.head()
+            .is_some_and(|name| builtins().any(|n| n == name))
+            || form.atom() == Some("node")
             || matches!(&form.data, Datum::List(xs) if needed(xs))
     })
 }

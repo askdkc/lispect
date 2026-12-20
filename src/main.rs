@@ -6,10 +6,11 @@ mod ir;
 mod macros;
 mod native;
 mod reader;
+mod repl;
 
 use ir::{Error, Program, Result, Span};
 use std::fmt::Write as _;
-use std::io::{self, BufRead, IsTerminal, Read, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
@@ -91,22 +92,35 @@ fn describe(program: &Program, machine: bool) -> Result<()> {
             .collect::<Vec<_>>()
             .join(" ");
         let signature = format!("(defun {} ({args}) {})", f.name, f.ret.name());
-        if machine {
-            writeln!(
-                out,
-                "{{\"signature\":{},\"line\":{},\"requires\":{},\"ensures\":{},\"decreases\":{}}}",
-                json(&signature),
-                f.span.line,
+        write_signature(
+            &mut out,
+            machine,
+            &signature,
+            f.span,
+            [
                 f.requires.is_some(),
                 f.ensures.is_some(),
-                f.decreases.is_some()
-            )
-        } else {
-            writeln!(out, "{signature}")
-        }
-        .map_err(io_error)?;
+                f.decreases.is_some(),
+            ],
+        )?;
     }
     Ok(())
+}
+
+fn write_signature(
+    out: &mut impl Write,
+    machine: bool,
+    signature: &str,
+    span: Span,
+    [requires, ensures, decreases]: [bool; 3],
+) -> Result<()> {
+    if machine {
+        writeln!(out,
+            "{{\"signature\":{},\"line\":{},\"requires\":{requires},\"ensures\":{ensures},\"decreases\":{decreases}}}",
+            json(signature), span.line)
+    } else {
+        writeln!(out, "{signature}")
+    }.map_err(io_error)
 }
 
 fn summary(program: &Program, proofs: Option<usize>, machine: bool) -> Result<()> {
@@ -122,117 +136,6 @@ fn summary(program: &Program, proofs: Option<usize>, machine: bool) -> Result<()
     } else {
         writeln!(out, "typechecked {f} functions, {t} theorems, {s} expressions")
     }.map_err(io_error)
-}
-
-fn repl(machine: bool) -> Result<()> {
-    let stdin = io::stdin();
-    let interactive = stdin.is_terminal();
-    let mut input = stdin.lock();
-    let mut buffer = String::new();
-    let mut definitions: Vec<reader::Form> = Vec::new();
-    if interactive {
-        writeln!(io::stdout(), "Lispect 0.7.0   :help for commands").map_err(io_error)?;
-    }
-    loop {
-        if interactive {
-            let mut out = io::stdout().lock();
-            let prompt = if buffer.is_empty() {
-                "lispect> "
-            } else {
-                "     ... "
-            };
-            out.write_all(prompt.as_bytes()).map_err(io_error)?;
-            out.flush().map_err(io_error)?;
-        }
-        if input.read_line(&mut buffer).map_err(io_error)? == 0 {
-            reader::read(&buffer)?;
-            break;
-        }
-        match buffer.trim() {
-            ":quit" => break,
-            ":help" => writeln!(io::stdout(), ":quit   :verify   :describe   :reset   :help")
-                .map_err(io_error)?,
-            ":reset" => definitions.clear(),
-            ":verify" | ":describe" => {
-                if buffer.trim() == ":verify"
-                    || (hosted::needed(&definitions) && check::check(&definitions).is_err())
-                {
-                    let opts = Options {
-                        path: "<repl>",
-                        script_args: &[],
-                        output: None,
-                        verified: false,
-                        jobs: 1,
-                        no_interval: false,
-                        shared: false,
-                        batch: None,
-                    };
-                    if let Err(e) = hosted::run(
-                        &buffer.trim()[1..],
-                        &hosted::render(&definitions),
-                        &opts,
-                        machine,
-                    ) {
-                        report("<repl>", e, machine)
-                    }
-                    buffer.clear();
-                    continue;
-                }
-                let p = check::check(&definitions)?;
-                describe(&p, machine)?;
-            }
-            _ => {
-                let forms = match reader::read(&buffer) {
-                    Err(e) if e.code == "E_INCOMPLETE" => continue,
-                    other => other,
-                };
-                let apply = |forms: Vec<reader::Form>| -> Result<Vec<reader::Form>> {
-                    let mut next = definitions.clone();
-                    // Replacement re-checks every prior dependent definition.
-                    // Forget old script expressions, including their effects.
-                    for form in &forms {
-                        if is_definition(form) {
-                            if let Some(name) = form.list()?.get(1).and_then(|v| v.atom()) {
-                                next.retain(|f| f.list().unwrap()[1].atom() != Some(name));
-                            }
-                        }
-                    }
-                    next.extend(forms);
-                    if next.iter().any(|f| f.head() == Some("defthm"))
-                        || (hosted::needed(&next) && check::check(&next).is_err())
-                    {
-                        let opts = Options {
-                            path: "<repl>",
-                            script_args: &[],
-                            output: None,
-                            verified: false,
-                            jobs: 1,
-                            no_interval: false,
-                            shared: false,
-                            batch: None,
-                        };
-                        hosted::run("eval", &hosted::render(&next), &opts, machine)?;
-                        next.retain(is_definition);
-                        return Ok(next);
-                    }
-                    let p = check::check(&next)?;
-                    eval::run(&p, &[], true)?;
-                    next.retain(is_definition);
-                    Ok(next)
-                };
-                match forms.and_then(apply) {
-                    Ok(next) => definitions = next,
-                    Err(e) => report("<repl>", e, machine),
-                }
-            }
-        }
-        buffer.clear();
-    }
-    Ok(())
-}
-
-fn is_definition(f: &reader::Form) -> bool {
-    matches!(f.head(), Some("defun" | "defthm" | "defmacro"))
 }
 
 struct Options<'a> {
@@ -336,7 +239,7 @@ fn dispatch(mut args: &[String], machine: bool, file: &mut String) -> Result<()>
                 .map_err(io_error)
         }
         "--help" | "-h" | "help" => return writeln!(io::stdout(), "{HELP}").map_err(io_error),
-        "repl" if args.len() <= 1 => return repl(machine),
+        "repl" if args.len() <= 1 => return repl::run(machine),
         "repl" => return Err(usage("repl takes no arguments")),
         "run" | "eval" | "build" | "check" | "describe" | "verify" | "emit-c" | "emit-metal"
         | "optimize" | "emit-kernel" | "emit-proof" | "emit-metal-host" | "asm" => {

@@ -86,7 +86,7 @@ The claim holds for every pure, total callback of this type. The [full example](
 Use this entry point for the interactive REPL, the legacy interpreter, assembly inspection and structured diagnostics. Its Cargo build embeds the same Lispect compiler. Both CLIs run the same Lispect verification and parallelization code.
 
 ```sh
-cargo build --release --offline
+cargo build --release --locked
 export PATH="$PWD/target/release:$PATH"
 
 lispect eval '(+ 20 22)'
@@ -142,7 +142,24 @@ Errors go to stderr with one-based line and column, or zeros for a tool error wi
 lispect repl
 ```
 
-Enter complete forms or continue them across lines. Redefining a function rechecks earlier definitions that depend on it. An invalid redefinition leaves the last working definitions available. Use `:describe` for signatures, `:verify` for stored definitions, `:reset` to clear them and `:quit` to exit. The REPL recovers from individual errors. For a pass/fail process in CI, use a file command.
+Press **Tab** to complete built-ins, names defined in this session and commands such as `:describe`. Press Tab twice to list alternatives. Use **↑** and **↓** to recall entries, **Ctrl-R** to search history and **Ctrl-C** to cancel the current input. A multiline form is one editable entry.
+
+The REPL can infer parameter and return types for `defun`. Try these forms one at a time.
+
+```lisp
+(defun square (x) (* x x))
+(square 6)                       ; 36
+(defun identity (x) x)
+(identity 42)                    ; 42
+(identity "hello")               ; hello
+:describe
+```
+
+Multiplication fixes the type of `x` and the result of `square` to `i64`. For `identity`, `:describe` shows `(defun identity ((x ?1)) ?1)`. The two occurrences of `?1` mean that each call returns the same type it receives. Each call is checked before execution. Source files and `lispect eval` still require explicit signatures.
+
+Use `:verify` to check stored definitions. Give any remaining generic functions concrete types first. A failed redefinition leaves the previous definitions available. Use `:reset` to clear definitions and `:quit` or **Ctrl-D** to exit.
+
+The terminal saves up to 1,000 entries in `~/.lispect_history` on exit. Start a submission with a space to keep it out of history. Recalling a definition requires submitting it again. Piped input never reads or writes history. The REPL recovers from individual errors. For a pass/fail process in CI, use a file command.
 
 ### More examples
 
@@ -180,6 +197,7 @@ On the 0.1 optimized first-order path on an Apple M6, the verified 100-million-i
 ## Development checks
 
 ```sh
+cargo fetch --locked
 cargo fmt --all -- --check
 cargo clippy --offline --all-targets -- -D warnings
 cargo test --offline
