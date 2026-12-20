@@ -18,6 +18,13 @@
 (let ((f (make-graph)))
   (gc)
   (assert (= (funcall f) "after!::999")))
+; A newly allocated argument must survive collection in the next iteration.
+; Each closure retains a node from the previous frame contents.
+(defun retain ((n i64) (x node) (f (fn () str))) str
+  (gc)
+  (if (= n 0) (cat (tag x) (funcall f))
+    (retain (- n 1) (node (decimal n)) (lambda () str (tag x)))))
+(assert (= (retain 3000 (node "start") (lambda () str "unused")) "12"))
 (gc)
 (assert (= (gc-live) 0))
 (print "collector stress passed")

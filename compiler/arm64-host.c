@@ -40,7 +40,8 @@ static void rt_ensures(void) { die("ensures failed"); }
     X(1, showunit) X(1, assert) X(0, argc) X(1, arg) \
     X(1, argint) X(2, argor) X(1, read) X(0, gc) \
     X(0, live) X(0, cycles) X(1, root20) X(1, z3) \
-    X(1, probe) X(3, build) X(2, run) X(1, error) X(5, assemble) X(3, step) X(0, isarm)
+    X(1, probe) X(3, build) X(2, run) X(1, error) X(5, assemble) X(3, step) X(0, isarm) \
+    X(2, process) X(2, console) X(3, location)
 #define A0(k) static void rt_##k(V *d) { *d = p_##k(); }
 #define A1(k) static void rt_##k(V *d, V *a) { *d = p_##k(*a); }
 #define A2(k) static void rt_##k(V *d, V *a, V *b) { *d = p_##k(*a,*b); }

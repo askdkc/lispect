@@ -22,7 +22,7 @@ encoders, packed workspace and Mach-O writer remain outside the formal proofs.
 4. Have the checker extract selected definitions from the same compiler source, add the input conditions in [domains.sexp](../proof/domains.sexp) and append [laws.lisp](../proof/laws.lisp). Inspect the assembled proof unit at `target/selfhost/proof/helpers.lisp`. A third field on a domain row supplies an output obligation, never an assumed result.
 5. Have the candidate verify the proof unit and the graph, loop and I/O examples. Run [the semantic checks](../proof/semantics.lisp) on the C runtime and validate a four-worker solid model. The Make target promotes the candidate only after each command succeeds.
 
-The 0.8 checkout has 414 named definitions, 33 lambdas and 20,062 expression judgements in each checked self-translation. The separate solver pass on 29 extracted helpers and nine explicit theorems discharges 222 obligations, including safety and domain checks. Counts can change with source edits.
+The 0.8 checkout has 469 named definitions, 50 lambdas and 23,959 expression judgements in each checked self-translation. The separate solver pass on 29 extracted helpers and nine explicit theorems discharges 222 obligations, including safety and domain checks. Counts can change with source edits.
 
 For an [interval specialization](intervals.md) the compiler validates the initial source, checks the algorithmic rewrite with Z3 and structural checks, then checks the C translation against the guarded replacement. Word-frame checks are enabled only for the proved worker. The fallback is generated with full-width slots. The width adapter is shared by the generator and validator and remains trusted. `make self-verify` exercises the transformation, rechecks the GPU kernel, and tests the complete input range of the narrow square-root helper.
 
@@ -40,6 +40,7 @@ The translation checker recognizes the standalone backend’s C templates, inclu
 | --- | --- |
 | Atom and literal | Nearest binding, signed integer or Boolean encoding, every decoded octal string byte |
 | Call | Callee, arity, operand types and order, result type and location |
+| Tail recursion | Direct self-call in tail position, no postcondition, staged arguments, traced parameter area, scratch clear and jump back before the precondition |
 | Branch | Test, both arms, their common result location, and the join |
 | Loop | Initial values, loop guard, body, accumulator write and increment for folds, or repeated guard and break for `while` |
 | Binding and sequence | Scope extension, result escaping the scope and exact range of cleared temporary roots |
@@ -50,7 +51,7 @@ The translation checker recognizes the standalone backend’s C templates, inclu
 
 For [numeric stack frames](shared.md), the checker independently checks the leaf operations, scalar signatures, frame extent and direct return. Shared library wrappers are added after that check.
 
-The relation checks all branches syntactically, including errors and calls that do not run in a successful bootstrap. Its rules treat corresponding primitive calls as having the same behavior. For instance, mapping `native-build` to `p_build` checks the arguments at the call site. It does not prove the C implementation of `p_build` or the OS filesystem semantics. The input to the C checker uses the standalone header include. The optional Rust CLI can subsequently inline the runtime header. This substitution and the legacy Rust serial code generator are outside the validator.
+The relation checks all branches syntactically, including errors and calls that do not run in a successful bootstrap. Its rules treat corresponding primitive calls as having the same behavior. For instance, mapping `native-build` to `p_build` checks the arguments at the call site. It does not prove the C implementation of `p_build` or the OS filesystem semantics. The input to the C checker uses the standalone header include.
 
 ## Source-level theorems
 

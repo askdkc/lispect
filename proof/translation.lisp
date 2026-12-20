@@ -139,6 +139,8 @@
     (argc p_argc i64) (arg p_arg str i64) (arg-int p_argint i64 i64)
     (native-assemble p_assemble bool str str str str (fn (i64) i64))
     (native-step p_step i64 i64 i64 i64) (native-arm64? p_isarm bool)
+    (run-process p_process node node str) (console p_console str str str)
+    (diagnostic-at p_location unit str i64 bool)
     (native-run p_run unit str i64) (native-build p_build unit str str str)
     (probe-z3 p_probe str str) (root20 p_root20 i64 i64) (z3-query p_z3 str str) (read-file p_read str str))"))
 (defun register ((idx node) (forms node)) unit
@@ -221,14 +223,14 @@
   (if (= lo (number k)) (assert true)
     (consume k (surround "clear(s+" (decimal lo)
       (surround "," (decimal (- (number k) lo)) ");")))))
-(defun derive-seq ((k node) (x node) (i i64)) node
+(defun derive-seq ((k node) (x node) (i i64) (tail node)) node
   (demand (< i (size x)) "empty sequence")
   (fold (j i (- (size x) 1)) (unused 0)
     (let* ((lo (number k))) (judge k (at x j)) (drop-range k lo) 0))
-  (judge k (at x (- (size x) 1))))
+  (judge-at k (at x (- (size x) 1)) tail))
 (defun bind-loc ((k node) (key str) (v node)) unit
   (push! (env k) (pair key v)))
-(defun derive-let ((k node) (x node)) node
+(defun derive-let ((k node) (x node) (tail node)) node
   (let* ((old (env k)) (dst (reserve k "?")) (base (number k)) (bindings (at x 1)))
     (let* ((inner (copy-env old)))
     (fold (i 0 (size bindings)) (unused 0)
@@ -237,21 +239,21 @@
         (push! inner (pair (part b 0) (judge k (at b 1))))
         (if (= (op-name x) "let*") (set-at! k 2 inner) (assert true)) 0))
     (set-at! k 2 inner))
-    (let* ((v (derive-seq k x 2)))
+    (let* ((v (derive-seq k x 2 tail)))
       (set-at! k 2 old) (assign k dst (tag v)) (drop-range k base)
       (pair (tag dst) (node (ty v))))))
-(defun derive-if ((k node) (x node) (i i64)) node
+(defun derive-if ((k node) (x node) (i i64) (tail node)) node
   ; i=0 for a direct if. Positive indices walk cond without expanding it.
   (let* ((branch (if (= i 0) x (at x i))))
     (if (and (> i 0) (= (+ i 1) (size x)))
-      (progn (demand (= (part branch 0) "else") "missing final else") (derive-seq k branch 1))
+      (progn (demand (= (part branch 0) "else") "missing final else") (derive-seq k branch 1 tail))
       (let* ((test (judge k (at branch (if (= i 0) 1 0)))))
         (typed test "bool")
         (consume k (surround "if(" (tag test) ".n){"))
-        (let* ((yes (if (= i 0) (judge k (at x 2)) (derive-seq k branch 1)))
+        (let* ((yes (if (= i 0) (judge-at k (at x 2) tail) (derive-seq k branch 1 tail)))
                (dst (reserve k (ty yes))))
           (assign k dst (tag yes)) (consume k "}else{")
-          (let* ((no (if (= i 0) (judge k (at x 3)) (derive-if k x (+ 1 i)))))
+          (let* ((no (if (= i 0) (judge-at k (at x 3) tail) (derive-if k x (+ 1 i) tail))))
             (typed no (ty yes)) (assign k dst (tag no)) (consume k "}") dst))))))
 (defun derive-fold ((k node) (x node)) node
   (let* ((r (at x 1)) (a (at x 2)) (old (env k))
@@ -266,7 +268,7 @@
                     (surround (tag hi) ".n;" (cat (tag idx) ".n++){"))))
     (set-at! k 2 (copy-env old))
     (bind-loc k (part r 0) idx) (bind-loc k (part a 0) sum)
-    (let* ((step (derive-seq k x start)))
+    (let* ((step (derive-seq k x start (node ""))))
       (typed step (ty sum)) (assign k sum (tag step)) (consume k "}")
       (set-at! k 2 old) sum))))))
 (defun derive-while ((k node) (x node)) node
@@ -279,13 +281,14 @@
         (demand (and (= (size first) 2) (= (part (at x 3) 0) "decreases")
                      (= (size (at x 3)) 2)) "loop annotation shape")
         (assert true))
-      (derive-seq k x (if annotated 4 2)))
+      (derive-seq k x (if annotated 4 2) (node "")))
     (consume k "}") (derive k "unit" "num(0)")))
-(defun derive-bool ((k node) (x node) (all bool)) node
+(defun derive-bool ((k node) (x node) (all bool) (tail node)) node
   (let* ((dst (derive k "bool" (if all "num(1)" "num(0)"))))
     (fold (i 1 (size x)) (unused 0)
       (consume k (surround (if all "if(" "if(!") (tag dst) ".n){"))
-      (let* ((v (judge k (at x i)))) (typed v "bool") (assign k dst (tag v)))
+      (let* ((v (judge-at k (at x i) (if (= i (- (size x) 1)) tail (node "")))))
+        (typed v "bool") (assign k dst (tag v)))
       (consume k "}") 0) dst))
 (defun derive-ring ((k node) (x node) (sum bool)) node
   (fold (i 1 (size x)) (v (derive k "i64" (if sum "num(0)" "num(1)")))
@@ -333,7 +336,7 @@
     (let* ((rhs (cat (if (= t "str") "p_streq(" "p_eq(")
                     (surround (tag lhs) "," (cat (tag rhs) ")")))))
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
-(defun derive-call ((k node) (x node)) node
+(defun derive-call ((k node) (x node) (tail node)) node
   (let* ((binding (find-signature (book k) (part x 0))))
     (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
@@ -344,8 +347,18 @@
         (let* ((v (judge k (at x (+ i 1)))))
           (typed v (if prim (type-of (at sig (+ i 3))) (type-of (at (at (at sig 2) i) 1))))
           (push! args v) 0))
-      (derive k ret (surround id "("
-        (cat (if prim (join args ",") (cat "num(0)," (vector-text args))) ")"))))))
+      (if (= id (tag tail))
+        (let ((first (number k)))
+          ; Each argument must be preserved before any parameter is replaced.
+          (fold (j 0 arity) (n 0)
+            (derive k (ty (at args j)) (part args j)) 0)
+          (consume k "a=next;")
+          (fold (j 0 arity) (n 0)
+            (consume k (surround "a[" (decimal j) (surround "]=" (slot (+ first j)) ";"))) 0)
+          (drop-range k 0) (consume k "goto tail;")
+          (push! tail x) (reserve k ret))
+        (derive k ret (surround id "("
+          (cat (if prim (join args ",") (cat "num(0)," (vector-text args))) ")")))))))
 (defun oct ((s str) (i i64)) i64
   (let* ((n (- (byte-at s i) 48)))
     (demand (and (>= n 0) (< n 8)) "expected octal digit") n))
@@ -369,7 +382,7 @@
       (if pre
         ".n)LP_FAIL(lit(\"\\162\\145\\161\\165\\151\\162\\145\\163\\040\\146\\141\\151\\154\\145\\144\"));"
         ".n)LP_FAIL(lit(\"\\145\\156\\163\\165\\162\\145\\163\\040\\146\\141\\151\\154\\145\\144\"));")))))
-(defun checked-body ((k node) (x node) (start i64)) node
+(defun checked-body ((k node) (x node) (start i64) (tail node)) node
   (let* ((pos (node (decimal start))) (post (node "")))
     (while (let* ((op (op-name (at x (number pos)))))
              (or (= op "ensures") (= op "requires") (= op "emits") (= op "decreases")))
@@ -378,7 +391,7 @@
               ((= (op-name c) "ensures") (push! post c))
               (else (assert true)))
         (tick pos)))
-    (let* ((v (derive-seq k x (number pos))))
+    (let* ((v (derive-seq k x (number pos) (if (= (size post) 0) tail (node "")))))
       (if (> (size post) 0)
         (progn (bind-loc k "result" v) (checked-guard k (at post 0) false))
         (assert true))
@@ -493,15 +506,16 @@
     sum))
 
 
-(defun judge ((k node) (x node)) node
+(defun judge ((k node) (x node)) node (judge-at k x (node "")))
+(defun judge-at ((k node) (x node) (tail node)) node
   (tick (at (book k) 3))
   (let* ((key (tag x)))
     (cond ((= key "(")
            (let* ((op (op-name x)))
              (let* ((mac (find-last (at (book k) 4) op)))
-             (cond ((> (size mac) 0) (judge k (instantiate k (at mac 0) x)))
+             (cond ((> (size mac) 0) (judge-at k (instantiate k (at mac 0) x) tail))
                    ((= (size x) 0) (derive k "list" "num(0)"))
-                   ((or (= op "let*") (= op "let")) (derive-let k x))
+                   ((or (= op "let*") (= op "let")) (derive-let k x tail))
                    ((= op "function")
                     (let* ((b (find-signature (book k) (part x 1))) (sig (at b 1)))
                       (demand (= (op-name sig) "defun") "expected function")
@@ -512,31 +526,31 @@
                      (if (= (ty v) "unit") v (derive-print k v))))
                    ((= op "implies")
                     (derive-if k (include-one (include-one (include-one (pair "(" (node "if"))
-                      (at x 1)) (at x 2)) (node "true")) 0))
+                      (at x 1)) (at x 2)) (node "true")) 0 tail))
                    ((or (= op "when") (= op "unless"))
                     (let* ((test (judge k (at x 1))))
                       (typed test "bool")
                       (consume k (surround (if (= op "when") "if(" "if(!") (tag test) ".n){"))
-                      (derive-seq k x 2) (consume k "}") (derive k "unit" "num(0)")))
+                      (derive-seq k x 2 tail) (consume k "}") (derive k "unit" "num(0)")))
                    ((and (= op "-") (= (size x) 2))
-                    (derive-call k (include-one (include-one (pair "(" (node "-")) (node "0")) (at x 1))))
+                    (derive-call k (include-one (include-one (pair "(" (node "-")) (node "0")) (at x 1)) (node "")))
                    ((= op "/=") (derive-eq k x))
                    ((= op "list") (derive-list k x 1))
                    ((= op "quote") (derive-list k (at x 1) 0))
                    ((and (= op "progn") (= (size x) 1)) (derive k "unit" "num(0)"))
-                   ((= op "if") (demand (= (size x) 4) "if arity") (derive-if k x 0))
-                   ((= op "cond") (derive-if k x 1))
-                   ((= op "and") (derive-bool k x true))
-                   ((= op "or") (derive-bool k x false))
+                   ((= op "if") (demand (= (size x) 4) "if arity") (derive-if k x 0 tail))
+                   ((= op "cond") (derive-if k x 1 tail))
+                   ((= op "and") (derive-bool k x true tail))
+                   ((= op "or") (derive-bool k x false tail))
                    ((= op "while") (derive-while k x))
                    ((= op "fold") (derive-fold k x))
-                   ((= op "progn") (derive-seq k x 1))
+                   ((= op "progn") (derive-seq k x 1 tail))
                    ((= op "lambda") (derive-lambda k x))
                    ((= op "funcall") (derive-apply k x))
                    ((= op "=") (derive-eq k x))
                    ((= op "+") (derive-ring k x true))
                    ((= op "*") (derive-ring k x false))
-                   (else (derive-call k x))))))
+                   (else (derive-call k x tail))))))
           ((= key "nil") (derive k "list" "num(0)"))
           ((= key "\"") (derive-string k (part x 0)))
           ((= key "true") (derive k "bool" "num(1)"))
@@ -551,21 +565,28 @@
 ; call sites. The entry derivation checks the top-level effect and unit return.
 (defun prove-function ((idx node) (key str) (ps node) (ret str) (x node) (start i64) (scope node)) unit
   (let* ((body (find-last (at idx 1) key)) (cursor (copy-env body))
-         (k (include-one (include-one (pair "0" idx) cursor) scope)))
+         (k (include-one (include-one (pair "0" idx) cursor) scope))
+         (tail (node (if (= start 4) key "")))
+         (looping (and (> (size body) 2) (begins (part body 1) "V *next="))))
     (demand (> (size body) 0) "missing body")
     (demand (= (part (at idx 0) (number idx)) key) (cat "prototype mismatch " key))
     (tick idx)
-    (set-tag! cursor "1")
+    (set-tag! cursor (if looping "3" "1"))
     (fold (i 0 (size ps)) (unused 0)
       (let* ((p (at ps i)))
         (demand (= (size p) 2) "parameter shape")
         (bind-loc k (part p 0) (pair (surround "a[" (decimal i) "]") (node (type-of (at p 1))))) 0))
-    (let* ((v (if (= key "entry") (derive-seq k x start) (checked-body k x start))))
+    (let* ((v (if (= key "entry") (derive-seq k x start (node "")) (checked-body k x start tail))))
       (tick (at idx 7)) (typed v ret)
+      (demand (= looping (> (size tail) 0)) "tail entry mismatch")
+      (when looping
+        (demand (and (= (part body 1) (surround "V *next=s+" (tag k) ";"))
+                     (= (part body 2) "tail:;")) "invalid tail parameter area")
+        (set-tag! k (decimal (+ (number k) (size ps)))))
       (let* ((stack (begins (part body 0) (cat (header key) "{V s["))))
         (if stack
           (progn
-            (demand (and (= start 4) (= (op-name x) "defun") (<= (number k) 256)
+            (demand (and (not looping) (= start 4) (= (op-name x) "defun") (<= (number k) 256)
                          (or (= ret "bool") (= ret "i64"))) "invalid stack frame")
             (fold (i 0 (size ps)) (n 0)
               (let ((t (part (at ps i) 1)))

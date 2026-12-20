@@ -5,7 +5,7 @@
 There is **no end-to-end universal proof** that every Lispect program compiles to a semantically equivalent native executable. Three distinct results are available.
 
 1. The standalone compiler now requires a derivation for the actual C emitted on every successful compilation. The compiler fails before returning C to the driver on a mismatch. This check covers the optimized worker and launcher as well as sequential functions.
-2. A [Lispect proof program](../proof/semantics.lisp) sends verification conditions and constrained Horn clauses to Z3. There are 54 symbolic local checks and one unbounded reachability check. Each local premise must be satisfiable and the negation of its conclusion must be unsatisfiable under that premise. The Horn query also demands a reachable buffered state.
+2. A [Lispect proof program](../proof/semantics.lisp) sends verification conditions and constrained Horn clauses to Z3. There are 55 symbolic local checks and one unbounded reachability check. Each local premise must be satisfiable and the negation of its conclusion must be unsatisfiable under that premise. The Horn query also demands a reachable buffered state.
 3. The [compiler-specific proof unit](self-verification.md) separately discharges 222 obligations over extracted helper definitions.
 
 A complete result would have to establish the connection between the first two items for arbitrary source and C executions. Translation validation checks the syntax of a derivation. It does not mechanically establish soundness of that derivation system against C semantics.
@@ -27,13 +27,13 @@ target/selfhost/lispect emit-c --jobs 4 bench/solid/volume.lisp > target/solid.c
 target/selfhost/proof/validate bench/solid/volume.lisp target/solid.c 4
 ```
 
-The validation kernel is maintained in [proof/translation.lisp](../proof/translation.lisp) and embedded in [compiler/lispect.lisp](../compiler/lispect.lisp) to retain single-file bootstrapping. Use `make sync-kernel` after changing it. `make check-kernel` rejects drift. The optional Rust serial compiler is a separate backend outside this gate. The combined CLI selects the standalone path with `--hosted`.
+The validation kernel is maintained in [proof/translation.lisp](../proof/translation.lisp) and embedded in [compiler/lispect.lisp](../compiler/lispect.lisp) to retain single-file bootstrapping. Use `make sync-kernel` after changing it. `make check-kernel` rejects drift.
 
 ## Formal statements and boundaries
 
 ### Frame and control
 
-Let `F` be an arbitrary frame array and `k` the first free slot. Writing the next value at `k` leaves every earlier location unchanged. Clearing the half-open interval `[k,stop)` leaves every other location unchanged. The rules also check capture extension, operand exchange, branch joins and return through a fresh location.
+Let `F` be an arbitrary frame array and `k` the first free slot. Writing the next value at `k` leaves every earlier location unchanged. Clearing the half-open interval `[k,stop)` leaves every other location unchanged. The rules also check capture extension, operand exchange, branch joins and return through a fresh location. For a tail jump, the frame model checks that a staged argument copied into a disjoint parameter area survives clearing the temporary slots. The [translation tests](../tests/translation.lisp) independently mutate the area offset, argument copies, clear range and jump.
 
 An observation is a status, value and world. The three modeled statuses are return, error and a finite suspended prefix. The world is abstract and may include effects. For an arbitrary continuation, the checks compare returning a direct value with reading that value from a saved slot. Separate equations cover selected branches, short circuiting, loop guard failure, break and one iteration.
 
@@ -84,5 +84,5 @@ A real counterexample motivated the runtime change. Given a pipe, `write` of `pa
 
 ## Negative tests
 
-The [integration tests](../tests/cli.rs) corrupt both a compiler producer and separate C translations. They also change the runtime add operator, omit traversal of a label, omit a flush, corrupt the abstract GC transition, break a partition endpoint and drop pending bytes in the Horn model. These are checks on the sensitivity of the proof workflow. They do not replace the missing source-to-machine refinement proof.
+The [integration tests](../tests/translation.lisp) corrupt both a compiler producer and separate C translations. They also change the runtime add operator, omit traversal of a label, omit a flush, corrupt the abstract GC transition, break a partition endpoint and drop pending bytes in the Horn model. These are checks on the sensitivity of the proof workflow. They do not replace the missing source-to-machine refinement proof.
 

@@ -7,7 +7,7 @@ Lispect is a small, statically typed Lisp for coding agents and the people revie
 ## Direct ARM64 self-hosting
 
 The [Apple silicon compiler](docs/arm64.md) can rebuild itself from one Lisp
-file with no Rust, Cargo, Clang or external signer. In the macOS binary
+file without Clang or an external signer. In the macOS binary
 archive, run the following from the extracted folder.
 
 ```sh
@@ -71,15 +71,15 @@ On a Mac with Metal access the last command prints `36046920`. [Kernel language 
 
 ## Checking the compiler
 
-Run `make self-verify` from the project root with Clang, Make and Z3. It checks two generations of the compiler's sequential C translation, proves nine theorems about selected compiler code and verifies programs using mutable graphs, general loops and I/O. No Rust installation is needed for this target.
+Run `make self-verify` from the project root with Clang, Make and Z3. It checks two generations of the compiler's sequential C translation, proves nine theorems about selected compiler code and verifies programs using mutable graphs, general loops and I/O.
 
 [Self-verification scope](docs/self-verification.md) · [Translation checker](proof/translation.lisp) · [Compiler theorems](proof/laws.lisp)
 
-The standalone compiler checks each CPU C translation against its source before publishing or executing the output. The [semantic checks](docs/preservation.md) include 55 obligations for frames, control, reductions, collector graphs, streams and selected runtime primitives. The solver checks 222 obligations over 29 source helpers with [explicit input conditions](proof/domains.sexp). A general proof of correctness for the whole compiler remains open.
+The standalone compiler checks each CPU C translation against its source before publishing or executing the output. The [semantic checks](docs/preservation.md) include 56 obligations for frames, control, reductions, collector graphs, streams and selected runtime primitives. The solver checks 222 obligations over 29 source helpers with [explicit input conditions](proof/domains.sexp). A general proof of correctness for the whole compiler remains open.
 
 ## Standalone compiler
 
-[Lispect 0.8](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable. Rust and Cargo are optional.
+[Lispect 0.8](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable.
 
 ```sh
 make bootstrap
@@ -105,13 +105,13 @@ Here is one property the verifier can prove without knowing what `f` computes.
 
 The claim holds for every pure, total callback of this type. The [full example](examples/higher-order.lisp) also applies a closure that captures an offset. The [deliberately false example](examples/rejected/callback.lisp) produces a counterexample with a callback input and output.
 
-## Optional combined CLI
+## Command line
 
-Use this entry point for the interactive REPL, the legacy interpreter, assembly inspection and structured diagnostics. Its Cargo build embeds the same Lispect compiler. Both CLIs run the same Lispect verification and parallelization code.
+The [REPL](compiler/repl.lisp) ships inside both compiler builds. Start it with `lispect` or `lispect repl`. On Apple silicon you can use `make arm64` and add `target/arm64` to PATH. For the portable build, use the following commands.
 
 ```sh
-cargo build --release --locked
-export PATH="$PWD/target/release:$PATH"
+make bootstrap
+export PATH="$PWD/target/selfhost:$PATH"
 
 lispect eval '(+ 20 22)'
 lispect examples/clamp.lisp 140
@@ -158,7 +158,7 @@ This intentionally fails. A signed integer cannot increase past its maximum.
 {"ok":false,"file":"examples/rejected/overflow.lisp","line":2,"column":1,"code":"E_PROOF","message":"strictly-larger: theorem (counterexample to obligation: x=9223372036854775807)"}
 ```
 
-Errors go to stderr with one-based line and column, or zeros for a tool error without a source position. Successful `check` and `verify` summaries go to stdout. The `obligations` field is `null` for typechecking alone. Script stdout belongs to the program. File commands exit with 0 on success or 1 on error.
+Compiler errors go to stderr. JSON diagnostics identify the containing top-level form by line and use column 1. Tool errors without a source position use zeros. Successful `check` and `verify` summaries go to stdout. The `obligations` field is `null` for typechecking alone. Script stdout belongs to the program. File commands exit with 0 on success or 1 on error.
 
 ### Interactive work
 
@@ -202,11 +202,11 @@ The terminal saves up to 1,000 entries in `~/.lispect_history` on exit. Start a 
 
 Use `-` for standard input. With `run`, all tokens after the file name become program arguments. A plain script enforces runtime contracts. A `defthm` automatically requires a whole-file proof before execution or compilation. Use `--verified` before the file to enforce that requirement even when a file has no theorems.
 
+[Direct tail recursion](docs/language.md#direct-tail-recursion) reuses one frame in both the C and ARM64 backends when the function has no `ensures` clause. Each iteration checks `requires` against the new arguments.
+
 ## Implementation and boundaries
 
 In [the compiler](compiler/lispect.lisp), `verify-all` checks functions, claims and script expressions. `symbolic` interprets expressions under path conditions. `apply-symbolic` handles concrete and unknown callbacks. `reduction` and `parallel-fold` select eligible loops and generate their worker, partition and merge code. The [C runtime](compiler/lispect.h) provides the tracing collector, Z3 process transport, primitive operations and thread launch/join.
-
-The optional combined CLI keeps the Rust [interpreter](src/eval.rs) and [serial backend](src/native.rs) for ordinary first-order programs. `--verified`, `verify`, theorem-bearing builds, closures and `--jobs N` with N greater than one select Lispect. Use `--hosted` after a command to select it explicitly.
 
 Proofs trust the translation and Z3, with no independently checked Lean proof term. Verification covers explicit claims and modeled safety properties. List proofs track lengths and treat elements read with `car` as arbitrary. Mutual recursion and strict `arg-int` are outside the proof fragment. See the [verification guide](docs/verification.md) for the full limits.
 
@@ -221,10 +221,13 @@ On the 0.1 optimized first-order path on an Apple M6, the verified 100-million-i
 ## Development checks
 
 ```sh
-cargo fetch --locked
-cargo fmt --all -- --check
-cargo clippy --offline --all-targets -- -D warnings
-cargo test --offline
+make test
+make test-arm64  # Apple silicon
+make self-verify
 ```
 
-The optional Rust tests require Z3 and Clang. Use `make test-hosted` after bootstrap to exercise the standalone compiler without Cargo. Integration tests run scripts, compile native binaries, compare their results and failures, and check that rejected builds leave existing artifacts untouched.
+`make test` builds the compiler and runs the [Lispect suite](tests/suite.lisp). It requires Make, Clang, Z3 and Python 3 for the [ctypes client](tests/shared.py). On macOS, the Metal host tests also use the system frameworks. The suite exercises the REPL, CLI, compiler rebuilds, proofs, translation checker, Metal, interval optimizations and shared libraries. Run `make test-hosted` after `make bootstrap` for a quick check of the portable compiler.
+
+## License
+
+[MIT](LICENSE) © 2026 dkc

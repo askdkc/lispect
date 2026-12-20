@@ -40,6 +40,17 @@
       (cat f "(declare-const j Int)
         (define-fun swap () Frame (save (save s i (get s j)) j (get s i)))")
       "(distinct i j)" "(and (= (get swap i) (get s j)) (= (get swap j) (get s i)))")
+    ; The range [k,stop) holds the staged arguments. The destination starts
+    ; at or beyond stop, so clearing the scratch slots cannot erase it.
+    (lemma "frame/tail argument survives scratch clear"
+      (cat f "(declare-const base Int)
+        (define-fun next ((j Int)) V
+          (ite (and (<= base j) (< j (+ base (- stop k))))
+               (get s (+ k (- j base))) (get s j)))
+        (define-fun resume ((j Int)) V
+          (ite (and (<= 0 j) (< j stop)) zero (next j)))")
+      "(and (<= 0 k) (<= stop base) (<= 0 i) (< i (- stop k)))"
+      "(= (resume (+ base i)) (get s (+ k i)))")
     (lemma "frame/closure capture vector extension"
       (cat f "(declare-const captures Frame) (declare-const from (Array Int Int))
         (define-fun c1 () Frame (save captures k (get s (select from k))))")
@@ -391,7 +402,7 @@
                      (progn (assert (= (tag (at lines (- i 1)))
                              (if (prefix? s "        ") "        publish_stdout();" "    publish_stdout();")))
                             (+ n 1)) n)))))
-    (assert (= forks 3)))
+    (assert (= forks 4)))
   (print "runtime interface checks passed"))
 
 (let ((lines (lines-of (read-file (arg 0)))))

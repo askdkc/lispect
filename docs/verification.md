@@ -2,7 +2,7 @@
 
 For a `defkernel` module use [the Metal verification rules](metal.md#what-the-checker-establishes).
 
-The [self-hosted compiler](self-hosting.md) implements verification in Lispect. After `make bootstrap`, use `target/selfhost/lispect verify FILE`. Both the standalone and combined CLIs require `z3` on PATH for proofs.
+The [self-hosted compiler](self-hosting.md) implements verification in Lispect. After `make bootstrap`, use `target/selfhost/lispect verify FILE`. The compiler requires `z3` on PATH for proofs.
 
 Save this example as `double.lisp`. It computes twice a nonnegative integer by repeated addition. Its contract says the result equals the machine integer sum, even when that sum wraps.
 
@@ -131,4 +131,4 @@ The verifier translates typed expressions into bit-vector, integer, string and a
 
 The verifier stops at 100,000 expanded expression visits per function, theorem or combined script. The compiler also has its own runtime frame and root-stack limits. Each satisfiability query has a five-second solver timeout. Unsupported cases, timeouts and unknown results fail verification.
 
-A successful check depends on the front end, formula translation and Z3. Lispect produces no independently checkable proof certificate. Correct execution also depends on the interpreter or native compiler, runtime and host. Mathematical termination assumes sufficient resources. For example, a terminating recursive program can still exceed the runtime's 1,024 active call frames. A proof covers the stated properties and leaves any unstated intent to the programmer.
+A successful check depends on the front end, formula translation and Z3. Lispect produces no independently checkable proof certificate. Correct execution also depends on the native compiler, runtime and host. Mathematical termination assumes sufficient resources. A terminating recursive program can still exceed the runtime's 1,024 active call frames. [Direct tail recursion](language.md#direct-tail-recursion) reuses a frame when there is no postcondition. Recursive proof obligations still apply. A proof covers the stated properties and leaves any unstated intent to the programmer.

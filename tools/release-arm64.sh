@@ -13,6 +13,7 @@ mkdir -p "$dir/compiler"
 cp target/arm64/lispect "$dir/lispect"
 cp compiler/lispect.lisp "$dir/compiler/"
 cp docs/arm64.md "$dir/README.md"
+cp LICENSE "$dir/"
 cp compiler/lispect.h "$dir/compiler/"
 codesign --force --options runtime --timestamp --identifier "$identifier" \
     --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"

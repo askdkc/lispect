@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <termios.h>
 
 typedef struct Object Object;
 typedef struct {
@@ -34,9 +35,44 @@ static V num(int64_t n) { return (V){.n = n}; }
 static V lit(const char *s) { return (V){.literal = s}; }
 static V ref(Object *o) { return (V){.o = o}; }
 static const char *str(V v) { return v.o ? v.o->data : v.literal; }
+static char *diagnostic_file;
+static int64_t diagnostic_line;
+static bool diagnostic_json;
+static V p_location(V file, V line, V json) {
+    if (*str(file)) {
+        free(diagnostic_file);
+        diagnostic_file = strdup(str(file));
+    }
+    diagnostic_line = line.n;
+    diagnostic_json = json.n;
+    return num(0);
+}
+static void json_string(const char *s) {
+    fputc('"', stderr);
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
+        if (*p < 32) fprintf(stderr, "\\u%04x", *p);
+        else {
+            if (*p == '"' || *p == '\\') fputc('\\', stderr);
+            fputc(*p, stderr);
+        }
+    }
+    fputc('"', stderr);
+}
 static _Noreturn void die(const char *msg) {
     (void)fflush(stdout);
-    fprintf(stderr, "lispect: %s\n", msg);
+    if (diagnostic_json) {
+        size_t n = !strncmp(msg, "E_", 2) ? strspn(msg, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") : 0;
+        fputs("{\"ok\":false,\"file\":", stderr);
+        json_string(diagnostic_file ? diagnostic_file : "");
+        fprintf(stderr, ",\"line\":%" PRId64 ",\"column\":%d,\"code\":\"%.*s\",\"message\":",
+                diagnostic_line, diagnostic_line > 0, n ? (int)n : 8, n ? msg : "E_SYNTAX");
+        if (n && msg[n] == ':') {
+            msg += n + 1;
+            if (*msg == ' ') ++msg;
+        }
+        json_string(msg);
+        fputs("}\n", stderr);
+    } else fprintf(stderr, "lispect: %s\n", msg);
     exit(1);
 }
 // A following read or external process can observe previous stdout bytes.
@@ -64,7 +100,7 @@ static void clear(V *s, size_t n) { memset(s, 0, n * sizeof(V)); }
 static Object *heap, *gray;
 static V *enter(size_t n) {
     if (++depth > 1024)
-        die("call depth exceeded");
+        die("E_LIMIT: call depth exceeded");
     if (n > ROOTS - top)
         die("root stack exhausted");
     V *s = roots + top;
@@ -411,6 +447,119 @@ static int wait_for(pid_t child) {
     return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
 }
 
+// Text subprocesses use separate anonymous files so large input and output
+// cannot block each other. No shell expansion. An empty path reuses argv[0].
+static V read_stream(FILE *f) {
+    if (fseek(f, 0, SEEK_END)) die("cannot seek output");
+    long len = ftell(f);
+    if (len < 0 || fseek(f, 0, SEEK_SET)) die("cannot read output");
+    Object *o = alloc_obj((size_t)len + 1);
+    if (fread(o->data, 1, len, f) != (size_t)len || memchr(o->data, 0, len))
+        die("expected text output");
+    return ref(o);
+}
+static V p_process(V command, V input) {
+    FILE *in = tmpfile(), *out = tmpfile(), *err = tmpfile();
+    if (!in || !out || !err || fputs(str(input), in) < 0 || fseek(in, 0, SEEK_SET))
+        die("cannot stage process");
+    char **av = (char **)calloc(command.o->len + 2, sizeof *av);
+    if (!av) die("out of memory");
+    av[0] = (char *)str(p_tag(command));
+    if (!*av[0]) av[0] = args[-1];
+    for (size_t i = 0; i < command.o->len; ++i)
+        av[i + 1] = (char *)str(p_tag(command.o->items[i]));
+    publish_stdout();
+    pid_t pid = fork();
+    if (!pid) {
+        if (dup2(fileno(in), 0) < 0 || dup2(fileno(out), 1) < 0 || dup2(fileno(err), 2) < 0)
+            _exit(126);
+        fclose(in);
+        fclose(out);
+        fclose(err);
+        execvp(av[0], av);
+        _exit(127);
+    }
+    free(av);
+    int status = wait_for(pid);
+    fclose(in);
+    V *s = enter(2);
+    s[0] = p_decimal(num(status));
+    s[1] = p_node(s[0]);
+    s[0] = read_stream(out);
+    p_push(s[1], p_node(s[0]));
+    s[0] = read_stream(err);
+    p_push(s[1], p_node(s[0]));
+    fclose(out);
+    fclose(err);
+    return leave(s, s[1]);
+}
+
+static V p_console(V operation, V data) {
+    const char *op = str(operation);
+    publish_stdout();
+    if (!strcmp(op, "stderr")) {
+        fputs(str(data), stderr);
+        return lit("");
+    }
+    if (!strcmp(op, "runtime")) {
+        const char *dir = getenv("LISPECT_RUNTIME_DIR");
+        return lit(dir ? dir : "compiler");
+    }
+    if (!strcmp(op, "tty")) return lit(isatty(0) && isatty(1) ? "yes" : "");
+    if (!strcmp(op, "line")) {
+        char *line = NULL;
+        size_t cap = 0;
+        ssize_t n = getline(&line, &cap, stdin);
+        if (n < 0) { free(line); return lit(""); }
+        if (memchr(line, 0, n)) die("NUL in input");
+        Object *o = alloc_obj(n + 1);
+        memcpy(o->data, line, n);
+        free(line);
+        return ref(o);
+    }
+    if (!strcmp(op, "key")) {
+        struct termios saved, raw;
+        if (tcgetattr(0, &saved)) die("cannot read terminal mode");
+        raw = saved;
+        raw.c_lflag &= ~(ICANON | ECHO | ISIG | IEXTEN);
+        raw.c_iflag &= ~(IXON | ICRNL);
+        raw.c_cc[VMIN] = 1;
+        raw.c_cc[VTIME] = 0;
+        if (tcsetattr(0, TCSANOW, &raw)) die("cannot set terminal mode");
+        unsigned char byte;
+        ssize_t n = read(0, &byte, 1);
+        if (tcsetattr(0, TCSANOW, &saved)) die("cannot restore terminal mode");
+        if (n < 1 || !byte) return lit("");
+        Object *o = alloc_obj(2);
+        o->data[0] = byte;
+        return ref(o);
+    }
+    if (!strcmp(op, "escape")) return lit("\033");
+    if (!strcmp(op, "load-history") || !strcmp(op, "save-history")) {
+        char path[PATH_MAX];
+        const char *home = getenv("HOME");
+        if (!home || !*home || snprintf(path, sizeof path, "%s/.lispect_history", home) >= (int)sizeof path)
+            return lit("");
+        if (!strcmp(op, "load-history")) {
+            FILE *f = fopen(path, "r");
+            if (!f) return lit("");
+            V text = read_stream(f);
+            fclose(f);
+            return text;
+        }
+        char tmp[PATH_MAX];
+        if (snprintf(tmp, sizeof tmp, "%s.XXXXXX", path) >= (int)sizeof tmp) return lit("");
+        int fd = mkstemp(tmp);
+        if (fd < 0) return lit("");
+        FILE *f = fdopen(fd, "w");
+        if (!f) { close(fd); unlink(tmp); return lit(""); }
+        bool ok = fputs(str(data), f) >= 0;
+        if (fclose(f) || !ok || rename(tmp, path)) unlink(tmp);
+        return lit("");
+    }
+    die("unknown console operation");
+}
+
 // Transport only. The Lispect verifier owns the SMT script and checks answers.
 // Separate anonymous files avoid pipe deadlocks even for large generated proofs.
 static V solver_request(V input, bool optional) {
@@ -633,7 +782,7 @@ static V p_build(V code, V src, V out) {
         a.st_ino == b.st_ino)
         die("output would overwrite source");
     if (!build(str(code), str(out)))
-        die("native build failed");
+        die("E_BUILD: native build failed");
     return num(0);
 }
 static V p_run(V code, V skip) {
@@ -646,7 +795,7 @@ static V p_run(V code, V skip) {
     snprintf(exe, sizeof exe, "%s/app", tmp);
     if (!build(str(code), exe)) {
         rmdir(tmp);
-        die("native build failed");
+        die("E_BUILD: native build failed");
     }
     publish_stdout();
     pid_t pid = fork();

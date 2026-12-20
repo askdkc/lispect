@@ -22,7 +22,9 @@
    (gc gc unit) (gc-live live i64) (gc-count cycles i64)
    (probe-z3 probe str str) (root20 root20 i64 i64) (z3-query z3 str str) (native-build build unit str str str) (native-run run unit str i64)
    (native-assemble assemble bool str str str str (fn (i64) i64))
-   (native-step step i64 i64 i64 i64) (native-arm64? isarm bool)")
+   (native-step step i64 i64 i64 i64) (native-arm64? isarm bool)
+   (run-process process node node str) (console console str str str)
+   (diagnostic-at location unit str i64 bool)")
 
 (defun cat3 ((a str) (b str) (c str)) str (cat a (cat b c)))
 (defun cat4 ((a str) (b str) (c str) (d str)) str (cat (cat a b) (cat c d)))
@@ -62,7 +64,7 @@
 (defun read-string ((s str) (p node) (out node)) node
   (while (not (= (peek s (pos p)) 34))
     (let* ((i (pos p)) (b (peek s i)))
-      (require (>= b 0) "unclosed string")
+      (require (>= b 0) "E_INCOMPLETE: unclosed string")
       (if (= b 92)
         (progn (put out (unescape (peek s (+ i 1)))) (move p (+ i 2)))
         (progn
@@ -105,7 +107,7 @@
     (push! out (read-one s p depth))
     (move p (skip s (pos p))))
   (if (= (peek s (pos p)) -1)
-    (require (= depth 0) "unclosed list")
+    (require (= depth 0) "E_INCOMPLETE: unclosed list")
     (progn (require (> depth 0) (cat "unexpected ) at byte " (tag p)))
            (move p (+ (pos p) 1))))
   out)
@@ -115,7 +117,7 @@
 (defun group? ((x node)) bool (= (tag x) "("))
 (defun head ((x node)) str (if (and (group? x) (> (size x) 0)) (get x 0) ""))
 (defun arity ((x node) (n i64)) unit
-  (require (= (size x) (+ n 1)) (cat "wrong arity for " (head x))))
+  (require (= (size x) (+ n 1)) (cat "E_ARITY: wrong arity for " (head x))))
 
 ; Type syntax is retained as a tree so higher-order results stay typed.
 (defun scalar? ((s str)) bool
@@ -129,7 +131,7 @@
 (defun check-type ((t node)) unit (type-name t) (progn0))
 (defun expect ((v node) (ty node)) unit
   (let* ((actual (type-name (at v 0))) (wanted (type-name ty)))
-    (require (= actual wanted) (cat4 "expected " wanted ", got " actual))))
+    (require (= actual wanted) (cat4 "E_TYPE: expected " wanted ", got " actual))))
 (defun symbol? ((s str)) bool
   (and (> (bytes s) 0) (not (integer? s))
        (not (or (= s "true") (= s "false") (= s "nil") (= s "result")))
@@ -143,7 +145,7 @@
   (let* ((types (node "(")) (seen (node "")))
     (require (group? ps) "expected parameter list")
     (each ps (lambda ((p node)) unit
-      (require (and (group? p) (= (size p) 2)) "expected (name type)")
+      (require (and (group? p) (= (size p) 2)) "E_SYNTAX: expected (name type)")
       (name-ok (get p 0))
       (require (not (found (lookup seen (get p 0)))) "duplicate parameter")
       (push! seen (at p 0)) (push! types (at p 1))))
@@ -178,7 +180,8 @@
           ((= s "nil") (arm-number f "list" 0))
           ((integer? s) (arm-number f "i64" (integer s)))
           (else (let* ((binding (lookup (scope f) s)))
-            (require (found binding) (cat "unbound variable " s))
+            (require (or (found binding) (symbol? s) (= (peek s 0) 64) (= s "result")) "E_SYNTAX: invalid literal")
+            (require (found binding) (cat "E_NAME: unbound variable " s))
             (at binding 0))))))
 ; Clear temporary roots as soon as a discarded expression or lexical scope
 ; finishes. A returned value gets a slot outside the discarded interval.
@@ -187,19 +190,19 @@
     (progn (arm-clear f base)
       (line f (cat4 "clear(s+" (decimal base) "," (cat (decimal (- (pos f) base)) ");"))))
     (progn0)))
-(defun sequence ((f node) (x node) (start i64)) node
+(defun sequence ((f node) (x node) (start i64) (tail node)) node
   (require (< start (size x)) "missing body")
   (fold (i start (- (size x) 1)) (unused 0)
-    (let* ((base (pos f))) (expr f (at x i)) (release f base) 0))
-  (expr f (at x (- (size x) 1))))
-(defun branch ((f node) (x node)) node
+    (let* ((base (pos f))) (script-where (at f 0) x (at x i)) (expr f (at x i)) (release f base) 0))
+  (expr-at f (at x (- (size x) 1)) tail))
+(defun branch ((f node) (x node) (tail node)) node
   (arity x 3)
   (let* ((test (expr f (at x 1))))
     (expect test (node "bool"))
     (line f (cat3 "if(" (tag test) ".n){"))
-    (let* ((skip (arm-test f test false)) (yes (expr f (at x 2))) (out (fresh f (at yes 0))))
+    (let* ((skip (arm-test f test false)) (yes (expr-at f (at x 2) tail)) (out (fresh f (at yes 0))))
       (store f out (tag yes)) (arm-copy f out yes) (line f "}else{")
-      (let* ((done (arm-hole f)) (patched (arm-here f skip)) (no (expr f (at x 3))))
+      (let* ((done (arm-hole f)) (patched (arm-here f skip)) (no (expr-at f (at x 3) tail)))
         (expect no (at yes 0)) (store f out (tag no)) (arm-copy f out no) (arm-here f done) (line f "}") out))))
 (defun cond-tree ((x node) (i i64)) node
   (require (< i (size x)) "cond needs else")
@@ -209,7 +212,7 @@
     (if (= (+ i 1) (size x))
       (progn (require (= (head clause) "else") "cond needs else") body)
       (add (add (two "(" (node "if") (at clause 0)) body) (cond-tree x (+ i 1))))))
-(defun bind-form ((f node) (x node) (serial bool)) node
+(defun bind-form ((f node) (x node) (serial bool) (tail node)) node
   (let* ((outer (scope f)) (inner (copy outer)) (pairs (at x 1)) (seen (node ""))
          (dest (fresh f (missing))) (base (pos f)))
     (require (group? pairs) "expected bindings")
@@ -222,7 +225,7 @@
         (push! inner (one key v))
         (if serial (set-at! f 2 inner) (progn0)))))
     (set-at! f 2 inner)
-    (let* ((out (sequence f x 2)))
+    (let* ((out (sequence f x 2 tail)))
       (store f dest (tag out)) (arm-copy f dest out) (set-at! dest 0 (at out 0))
       (release f base) (set-at! f 2 outer) dest)))
 
@@ -328,17 +331,18 @@
       (if (= op "")
         (progn
           (line f (cat4 "for(;" (tag i) ".n<" (cat4 (tag hi) ".n;" (tag i) ".n++){")))
-          (let* ((begin (arm-mark f)) (end (arm-loop f i hi)) (step (sequence f x start)))
+          (let* ((begin (arm-mark f)) (end (arm-loop f i hi)) (step (sequence f x start (missing))))
             (expect step ty) (store f acc (tag step)) (arm-copy f acc step) (arm-next f i begin end))
           (line f "}") (set-at! f 2 outer))
         (progn (set-at! f 2 outer) (parallel-fold f x (at x start) op lo hi acc)))
       acc)))
 
-(defun bool-chain ((f node) (x node) (all bool)) node
+(defun bool-chain ((f node) (x node) (all bool) (tail node)) node
   (let* ((out (arm-number f "bool" (if all 1 0))))
     (fold (i 1 (size x)) (dst out)
       (line f (cat4 "if(" (if all "" "!") (tag dst) ".n){"))
-      (let* ((skip (arm-test f dst (not all))) (v (expr f (at x i))))
+      (let* ((skip (arm-test f dst (not all)))
+             (v (expr-at f (at x i) (if (= (+ i 1) (size x)) tail (missing)))))
         (expect v (node "bool")) (store f dst (tag v)) (arm-copy f dst v) (arm-here f skip))
       (line f "}") dst)
     out))
@@ -366,7 +370,7 @@
               "closure" name captures)))
 (defun call-args ((f node) (x node) (start i64) (types node)) node
   (let* ((vs (node "")))
-    (require (= (- (size x) start) (size types)) (cat "wrong arity for " (head x)))
+    (require (= (- (size x) start) (size types)) (cat "E_ARITY: wrong arity for " (head x)))
     (fold (i 0 (size types)) (dst vs)
       (let* ((v (expr f (at x (+ i start)))))
         (expect v (at types i)) (add dst v))) vs))
@@ -404,9 +408,30 @@
     (each keys (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
     table))
 (defun named-lookup ((table node) (key str)) node (lookup (name-bucket table key) key))
+; The caller's argument vector is neither owned nor traced by this frame.
+; Stage all arguments before changing a, including bare parameter references.
+; A private suffix of s holds the next iteration's roots across allocations.
+(defun self-jump ((f node) (x node) (tail node)) node
+  (let* ((binding (named-lookup (at (at f 0) 7) (head x))) (sig (at binding 1))
+         (args (call-args f x 1 (at sig 1))) (staged (node "")))
+    (each args (lambda ((v node)) unit
+      (let ((tmp (value f (at v 0) (tag v))))
+        (arm-copy f tmp v) (push! staged tmp))))
+    (line f "a=next;")
+    (put tail (decimal (arm-mark f)))
+    (when (arm? f) (arm-word f 0) (arm-word f 0))
+    (fold (i 0 (size staged)) (n 0)
+      (let ((dst (node (cat3 "a[" (decimal i) "]"))) (v (at staged i)))
+        (store f dst (tag v)) (arm-copy f dst v) 0))
+    (release f 0)
+    (line f "goto tail;") (arm-back f (pos (at tail 0)))
+    ; Unreachable, but enclosing joins still need a typed location.
+    (fresh f (at sig 2))))
+
 (defun ordinary ((f node) (x node)) node
   (let* ((m (at f 0)) (op (head x)) (binding (named-lookup (at m 7) op)))
-    (require (found binding) (cat "unknown function " op))
+    (require (/= op "\"") "E_SYNTAX: expected operator")
+    (require (found binding) (cat "E_NAME: unknown function " op))
     (let* ((sig (at binding 1)) (args (call-args f x 1 (at sig 1)))
            (prim (= (size binding) 2)) (params (if prim (join args ",") (cat "num(0)," (c-array args)))))
       (let ((dst (value f (at sig 2) (cat4 (get binding 0) "(" params ")"))))
@@ -429,11 +454,11 @@
       (let* ((v (expr f (at x i)))) (expect v (node "i64")) (add vs v)))
     (fold (i 0 (size elems)) (xs (arm-number f "list" 0))
       (arm-prim-value f "list" "p_cons" (two "" (at elems (- (- (size elems) i) 1)) xs)))))
-(defun guard-form ((f node) (x node)) node
+(defun guard-form ((f node) (x node) (tail node)) node
   (let* ((test (expr f (at x 1))))
     (expect test (node "bool"))
     (line f (cat4 "if(" (if (= (head x) "unless") "!" "") (tag test) ".n){"))
-    (let ((skip (arm-test f test (= (head x) "unless")))) (sequence f x 2) (arm-here f skip)) (line f "}") (arm-number f "unit" 0)))
+    (let ((skip (arm-test f test (= (head x) "unless")))) (sequence f x 2 tail) (arm-here f skip)) (line f "}") (arm-number f "unit" 0)))
 
 ; Contract expressions can read heap state. Safety of partial reads is a proof obligation.
 (defun total ((x node) (callbacks bool)) unit
@@ -449,7 +474,7 @@
                            (= op "tag") (= op "size") (= op "at") (= op "same-node?") (= op "argc")
                            (= op "integer") (= op "integer?") (= op "bytes")
                            (= op "cat") (= op "decimal") (= op "slice") (= op "byte-at"))
-                (cat "invalid contract operator " op))
+                (cat "E_EFFECT: invalid contract operator " op))
               (fold (i 1 (size x)) (dummy 0) (total (at x i) callbacks) 0)
               (progn0))))
     (progn0)))
@@ -471,7 +496,7 @@
       (progn0)))))
 (defun clause? ((op str)) bool
   (or (= op "requires") (= op "ensures") (= op "decreases") (= op "emits")))
-(defun body-value ((f node) (x node) (start i64)) node
+(defun body-value ((f node) (x node) (start i64) (tail node)) node
   (let* ((cursor (node (decimal start))) (seen (node "")))
     (while (and (< (pos cursor) (size x)) (clause? (head (at x (pos cursor)))))
       (let* ((c (at x (pos cursor))) (op (head c)))
@@ -482,7 +507,8 @@
               ((= op "emits") (obligation f c "str" false))
               (else (progn0)))
         (move cursor (+ (pos cursor) 1))))
-    (let* ((v (sequence f x (pos cursor))) (post (lookup seen "ensures")))
+    (let* ((post (lookup seen "ensures"))
+           (v (sequence f x (pos cursor) (if (found post) (missing) tail))))
       (if (found post)
         (progn (local f "result" v) (obligation f (at post 0) "bool" true))
         (progn0))
@@ -512,10 +538,11 @@
       (name-ok (tag p))
       (require (not (found (lookup seen (tag p)))) "duplicate macro parameter")
       (push! seen p)))
+    (substitute (at template 1) (fold (i 0 (size ps)) (env (node "")) (add env (one (get ps i) (at ps i)))) "@" (node "0"))
     (push! (at m 4) (two key ps (at template 1)))))
 (defun substitute ((x node) (env node) (prefix str) (budget node)) node
   (move budget (+ (pos budget) 1))
-  (require (< (pos budget) 100000) "macro expansion limit exceeded")
+  (require (< (pos budget) 100000) "E_LIMIT: macro expansion limit exceeded")
   (cond ((= (head x) "unquote")
          (arity x 1)
          (let* ((b (lookup env (get x 1))))
@@ -535,25 +562,28 @@
       (add bindings (one (get params i) (at x (+ i 1)))))
     (substitute (at macro 1) env prefix budget)))
 
-(defun expr ((f node) (x node)) node
+; Only the last value of a body can transfer control back to its entry.
+; Conditions, operands, initializers, loops and nested lambdas start afresh.
+(defun expr ((f node) (x node)) node (expr-at f x (missing)))
+(defun expr-at ((f node) (x node) (tail node)) node
   (let* ((op (head x)) (macro (lookup (at (at f 0) 4) op)))
     (cond ((not (group? x)) (literal f x))
           ((= (size x) 0) (arm-number f "list" 0))
-          ((found macro) (expr f (expand-form (at f 0) x macro)))
-          ((= op "if") (branch f x))
+          ((found macro) (expr-at f (expand-form (at f 0) x macro) tail))
+          ((= op "if") (branch f x tail))
           ((= op "implies") (arity x 2)
-           (branch f (add (add (two "(" (node "if") (at x 1)) (at x 2)) (node "true"))))
-          ((or (= op "when") (= op "unless")) (guard-form f x))
+           (branch f (add (add (two "(" (node "if") (at x 1)) (at x 2)) (node "true")) tail))
+          ((or (= op "when") (= op "unless")) (guard-form f x tail))
           ((or (= op "+") (= op "*")) (arithmetic f x))
           ((and (= op "-") (= (size x) 2)) (ordinary f (add (two "(" (node "-") (node "0")) (at x 1))))
           ((= op "list") (list-form f x 1 false))
           ((= op "quote") (arity x 1) (list-form f (at x 1) 0 true))
-          ((= op "cond") (expr f (cond-tree x 1)))
-          ((= op "progn") (if (= (size x) 1) (arm-number f "unit" 0) (sequence f x 1)))
-          ((or (= op "let*") (= op "let")) (bind-form f x (= op "let*")))
+          ((= op "cond") (expr-at f (cond-tree x 1) tail))
+          ((= op "progn") (if (= (size x) 1) (arm-number f "unit" 0) (sequence f x 1 tail)))
+          ((or (= op "let*") (= op "let")) (bind-form f x (= op "let*") tail))
           ((= op "fold") (fold-form f x))
           ((= op "while") (compile-while f x))
-          ((or (= op "and") (= op "or")) (bool-chain f x (= op "and")))
+          ((or (= op "and") (= op "or")) (bool-chain f x (= op "and") tail))
           ((= op "lambda") (lambda-form f x))
           ((= op "funcall") (invoke f x))
           ((= op "function")
@@ -567,6 +597,7 @@
             (let* ((v (expr f (at x 1))))
               (if (= (get v 0) "unit") v (output f v))))
           ((= op "print") (arity x 1) (output f (expr f (at x 1))))
+          ((and (found tail) (= op (tag tail))) (self-jump f x tail))
           (else (ordinary f x)))))
 
 ; Only first-order numeric leaves can omit the GC frame. Keep the bound
@@ -593,9 +624,15 @@
     (fold (i 0 (size params)) (dummy 0)
       (let* ((p (at params i)))
         (local f (get p 0) (one (cat3 "a[" (decimal i) "]") (at p 1))) 0))
-    (let* ((v (if (= name "entry") (sequence f body start) (body-value f body start))))
+    (let* ((tail (one (if (= start 4) (get body 1) "") (node (decimal (arm-mark f)))))
+           (v (if (= name "entry") (sequence f body start (missing)) (body-value f body start tail)))
+           (looping (> (size tail) 1))
+           (prefix (if looping (cat3 "V *next=s+" (tag f) ";\ntail:;\n") "")))
+      (when looping
+        (arm-tail-patches f tail)
+        (move f (+ (pos f) (size params))))
       (expect v ret)
-      (let* ((stack (and (= start 4) (stack-leaf? body (pos f))))
+      (let* ((stack (and (not looping) (= start 4) (stack-leaf? body (pos f))))
              (frame (if stack
                         (cat3 "{V s[" (if (= (pos f) 0) "1" (tag f)) "]={0};")
                         (cat3 "{V *s=enter(" (tag f) ");"))))
@@ -603,7 +640,7 @@
         (if (and (= start 4) (> (size (at m 5)) 0))
           (require stack (cat "E_UNSUPPORTED: not a bounded numeric leaf: " (get body 1))) (progn0))
         (line f (if stack (cat3 "return " (tag v) ";}") (cat3 "return leave(s," (tag v) ");}")))
-        (put (at m 3) (cat4 decl frame "\n" (join (at f 1) "\n")))))))
+        (put (at m 3) (cat4 decl frame (cat "\n" prefix) (join (at f 1) "\n")))))))
 (defun library () node
   (let* ((table (node "")))
     (each (read-all (builtins)) (lambda ((row node)) unit
@@ -772,7 +809,7 @@
           ((= s "nil") (scalar-val "list" (bv 0)))
           (else (at (lookup (vars c) s) 0)))))
 (defun symbolic-seq ((c node) (x node) (start i64)) node
-  (fold (i start (size x)) (v (void-val)) (symbolic c (at x i))))
+  (fold (i start (size x)) (v (void-val)) (script-where (module c) x (at x i)) (symbolic c (at x i))))
 (defun symbolic-args ((c node) (x node) (start i64)) node
   (fold (i start (size x)) (args (node "")) (add args (symbolic c (at x i)))))
 (defun symbolic-bind ((c node) (x node)) node
@@ -1168,7 +1205,7 @@
     (let* ((begin (arm-mark f)) (test (expr f (at x 1))) (skip (arm-test f test false)))
       (expect test (node "bool"))
       (line f (cat3 "if(!" (tag test) ".n)break;"))
-      (sequence f x (if annotated 4 2))
+      (sequence f x (if annotated 4 2) (missing))
       (arm-back f begin) (arm-here f skip))
     (line f "}") (arm-number f "unit" 0)))
 
@@ -1267,10 +1304,12 @@
     ; Check solver availability even for a source with no obligations.
     (require (= (z3-query "(check-sat)\n") "sat\n") "E_SOLVER: solver unavailable")
     (each (at m 1) (lambda ((fn node)) unit
+      (compiler-where (at m 8) (at fn 2))
       (let* ((c (context m (tag fn) count "normal")) (ps (at (at fn 2) 2)))
         (check-call c (named-value c (tag fn)) (fresh-params c ps) true)
         (progn0))))
     (each claims (lambda ((x node)) unit
+      (compiler-where (at m 8) x)
       (let* ((c (context m (get x 1) count "claim")) (ps (at x 2)) (args (fresh-params c ps)))
         (fold (i 0 (size args)) (dummy 0)
           (push! (vars c) (one (get (at ps i) 0) (at args i))) 0)
@@ -1376,6 +1415,17 @@
       (put out (ffi-batch table spec (get opts 0)))))
     (join out "\n")))
 
+; Keep diagnostic locations separate from the syntax checked by both backends.
+(defun compiler-where ((lines node) (x node)) unit
+  (when (= (tag lines) "json")
+    (fold (i 0 (size lines)) (n 0)
+      (let ((entry (at lines i)))
+        (when (same-node? x (at entry 0)) (diagnostic-at "" (pos entry) true)) 0))
+    (progn0)))
+(defun script-where ((m node) (body node) (x node)) unit
+  (when (and (> (size m) 9) (same-node? body (at m 9)))
+    (compiler-where (at m 8) (if (= (head x) "%echo") (at x 1) x))))
+
 (defun compile-file ((src str) (forms node) (op str) (opts node)) str
   (let* ((m (add (add (two "" (library) (node "")) (node "")) (node "")))
          (script (node "(")) (claims (node "")))
@@ -1385,6 +1435,7 @@
       (set-tag! m "arm64") (push! m (arm-unit)))
     (if (> (size opts) 7) (push! m (at opts 7)) (progn0))
     (each forms (lambda ((x node)) unit
+      (compiler-where (at opts 5) x)
       (cond ((= (head x) "defmacro") (declare-macro m x))
             ((= (head x) "defun") (declare-fn m x))
             ((= (head x) "defthm") (progn0))
@@ -1394,7 +1445,9 @@
     (let ((table (name-index (at m 0))))
       (each (at m 1) (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
       (push! m table))
+    (push! m (at opts 5)) (push! m script)
     (each forms (lambda ((x node)) unit
+      (compiler-where (at opts 5) x)
       (cond ((= (head x) "defun")
              (emit-function m (get (named-lookup (at m 7) (get x 1)) 0) (at x 2) (at x 3) x 4 (node "")))
             ((= (head x) "defthm") (theorem m x claims))
@@ -1424,34 +1477,34 @@
 (defun pack-end ((x i64)) i64 (native-step 2 x 0))
 (defun pack-count ((x i64)) i64 (native-step 3 x 0))
 (defun pack-check ((ok bool)) i64 (if ok 0 (native-step 99 0 0)))
-(defun pack-sequence ((start i64) (end i64)) i64
+(defun pack-sequence ((start i64) (end i64) (tail bool)) i64
   (pack-check (< start end))
   (let ((next (pack-end start)))
-    (if (= next end) (pack-expr start)
+    (if (= next end) (pack-at start tail)
       (let ((base (native-step 9 0 0)))
         (pack-expr start)
         (native-step 10 base 0)
-        (pack-sequence next end)))))
+        (pack-sequence next end tail)))))
 (defun pack-args ((x i64) (start i64)) i64
   (fold (i start (pack-count x)) (arg (pack-child x start))
     (native-step 5 (pack-expr arg) 0) (pack-end arg)))
-(defun pack-branch ((x i64) (end i64) (multi bool)) i64
+(defun pack-branch ((x i64) (end i64) (multi bool) (tail bool)) i64
   (pack-check (if multi (>= (pack-count x) 2) (= (pack-count x) 4)))
   (if (and multi (= (pack-end x) end))
-    (progn (native-step 20 x 0) (pack-sequence (pack-child x 1) end))
+    (progn (native-step 20 x 0) (pack-sequence (pack-child x 1) end tail))
     (let* ((test (pack-expr (pack-child x (if multi 0 1))))
            (skip (native-step 11 test 0))
-           (yes (if multi (pack-sequence (pack-child x 1) (pack-end x))
-                          (pack-expr (pack-child x 2))))
+           (yes (if multi (pack-sequence (pack-child x 1) (pack-end x) tail)
+                          (pack-at (pack-child x 2) tail)))
            (slot (native-step 12 0 0))
            (dst (native-step 13 slot yes))
            (done (native-step 14 skip 0))
-           (no (if multi (pack-branch (pack-end x) end true)
-                         (pack-expr (pack-child x 3)))))
+           (no (if multi (pack-branch (pack-end x) end true tail)
+                         (pack-at (pack-child x 3) tail))))
       (native-step 13 dst no)
       (native-step 15 done 0)
       dst)))
-(defun pack-bind ((x i64) (serial bool)) i64
+(defun pack-bind ((x i64) (serial bool) (tail bool)) i64
   (let* ((pairs (pack-child x 1)) (saved (native-step 16 0 0))
          (slot (native-step 12 0 0)) (base (native-step 9 0 0)))
     (fold (i 0 (pack-count pairs)) (pair (+ pairs 1))
@@ -1460,7 +1513,7 @@
       (when serial (native-step 18 0 0))
       (pack-end pair))
     (native-step 18 0 0)
-    (let ((dst (native-step 13 slot (pack-sequence (pack-end pairs) (pack-end x)))))
+    (let ((dst (native-step 13 slot (pack-sequence (pack-end pairs) (pack-end x) tail))))
       (native-step 10 base 0) (native-step 19 saved 0) dst)))
 (defun pack-fold ((x i64)) i64
   (let* ((r (pack-child x 1)) (a (pack-child x 2)))
@@ -1471,7 +1524,7 @@
            (acc (native-step 13 (native-step 12 0 0) init)))
       (native-step 17 (+ r 1) idx) (native-step 17 (+ a 1) acc) (native-step 18 0 0)
       (let* ((test (native-step 21 idx hi))
-             (updated (pack-sequence (pack-end a) (pack-end x))))
+             (updated (pack-sequence (pack-end a) (pack-end x) false)))
         (native-step 13 acc updated) (native-step 22 idx test)
         (native-step 19 saved 0) acc))))
 (defun pack-while ((x i64)) i64
@@ -1483,22 +1536,25 @@
                    (pack-child x 4))))
          (begin (native-step 24 0 0))
          (guard (pack-expr (pack-child x 1))) (stop (native-step 11 guard 0)))
-    (pack-sequence body (pack-end x))
+    (pack-sequence body (pack-end x) false)
     (native-step 25 begin stop)
     (native-step 7 0 5)))
-(defun pack-expr ((x i64)) i64
+(defun pack-expr ((x i64)) i64 (pack-at x false))
+; Only a direct call in a result position can reuse the named frame.
+; The workspace checks the target and signature before emitting a jump.
+(defun pack-at ((x i64) (tail bool)) i64
   (let ((op (native-step 0 x 0)))
     (cond
       ((= op 0) (native-step 4 x 0))
-      ((= op 1) (pack-args x 1) (native-step 6 x 0))
-      ((or (= op 2) (= op 3)) (pack-bind x (= op 3)))
-      ((= op 4) (pack-branch x (pack-end x) false))
-      ((= op 5) (pack-branch (pack-child x 1) (pack-end x) true))
+      ((= op 1) (pack-args x 1) (native-step (if tail 37 6) x 0))
+      ((or (= op 2) (= op 3)) (pack-bind x (= op 3) tail))
+      ((= op 4) (pack-branch x (pack-end x) false tail))
+      ((= op 5) (pack-branch (pack-child x 1) (pack-end x) true tail))
       ((or (= op 6) (= op 7))
        (let ((dst (native-step 7 (if (= op 6) 1 0) 2)))
          (fold (i 1 (pack-count x)) (p (+ x 2))
            (let ((done (native-step 11 dst (- op 6))))
-             (native-step 13 dst (pack-expr p))
+             (native-step 13 dst (pack-at p (and tail (= (pack-end p) (pack-end x)))))
              (native-step 15 done 0) (pack-end p)))
          dst))
       ((or (= op 8) (= op 9))
@@ -1511,23 +1567,23 @@
       ((= op 13) (pack-while x))
       ((= op 14)
        (let ((body (native-step 30 x 0)))
-         (native-step 31 (pack-sequence body (pack-end x)) 0)))
+         (native-step 31 (pack-sequence body (pack-end x) false) 0)))
       ((= op 15)
        (let ((fn (pack-expr (pack-child x 1))))
          (pack-args x 2) (native-step 6 x fn)))
       ((= op 16) (native-step 32 x 0))
       ((= op 17)
        (if (= (pack-count x) 1) (native-step 7 0 5)
-           (pack-sequence (pack-child x 1) (pack-end x))))
+           (pack-sequence (pack-child x 1) (pack-end x) tail)))
       ((or (= op 18) (= op 19))
        (let ((done (native-step 11 (pack-expr (pack-child x 1)) (- op 18))))
-         (pack-sequence (pack-child x 2) (pack-end x))
+         (pack-sequence (pack-child x 2) (pack-end x) tail)
          (native-step 15 done 0) (native-step 7 0 5)))
       ((= op 20) (pack-check (= (pack-count x) 2)) (native-step 33 (pack-expr (+ x 2)) 0))
       ((= op 21) (native-step 36 (native-step 7 0 1) (pack-expr (+ x 2))))
       (else (native-step 99 0 0)))))
 (defun pack-body ((x i64)) i64
-  (pack-sequence (native-step 34 x 0) (pack-end x)))
+  (pack-sequence (native-step 34 x 0) (pack-end x) true))
 ; END PACKED FRONTEND
 ; BEGIN ARM64 BACKEND
 ; Apple AArch64. All instruction selection, branch patching and relocation
@@ -1536,7 +1592,7 @@
 ; x23 = runtime service vector. x9..x12 and x16 are caller-saved scratch.
 (defun arm? ((f node)) bool (> (size f) 3))
 (defun arm-unit () node
-  (two "arm64" (read-all "enter leave clear closure requires ensures p_node p_same p_tag p_retag p_size p_at p_push p_set p_cons p_car p_cdr p_endp p_length p_showlist p_bytes p_byte p_slice p_cat p_join p_lower p_decimal p_numeric p_integer p_streq p_div p_rem p_print p_write p_showint p_showbool p_shownode p_showfn p_showunit p_assert p_argc p_arg p_argint p_argor p_read p_gc p_live p_cycles p_root20 p_z3 p_probe p_build p_run p_error p_assemble p_step p_isarm") (node "")))
+  (two "arm64" (read-all "enter leave clear closure requires ensures p_node p_same p_tag p_retag p_size p_at p_push p_set p_cons p_car p_cdr p_endp p_length p_showlist p_bytes p_byte p_slice p_cat p_join p_lower p_decimal p_numeric p_integer p_streq p_div p_rem p_print p_write p_showint p_showbool p_shownode p_showfn p_showunit p_assert p_argc p_arg p_argint p_argor p_read p_gc p_live p_cycles p_root20 p_z3 p_probe p_build p_run p_error p_assemble p_step p_isarm p_process p_console p_location") (node "")))
 (defun arm-word ((f node) (w i64)) unit (put (at f 3) (decimal w)))
 (defun arm-pc ((f node)) i64 (size (at f 3)))
 (defun arm-patch ((f node) (pc i64) (word i64)) unit
@@ -1586,6 +1642,17 @@
   (arm-add f 22 0 0) (arm-add f 20 1 0) (arm-add f 21 2 0) (arm-add f 23 3 0)
   (arm-word f 0) (arm-word f 0) ; slots patched at end
   (arm-service f 0) (arm-add f 19 0 0))
+; The final scratch extent is known only after both arms have been lowered.
+; Patch each tail transfer with add x20,x19,#lo and add x20,x20,#hi,lsl #12.
+(defun arm-tail-patches ((f node) (tail node)) unit
+  (when (arm? f)
+    (let ((off (* (pos f) 24)))
+      (require (< off 16777216) "ARM64 tail argument offset")
+      (fold (i 1 (size tail)) (n 0)
+        (let ((pc (pos (at tail i))))
+          (arm-patch f pc (+ 2432696320 (shl (logand off 4095) 10) (shl 19 5) 20))
+          (arm-patch f (+ pc 1) (+ 2436890624 (shl (shr off 12) 10) (shl 20 5) 20)) 0))
+      (progn0))))
 (defun arm-end ((f node) (v node) (stack bool)) unit
   (let ((count (pos f)))
     (require (<= count 1048576) "ARM64 root frame too large")
@@ -1878,6 +1945,8 @@
     (argc p_argc i64) (arg p_arg str i64) (arg-int p_argint i64 i64)
     (native-assemble p_assemble bool str str str str (fn (i64) i64))
     (native-step p_step i64 i64 i64 i64) (native-arm64? p_isarm bool)
+    (run-process p_process node node str) (console p_console str str str)
+    (diagnostic-at p_location unit str i64 bool)
     (native-run p_run unit str i64) (native-build p_build unit str str str)
     (probe-z3 p_probe str str) (root20 p_root20 i64 i64) (z3-query p_z3 str str) (read-file p_read str str))"))
 (defun register ((idx node) (forms node)) unit
@@ -1960,14 +2029,14 @@
   (if (= lo (number k)) (assert true)
     (consume k (surround "clear(s+" (decimal lo)
       (surround "," (decimal (- (number k) lo)) ");")))))
-(defun derive-seq ((k node) (x node) (i i64)) node
+(defun derive-seq ((k node) (x node) (i i64) (tail node)) node
   (demand (< i (size x)) "empty sequence")
   (fold (j i (- (size x) 1)) (unused 0)
     (let* ((lo (number k))) (judge k (at x j)) (drop-range k lo) 0))
-  (judge k (at x (- (size x) 1))))
+  (judge-at k (at x (- (size x) 1)) tail))
 (defun bind-loc ((k node) (key str) (v node)) unit
   (push! (env k) (pair key v)))
-(defun derive-let ((k node) (x node)) node
+(defun derive-let ((k node) (x node) (tail node)) node
   (let* ((old (env k)) (dst (reserve k "?")) (base (number k)) (bindings (at x 1)))
     (let* ((inner (copy-env old)))
     (fold (i 0 (size bindings)) (unused 0)
@@ -1976,21 +2045,21 @@
         (push! inner (pair (part b 0) (judge k (at b 1))))
         (if (= (op-name x) "let*") (set-at! k 2 inner) (assert true)) 0))
     (set-at! k 2 inner))
-    (let* ((v (derive-seq k x 2)))
+    (let* ((v (derive-seq k x 2 tail)))
       (set-at! k 2 old) (assign k dst (tag v)) (drop-range k base)
       (pair (tag dst) (node (ty v))))))
-(defun derive-if ((k node) (x node) (i i64)) node
+(defun derive-if ((k node) (x node) (i i64) (tail node)) node
   ; i=0 for a direct if. Positive indices walk cond without expanding it.
   (let* ((branch (if (= i 0) x (at x i))))
     (if (and (> i 0) (= (+ i 1) (size x)))
-      (progn (demand (= (part branch 0) "else") "missing final else") (derive-seq k branch 1))
+      (progn (demand (= (part branch 0) "else") "missing final else") (derive-seq k branch 1 tail))
       (let* ((test (judge k (at branch (if (= i 0) 1 0)))))
         (typed test "bool")
         (consume k (surround "if(" (tag test) ".n){"))
-        (let* ((yes (if (= i 0) (judge k (at x 2)) (derive-seq k branch 1)))
+        (let* ((yes (if (= i 0) (judge-at k (at x 2) tail) (derive-seq k branch 1 tail)))
                (dst (reserve k (ty yes))))
           (assign k dst (tag yes)) (consume k "}else{")
-          (let* ((no (if (= i 0) (judge k (at x 3)) (derive-if k x (+ 1 i)))))
+          (let* ((no (if (= i 0) (judge-at k (at x 3) tail) (derive-if k x (+ 1 i) tail))))
             (typed no (ty yes)) (assign k dst (tag no)) (consume k "}") dst))))))
 (defun derive-fold ((k node) (x node)) node
   (let* ((r (at x 1)) (a (at x 2)) (old (env k))
@@ -2005,7 +2074,7 @@
                     (surround (tag hi) ".n;" (cat (tag idx) ".n++){"))))
     (set-at! k 2 (copy-env old))
     (bind-loc k (part r 0) idx) (bind-loc k (part a 0) sum)
-    (let* ((step (derive-seq k x start)))
+    (let* ((step (derive-seq k x start (node ""))))
       (typed step (ty sum)) (assign k sum (tag step)) (consume k "}")
       (set-at! k 2 old) sum))))))
 (defun derive-while ((k node) (x node)) node
@@ -2018,13 +2087,14 @@
         (demand (and (= (size first) 2) (= (part (at x 3) 0) "decreases")
                      (= (size (at x 3)) 2)) "loop annotation shape")
         (assert true))
-      (derive-seq k x (if annotated 4 2)))
+      (derive-seq k x (if annotated 4 2) (node "")))
     (consume k "}") (derive k "unit" "num(0)")))
-(defun derive-bool ((k node) (x node) (all bool)) node
+(defun derive-bool ((k node) (x node) (all bool) (tail node)) node
   (let* ((dst (derive k "bool" (if all "num(1)" "num(0)"))))
     (fold (i 1 (size x)) (unused 0)
       (consume k (surround (if all "if(" "if(!") (tag dst) ".n){"))
-      (let* ((v (judge k (at x i)))) (typed v "bool") (assign k dst (tag v)))
+      (let* ((v (judge-at k (at x i) (if (= i (- (size x) 1)) tail (node "")))))
+        (typed v "bool") (assign k dst (tag v)))
       (consume k "}") 0) dst))
 (defun derive-ring ((k node) (x node) (sum bool)) node
   (fold (i 1 (size x)) (v (derive k "i64" (if sum "num(0)" "num(1)")))
@@ -2072,7 +2142,7 @@
     (let* ((rhs (cat (if (= t "str") "p_streq(" "p_eq(")
                     (surround (tag lhs) "," (cat (tag rhs) ")")))))
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
-(defun derive-call ((k node) (x node)) node
+(defun derive-call ((k node) (x node) (tail node)) node
   (let* ((binding (find-signature (book k) (part x 0))))
     (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
@@ -2083,8 +2153,18 @@
         (let* ((v (judge k (at x (+ i 1)))))
           (typed v (if prim (type-of (at sig (+ i 3))) (type-of (at (at (at sig 2) i) 1))))
           (push! args v) 0))
-      (derive k ret (surround id "("
-        (cat (if prim (join args ",") (cat "num(0)," (vector-text args))) ")"))))))
+      (if (= id (tag tail))
+        (let ((first (number k)))
+          ; Each argument must be preserved before any parameter is replaced.
+          (fold (j 0 arity) (n 0)
+            (derive k (ty (at args j)) (part args j)) 0)
+          (consume k "a=next;")
+          (fold (j 0 arity) (n 0)
+            (consume k (surround "a[" (decimal j) (surround "]=" (slot (+ first j)) ";"))) 0)
+          (drop-range k 0) (consume k "goto tail;")
+          (push! tail x) (reserve k ret))
+        (derive k ret (surround id "("
+          (cat (if prim (join args ",") (cat "num(0)," (vector-text args))) ")")))))))
 (defun oct ((s str) (i i64)) i64
   (let* ((n (- (byte-at s i) 48)))
     (demand (and (>= n 0) (< n 8)) "expected octal digit") n))
@@ -2108,7 +2188,7 @@
       (if pre
         ".n)LP_FAIL(lit(\"\\162\\145\\161\\165\\151\\162\\145\\163\\040\\146\\141\\151\\154\\145\\144\"));"
         ".n)LP_FAIL(lit(\"\\145\\156\\163\\165\\162\\145\\163\\040\\146\\141\\151\\154\\145\\144\"));")))))
-(defun checked-body ((k node) (x node) (start i64)) node
+(defun checked-body ((k node) (x node) (start i64) (tail node)) node
   (let* ((pos (node (decimal start))) (post (node "")))
     (while (let* ((op (op-name (at x (number pos)))))
              (or (= op "ensures") (= op "requires") (= op "emits") (= op "decreases")))
@@ -2117,7 +2197,7 @@
               ((= (op-name c) "ensures") (push! post c))
               (else (assert true)))
         (tick pos)))
-    (let* ((v (derive-seq k x (number pos))))
+    (let* ((v (derive-seq k x (number pos) (if (= (size post) 0) tail (node "")))))
       (if (> (size post) 0)
         (progn (bind-loc k "result" v) (checked-guard k (at post 0) false))
         (assert true))
@@ -2232,15 +2312,16 @@
     sum))
 
 
-(defun judge ((k node) (x node)) node
+(defun judge ((k node) (x node)) node (judge-at k x (node "")))
+(defun judge-at ((k node) (x node) (tail node)) node
   (tick (at (book k) 3))
   (let* ((key (tag x)))
     (cond ((= key "(")
            (let* ((op (op-name x)))
              (let* ((mac (find-last (at (book k) 4) op)))
-             (cond ((> (size mac) 0) (judge k (instantiate k (at mac 0) x)))
+             (cond ((> (size mac) 0) (judge-at k (instantiate k (at mac 0) x) tail))
                    ((= (size x) 0) (derive k "list" "num(0)"))
-                   ((or (= op "let*") (= op "let")) (derive-let k x))
+                   ((or (= op "let*") (= op "let")) (derive-let k x tail))
                    ((= op "function")
                     (let* ((b (find-signature (book k) (part x 1))) (sig (at b 1)))
                       (demand (= (op-name sig) "defun") "expected function")
@@ -2251,31 +2332,31 @@
                      (if (= (ty v) "unit") v (derive-print k v))))
                    ((= op "implies")
                     (derive-if k (include-one (include-one (include-one (pair "(" (node "if"))
-                      (at x 1)) (at x 2)) (node "true")) 0))
+                      (at x 1)) (at x 2)) (node "true")) 0 tail))
                    ((or (= op "when") (= op "unless"))
                     (let* ((test (judge k (at x 1))))
                       (typed test "bool")
                       (consume k (surround (if (= op "when") "if(" "if(!") (tag test) ".n){"))
-                      (derive-seq k x 2) (consume k "}") (derive k "unit" "num(0)")))
+                      (derive-seq k x 2 tail) (consume k "}") (derive k "unit" "num(0)")))
                    ((and (= op "-") (= (size x) 2))
-                    (derive-call k (include-one (include-one (pair "(" (node "-")) (node "0")) (at x 1))))
+                    (derive-call k (include-one (include-one (pair "(" (node "-")) (node "0")) (at x 1)) (node "")))
                    ((= op "/=") (derive-eq k x))
                    ((= op "list") (derive-list k x 1))
                    ((= op "quote") (derive-list k (at x 1) 0))
                    ((and (= op "progn") (= (size x) 1)) (derive k "unit" "num(0)"))
-                   ((= op "if") (demand (= (size x) 4) "if arity") (derive-if k x 0))
-                   ((= op "cond") (derive-if k x 1))
-                   ((= op "and") (derive-bool k x true))
-                   ((= op "or") (derive-bool k x false))
+                   ((= op "if") (demand (= (size x) 4) "if arity") (derive-if k x 0 tail))
+                   ((= op "cond") (derive-if k x 1 tail))
+                   ((= op "and") (derive-bool k x true tail))
+                   ((= op "or") (derive-bool k x false tail))
                    ((= op "while") (derive-while k x))
                    ((= op "fold") (derive-fold k x))
-                   ((= op "progn") (derive-seq k x 1))
+                   ((= op "progn") (derive-seq k x 1 tail))
                    ((= op "lambda") (derive-lambda k x))
                    ((= op "funcall") (derive-apply k x))
                    ((= op "=") (derive-eq k x))
                    ((= op "+") (derive-ring k x true))
                    ((= op "*") (derive-ring k x false))
-                   (else (derive-call k x))))))
+                   (else (derive-call k x tail))))))
           ((= key "nil") (derive k "list" "num(0)"))
           ((= key "\"") (derive-string k (part x 0)))
           ((= key "true") (derive k "bool" "num(1)"))
@@ -2290,21 +2371,28 @@
 ; call sites. The entry derivation checks the top-level effect and unit return.
 (defun prove-function ((idx node) (key str) (ps node) (ret str) (x node) (start i64) (scope node)) unit
   (let* ((body (find-last (at idx 1) key)) (cursor (copy-env body))
-         (k (include-one (include-one (pair "0" idx) cursor) scope)))
+         (k (include-one (include-one (pair "0" idx) cursor) scope))
+         (tail (node (if (= start 4) key "")))
+         (looping (and (> (size body) 2) (begins (part body 1) "V *next="))))
     (demand (> (size body) 0) "missing body")
     (demand (= (part (at idx 0) (number idx)) key) (cat "prototype mismatch " key))
     (tick idx)
-    (set-tag! cursor "1")
+    (set-tag! cursor (if looping "3" "1"))
     (fold (i 0 (size ps)) (unused 0)
       (let* ((p (at ps i)))
         (demand (= (size p) 2) "parameter shape")
         (bind-loc k (part p 0) (pair (surround "a[" (decimal i) "]") (node (type-of (at p 1))))) 0))
-    (let* ((v (if (= key "entry") (derive-seq k x start) (checked-body k x start))))
+    (let* ((v (if (= key "entry") (derive-seq k x start (node "")) (checked-body k x start tail))))
       (tick (at idx 7)) (typed v ret)
+      (demand (= looping (> (size tail) 0)) "tail entry mismatch")
+      (when looping
+        (demand (and (= (part body 1) (surround "V *next=s+" (tag k) ";"))
+                     (= (part body 2) "tail:;")) "invalid tail parameter area")
+        (set-tag! k (decimal (+ (number k) (size ps)))))
       (let* ((stack (begins (part body 0) (cat (header key) "{V s["))))
         (if stack
           (progn
-            (demand (and (= start 4) (= (op-name x) "defun") (<= (number k) 256)
+            (demand (and (not looping) (= start 4) (= (op-name x) "defun") (<= (number k) 256)
                          (or (= ret "bool") (= ret "i64"))) "invalid stack frame")
             (fold (i 0 (size ps)) (n 0)
               (let ((t (part (at ps i) 1)))
@@ -3356,12 +3444,465 @@
   (native-run code offset))
 (defun write-code ((code str)) unit (print code))
 (defun load-source ((path str)) str (read-file path))
+; BEGIN REPL
+; Serialize reader trees for the next submission and for independent validation.
+(defun repl-escape ((s str)) str
+  (let ((parts (node "")))
+    (fold (i 0 (bytes s)) (n 0)
+      (let ((b (byte-at s i)))
+        (put parts (cond ((= b 10) "\\n") ((= b 13) "\\r") ((= b 9) "\\t")
+                         ((= b 34) "\\\"") ((= b 92) "\\\\")
+                         (else (slice s i (+ i 1))))) 0))
+    (join parts "")))
+(defun repl-text ((x node)) str
+  (cond ((group? x) (cat3 "(" (repl-source x) ")"))
+        ((= (tag x) "\"") (cat3 "\"" (repl-escape (get x 0)) "\""))
+        (else (tag x))))
+(defun repl-source ((forms node)) str
+  (let ((pieces (node "")))
+    (each forms (lambda ((x node)) unit (put pieces (repl-text x))))
+    (join pieces " ")))
+(defun repl-definition? ((x node)) bool
+  (or (= (head x) "defun") (= (head x) "defmacro") (= (head x) "defthm")))
+(defun repl-flag ((x node) (key str)) str
+  (if (fold (i 4 (size x)) (yes false) (or yes (= (head (at x i)) key))) "true" "false"))
+(defun describe-one ((x node) (line-no str) (json bool)) unit
+  (let ((sig (iv-text (fold (i 0 4) (s (node "(")) (add s (at x i))))))
+    (if json
+      (print (cat4 (cat3 "{\"signature\":\"" sig "\",\"line\":") line-no
+        (cat4 ",\"requires\":" (repl-flag x "requires") ",\"ensures\":" (repl-flag x "ensures"))
+        (cat3 ",\"decreases\":" (repl-flag x "decreases") "}")))
+      (print sig))))
+
+; Type variables are shared nodes. Linking a variable constrains every use,
+; including the result of a recursive call. Concrete types use the compiler's
+; existing type trees. Number unresolved variables locally for :describe.
+(defun ri-resolve ((t node)) node
+  (if (and (= (tag t) "?") (> (size t) 0)) (ri-resolve (at t 0)) t))
+(defun ri-unify ((a node) (b node)) unit
+  (let ((x (ri-resolve a)) (y (ri-resolve b)))
+    (cond ((same-node? x y) (progn0))
+          ((= (tag x) "?") (push! x y))
+          ((= (tag y) "?") (push! y x))
+          (else (require (iv-same x y)
+                  (cat4 "E_TYPE: expected " (iv-text x) ", got " (iv-text y)))))))
+(defun ri-display ((t node) (names node)) node
+  (let ((x (ri-resolve t)))
+    (if (/= (tag x) "?") x
+      (let ((id (fold (i 0 (size names)) (n 0) (if (same-node? x (at names i)) (+ i 1) n))))
+        (when (= id 0) (push! names x))
+        (node (cat "?" (decimal (if (= id 0) (size names) id))))))))
+(defun ri-params ((ps node) (env node)) node
+  (require (group? ps) "E_SYNTAX: expected parameters")
+  (let ((types (node "(")) (seen (node "")))
+    (each ps (lambda ((p node)) unit
+      (let* ((name (if (group? p) (get p 0) (tag p))) (t (if (group? p) (at p 1) (node "?"))))
+        (name-ok name)
+        (when (group? p) (arity p 1) (check-type t))
+        (require (not (found (lookup seen name))) "E_SYNTAX: duplicate parameter")
+        (put seen name) (push! types t) (push! env (one name t)))))
+    types))
+(defun ri-apply ((sig node) (args node)) node
+  (let ((ps (at sig 1)))
+    (require (= (size ps) (size args)) "E_ARITY: wrong arity")
+    (fold (i 0 (size ps)) (n 0) (ri-unify (at ps i) (at args i)) 0)
+    (at sig 2)))
+(defun ri-ground ((sig node)) bool
+  (fold (i 0 (size (at sig 1))) (ok (/= (tag (ri-resolve (at sig 2))) "?"))
+    (and ok (/= (tag (ri-resolve (at (at sig 1) i))) "?"))))
+(defun ri-body ((ctx node) (env node) (x node) (start i64)) node
+  (fold (i start (size x)) (t (node "unit"))
+    (ri-at ctx env x i)))
+(defun ri-function-body ((ctx node) (env node) (x node) (start i64) (ret node)) unit
+  (let ((p (node (decimal start))))
+    (while (and (< (pos p) (size x)) (clause? (head (at x (pos p)))))
+      (let* ((cl (at x (pos p))) (op (head cl)) (scope (copy env)))
+        (arity cl 1)
+        (when (= op "ensures") (push! scope (one "result" ret)))
+        (ri-unify (node (cond ((= op "decreases") "i64") ((= op "emits") "str") (else "bool")))
+                  (ri-at ctx scope cl 1))
+        (move p (+ (pos p) 1))))
+    (require (< (pos p) (size x)) "E_SYNTAX: missing body")
+    (ri-unify ret (ri-body ctx env x (pos p)))))
+; ctx holds a compiler module, completed instances, and the active functions.
+; An instance stores the rewritten form and its signature. A generic call
+; receives a fresh instance so its arguments are evaluated exactly once.
+(defun ri-instance ((ctx node) (name str) (args node) (root bool)) node
+  (let* ((m (at ctx 0)) (defs (at m 1)) (done (at ctx 1)) (active (at ctx 2))
+         (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (lookup done name)))
+    (if (or (found old) (and (found base) (or root (ri-ground (at base 1)))))
+      (let ((inst (if (found old) old base)))
+        (unless root (ri-apply (at inst 1) args)) inst)
+      (let* ((d (at (lookup defs name) 0)) (x (at (read-all (repl-text d)) 0))
+             (env (node "")) (types (ri-params (at x 2) env))
+             (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
+             (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
+             (label (node name)) (start (if explicit 4 3)))
+        (unless root
+          (ri-apply sig args)
+          (while (or (found (lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
+            (move done (+ 1 (pos done)))
+            (set-tag! label (cat3 name "-repl-" (tag done)))))
+        (when explicit (check-type ret))
+        (set-at! x 1 label)
+        (let ((inst (add (two (tag label) x sig) (node (decimal start)))))
+          (set-at! ctx 2 (add (copy active) (one name inst)))
+          (ri-function-body ctx env x start ret)
+          (set-at! ctx 2 active)
+          (push! done inst) inst)))))
+(defun ri-call ((ctx node) (env node) (x node)) node
+  (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
+         (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
+    (cond
+      ((found (lookup (at m 1) op))
+       (let ((inst (ri-instance ctx op args false)))
+         (set-at! x 0 (node (tag inst))) (at (at inst 1) 2)))
+      ((= op "funcall")
+       (let ((sig (ri-resolve (at args 0))))
+         (require (= (head sig) "fn") "E_TYPE: funcall needs a known closure type")
+         (ri-apply sig (fold (i 1 (size args)) (a (node "")) (add a (at args i))))))
+      ((or (= op "=") (= op "/="))
+       (arity x 2) (ri-unify (at args 0) (at args 1)) (node "bool"))
+      ((= op "print") (arity x 1) (node "unit"))
+      ((or (= op "+") (= op "*") (= op "list") (and (= op "-") (= (size args) 1))
+           (= op "and") (= op "or") (= op "implies") (= op "invariant") (= op "decreases") (= op "requires"))
+       (let ((t (node (if (or (= op "+") (= op "-") (= op "*") (= op "list") (= op "decreases")) "i64" "bool"))))
+         (each args (lambda ((a node)) unit (ri-unify t a))) (if (= op "list") (node "list") t)))
+      ((found prim) (ri-apply (at prim 1) args))
+      (else (fail (cat "E_NAME: unknown function " op))))))
+; Store the expansion in the caller so specialized generic names reach
+; code generation. Give generated bindings a prefix absent from the input.
+(defun ri-expanded ((x node) (prefix str)) node
+  (cond ((group? x)
+         (fold (i 0 (size x)) (out (node "(")) (add out (ri-expanded (at x i) prefix))))
+        ((begins (tag x) "@") (node (cat prefix (slice (tag x) 1 (bytes (tag x))))))
+        (else x)))
+(defun ri-at ((ctx node) (env node) (parent node) (index i64)) node
+  (let* ((x (at parent index)) (m (at ctx 0)) (macro (lookup (at m 4) (head x))))
+    (if (found macro)
+      (progn (set-at! parent index (ri-expanded (expand-form m x macro) (get ctx 3)))
+             (ri-at ctx env parent index))
+      (ri-expr ctx env x))))
+(defun ri-expr ((ctx node) (env node) (x node)) node
+  (move ctx (+ 1 (pos ctx)))
+  (require (< (pos ctx) 100000) "E_LIMIT: inference budget exceeded")
+  (let* ((op (head x)) (s (tag x)))
+    (cond
+      ((= s "\"") (node "str"))
+      ((or (= s "true") (= s "false")) (node "bool"))
+      ((integer? s) (node "i64"))
+      ((or (= s "nil") (= op "quote") (and (group? x) (= (size x) 0))) (node "list"))
+      ((not (group? x))
+       (let ((b (lookup env s))) (require (found b) (cat "E_NAME: unbound variable " s)) (at b 0)))
+      ((= op "progn") (ri-body ctx env x 1))
+      ((= op "if")
+       (arity x 3) (ri-unify (node "bool") (ri-at ctx env x 1))
+       (let ((yes (ri-at ctx env x 2))) (ri-unify yes (ri-at ctx env x 3)) yes))
+      ((= op "cond")
+       (let ((t (node "?")))
+         (fold (i 1 (size x)) (n 0)
+           (let ((cl (at x i)))
+             (unless (= (head cl) "else") (ri-unify (node "bool") (ri-at ctx env cl 0)))
+             (ri-unify t (ri-body ctx env cl 1)) 0))
+         t))
+      ((or (= op "when") (= op "unless") (= op "while"))
+       (ri-unify (node "bool") (ri-at ctx env x 1))
+       (ri-body ctx env x 2) (node "unit"))
+      ((or (= op "let") (= op "let*"))
+       (let ((inner (copy env)))
+         (each (at x 1) (lambda ((p node)) unit
+           (push! inner (one (get p 0) (ri-at ctx (if (= op "let") env inner) p 1)))))
+         (ri-body ctx inner x 2)))
+      ((= op "fold")
+       (let* ((r (at x 1)) (a (at x 2)) (inner (copy env)) (t (ri-at ctx env a 1)))
+         (ri-unify (node "i64") (ri-at ctx env r 1))
+         (ri-unify (node "i64") (ri-at ctx env r 2))
+         (push! inner (one (get r 0) (node "i64"))) (push! inner (one (get a 0) t))
+         (ri-unify t (ri-body ctx inner x 3)) t))
+      ((= op "lambda")
+       (let* ((inner (copy env)) (sig (signature (at x 1) (at x 2))))
+         (ri-params (at x 1) inner)
+         (ri-function-body ctx inner x 3 (at x 2)) sig))
+      ((= op "function")
+       (let ((sig (at (ri-instance ctx (get x 1) (node "") true) 1)))
+         (require (ri-ground sig) "E_TYPE: add types before using a generic function as a closure")
+         (add (two "(" (node "fn")
+           (fold (i 0 (size (at sig 1))) (ps (node "(")) (add ps (ri-resolve (at (at sig 1) i)))))
+           (ri-resolve (at sig 2)))))
+      (else (ri-call ctx env x)))))
+(defun ri-annotate ((inst node)) node
+  (let* ((x (at inst 0)) (sig (at inst 1)) (names (node "")) (ps (node "("))
+         (out (add (two "(" (node "defun") (at x 1)) ps)))
+    (fold (i 0 (size (at x 2))) (n 0)
+      (let ((p (at (at x 2) i)))
+        (push! ps (two "(" (if (group? p) (at p 0) p) (ri-display (at (at sig 1) i) names))) 0))
+    (push! out (ri-display (at sig 2) names))
+    (fold (i (pos (at inst 2)) (size x)) (d out) (add d (at x i)))))
+(defun repl-prepare ((forms node) (action str) (json bool)) node
+  (let* ((defs (node "")) (m (add (add (two "" (library) defs) (node "")) (node "")))
+         (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
+    (push! m (node "0"))
+    (let ((prefix (node "repl-local-")) (source (repl-source forms)))
+      (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
+      (push! ctx prefix))
+    (each forms (lambda ((x node)) unit
+      (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
+            ((= (head x) "defun") (available m (get x 1)) (push! defs (one (get x 1) x)))
+            (else (push! rest x)))))
+    (each defs (lambda ((d node)) unit
+      (let ((inst (ri-instance ctx (tag d) (node "") true)))
+        (when (= action "describe") (describe-one (ri-annotate inst) "1" json)))))
+    (fold (i 0 (size rest)) (n 0)
+      (let ((x (at rest i)) (env (node "")))
+        (if (= (head x) "defthm")
+          (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
+          (ri-at ctx env rest i)) 0))
+    (each (at ctx 1) (lambda ((inst node)) unit
+      (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
+        (require (and (/= action "verify")
+                      (fold (i 0 (size (at (at inst 1) 1))) (var false)
+                        (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
+                 (cat "E_TYPE: explicit types required for " (tag inst))))))
+    (each rest (lambda ((x node)) unit (push! typed x))) typed))
+
+; A worker owns the reader, type checker and temporary program for one input.
+; Its first line is the candidate definition set. Commit only on exit status 0.
+(defun repl-worker ((action str) (json bool)) unit
+  (diagnostic-at "<repl>" 1 json)
+  (let* ((input (read-file "-")) (sep (scan input 0 true))
+         (previous (read-all (slice input 0 sep))) (fresh (read-all (slice input sep (bytes input))))
+         (names (node "")) (defs (node "")) (forms (node "")) (options (compiler-options json)))
+    (each fresh (lambda ((x node)) unit
+      (when (repl-definition? x)
+        (require (not (found (lookup names (get x 1)))) "E_SYNTAX: duplicate definition")
+        (put names (get x 1)))))
+    (each previous (lambda ((x node)) unit
+      (unless (found (lookup names (get x 1))) (push! forms x))))
+    (each fresh (lambda ((x node)) unit (push! forms x)))
+    (each forms (lambda ((x node)) unit (when (repl-definition? x) (push! defs x))))
+    (print (repl-source defs))
+    (let* ((prepared (repl-prepare forms action json)) (src (repl-source prepared)))
+      (unless (= action "describe")
+        (when (native-arm64?) (set-tag! (at options 6) "arm64"))
+        (let ((code (compile-file src prepared (if (= action "verify") "verify" "emit-eval") options)))
+          (cond ((= action "verify") (compiler-summary options false true))
+                ((> (pos (at options 4)) 0) (run-code code (argc)))
+                (else (progn0))))))))
+(defun repl-submit ((state node) (line str) (json bool)) unit
+  (let* ((action (cond ((= line ":verify") "verify") ((= line ":describe") "describe") (else "eval")))
+         (cmd (two "" (node "--repl-input") (node action)))
+         (input (cat3 (tag state) "\n" (if (= action "eval") line ""))))
+    (when json (put cmd "--json"))
+    (let* ((reply (run-process cmd input)) (out (get reply 0)) (sep (scan out 0 true)))
+      (when (< sep (bytes out)) (write (slice out (+ sep 1) (bytes out))))
+      (console "stderr" (get reply 1))
+      (when (= (tag reply) "0") (set-tag! state (slice out 0 sep))))))
+
+; Lexical scan shared by multiline input and completion. Track the current
+; token's byte offset, ignoring parentheses in comments and quoted strings.
+(defun repl-scan ((s str)) node
+  (let ((p (node "0")) (depth (node "0")) (start (node "0")) (mode (node "")))
+    (while (< (pos p) (bytes s))
+      (let* ((i (pos p)) (b (byte-at s i)))
+        (move p (+ i 1))
+        (cond
+          ((= (tag mode) "comment") (when (= b 10) (set-tag! mode "") (move start (pos p))))
+          ((= (tag mode) "string")
+           (when (= b 92) (move p (+ i 2)))
+           (when (= b 34) (set-tag! mode "") (move start (pos p))))
+          ((= b 59) (set-tag! mode "comment"))
+          ((= b 34) (set-tag! mode "string"))
+          ((delimiter b)
+           (when (= b 40) (move depth (+ 1 (pos depth))))
+           (when (= b 41) (move depth (- (pos depth) 1)))
+           (move start (pos p)))
+          (else (progn0)))))
+    (two (tag start) depth mode)))
+(defun repl-more? ((s str)) bool
+  (let ((info (repl-scan s))) (or (> (pos (at info 0)) 0) (= (get info 1) "string"))))
+(defun repl-trim ((s str)) str
+  (let ((a (node "0")) (b (node (decimal (bytes s)))))
+    (while (and (< (pos a) (pos b)) (<= (byte-at s (pos a)) 32)) (move a (+ (pos a) 1)))
+    (while (and (< (pos a) (pos b)) (<= (byte-at s (- (pos b) 1)) 32)) (move b (- (pos b) 1)))
+    (slice s (pos a) (pos b))))
+(defun repl-commands () str ":quit :verify :describe :reset :help")
+(defun repl-complete ((s str) (defs str)) node
+  (let* ((info (repl-scan s)) (a (pos info)) (prefix (lower (slice s a (bytes s))))
+         (matches (node (tag info))) (words (read-all
+          "defkernel defmacro defthm defun if let let* cond when unless progn fold while lambda function funcall list
+           implies and or requires ensures decreases invariant print quote nil true false else result bool str unit i64")))
+    (when (= (get info 1) "")
+      (unless (begins prefix ":")
+        (progn
+          (each (library) (lambda ((x node)) unit (put words (tag x))))
+          (each (read-all defs) (lambda ((x node)) unit (put words (get x 1))))))
+      (each (if (and (begins prefix ":") (= (repl-trim (slice s 0 a)) ""))
+                (read-all (repl-commands)) words)
+        (lambda ((w node)) unit (when (begins (tag w) prefix) (push! matches w)))))
+    matches))
+(defun repl-decode ((line str)) str
+  (let ((parts (node "")) (i (node "0")))
+    (while (< (pos i) (bytes line))
+      (let* ((a (pos i)) (b (peek line (+ a 1))))
+        (if (and (= (byte-at line a) 92) (or (= b 110) (= b 114) (= b 116) (= b 92) (= b 34)))
+          (progn (put parts (unescape b)) (move i (+ a 2)))
+          (progn (put parts (slice line a (+ a 1))) (move i (+ a 1))))))
+    (join parts "")))
+(defun repl-history ((s str)) node
+  (let ((history (node "")))
+    (each (split-lines (cat s "\n")) (lambda ((x node)) unit
+      (unless (or (= (tag x) "") (= (tag x) "#V2")) (put history (repl-decode (tag x))))))
+    history))
+(defun repl-save ((history node)) str
+  (let ((from (- (size history) 1000)) (lines (node "")))
+    (put lines "#V2")
+    (fold (i (if (> from 0) from 0) (size history)) (n 0)
+      (put lines (repl-escape (get history i))) 0)
+    (cat (join lines "\n") "\n")))
+(defun repl-remember ((history node) (s str)) unit
+  (unless (or (= (repl-trim s) "") (= (repl-trim s) ":quit") (= (peek s 0) 32)
+              (and (> (size history) 0) (= (get history (- (size history) 1)) s)))
+    (put history s)))
+(defun repl-contains ((s str) (part str)) bool
+  (fold (i 0 (+ 1 (- (bytes s) (bytes part)))) (ok false)
+    (or ok (= (slice s i (+ i (bytes part))) part))))
+; Redraw a multiline entry from the first line rather than echoing old
+; lines again on every key. The terminal tracks UTF-8 display widths.
+(defun repl-redraw ((s str) (cursor i64) (rows node)) unit
+  (let* ((esc (console "escape" "")) (prefix (slice s 0 cursor))
+         (lines (fold (i 0 (bytes prefix)) (n 0) (if (= (byte-at prefix i) 10) (+ n 1) n))))
+    (when (> (pos rows) 0) (write (cat4 esc "[" (tag rows) "A")))
+    (write (cat4 "\r" esc "[Jlispect> " s))
+    (when (< cursor (bytes s))
+      (let ((after (fold (i cursor (bytes s)) (n 0) (if (= (byte-at s i) 10) (+ n 1) n))))
+        (when (> (+ lines after) 0) (write (cat4 esc "[" (decimal (+ lines after)) "A")))
+        (write (cat "\rlispect> " prefix))))
+    (move rows lines)))
+(defun repl-prev ((s str) (i i64)) i64
+  (if (and (> i 1) (= (logand (byte-at s (- i 1)) 192) 128)) (repl-prev s (- i 1)) (- i 1)))
+(defun repl-next ((s str) (i i64)) i64
+  (if (= (logand (peek s (+ i 1)) 192) 128) (repl-next s (+ i 1)) (+ i 1)))
+(defun repl-key () str (console "key" ""))
+(defun repl-edit ((history node) (defs str) (done node)) str
+  (let* ((rows (node "0")) (buf (node "")) (cursor (node "0"))
+         (index (node (decimal (size history)))) (draft (node "")) (search (node ""))
+         (accepted (node "")) (tab (node "")))
+    (while (not (found accepted))
+      (let* ((s (tag buf)) (i (pos cursor)) (left (slice s 0 i)) (right (slice s i (bytes s))))
+        (repl-redraw s i rows)
+        (let* ((key (repl-key)) (b (peek key 0)))
+          (unless (= b 9) (set-tag! tab ""))
+          (unless (= b 18) (set-tag! search ""))
+          (cond
+            ((or (< b 0) (and (= b 4) (= s ""))) (set-tag! done "yes") (set-tag! accepted "yes"))
+            ((= b 3) (set-tag! buf "") (set-tag! accepted "yes"))
+            ((or (= b 10) (= b 13))
+             (if (repl-more? s) (progn (set-tag! buf (cat s "\n")) (move cursor (+ (bytes s) 1)))
+               (set-tag! accepted "yes")))
+            ((= b 1) (move cursor 0))
+            ((= b 5) (move cursor (bytes s)))
+            ((and (= b 4) (< i (bytes s))) (set-tag! buf (cat left (slice s (repl-next s i) (bytes s)))))
+            ((and (or (= b 127) (= b 8)) (> i 0))
+             (move cursor (repl-prev s i)) (set-tag! buf (cat (slice s 0 (pos cursor)) right)))
+            ((= b 9)
+             (let ((matches (repl-complete left defs)))
+               (cond ((= (size matches) 1)
+                      (let ((new (cat (slice left 0 (pos matches)) (get matches 0))))
+                        (set-tag! buf (cat new right)) (move cursor (bytes new))))
+                     ((found tab) (print (cat "\n" (join matches "  "))) (move rows 0))
+                     (else (set-tag! tab "yes")))))
+            ((= b 18)
+             (unless (found search) (set-tag! search (cat "?" s)))
+             (let* ((q (slice (tag search) 1 (bytes (tag search))))
+                    (j (fold (k 0 (pos index)) (best -1) (if (repl-contains (get history k) q) k best))))
+               (when (>= j 0) (move index j) (set-tag! buf (get history j)) (move cursor (bytes (tag buf))))))
+            ((= b 27)
+             (when (= (repl-key) "[")
+               (let ((arrow (repl-key)))
+                 (cond ((and (= arrow "D") (> i 0)) (move cursor (repl-prev s i)))
+                       ((and (= arrow "C") (< i (bytes s))) (move cursor (repl-next s i)))
+                       ((or (= arrow "A") (= arrow "B"))
+                        (when (= (pos index) (size history)) (set-tag! draft s))
+                        (let ((j (+ (pos index) (if (= arrow "A") -1 1))))
+                          (when (and (>= j 0) (<= j (size history)))
+                            (move index j)
+                            (set-tag! buf (if (= j (size history)) (tag draft) (get history j)))
+                            (move cursor (bytes (tag buf))))))
+                       (else (progn0))))))
+            ((>= b 32) (set-tag! buf (cat3 left key right)) (move cursor (+ i 1)))
+            (else (progn0))))))
+    (repl-redraw (tag buf) (bytes (tag buf)) rows)
+    (print "") (repl-remember history (tag buf)) (tag buf)))
+(defun repl-pipe ((done node)) str
+  (let ((buf (node "")) (more (node "yes")))
+    (while (found more)
+      (let ((s (console "line" "")))
+        (if (= s "")
+          (progn (require (= (tag buf) "") "E_INCOMPLETE: incomplete input")
+                 (set-tag! done "yes") (set-tag! more ""))
+          (progn (set-tag! buf (cat (tag buf) s))
+                 (unless (repl-more? (tag buf)) (set-tag! more ""))))))
+    (tag buf)))
+(defun repl ((json bool)) unit
+  (let* ((tty (= (console "tty" "") "yes")) (state (node "")) (done (node ""))
+         (history (if tty (repl-history (console "load-history" "")) (node ""))))
+    (when tty (print "Lispect 0.8.0   :help for commands"))
+    (while (not (found done))
+      (let* ((s (if tty (repl-edit history (tag state) done) (repl-pipe done))) (cmd (repl-trim s)))
+        (cond ((= cmd ":quit") (set-tag! done "yes"))
+              ((= cmd ":reset") (set-tag! state ""))
+              ((= cmd ":help") (print (repl-commands))
+               (print "Up/Down: history   Ctrl-R: search   Tab: complete   Ctrl-C: cancel"))
+              ((/= cmd "") (repl-submit state cmd json))
+              (else (progn0)))))
+    (when tty (console "save-history" (repl-save history)) (progn0))))
+; END REPL
+
+(defun compiler-options ((json bool)) node
+  (let ((opts (two "0" (node "1") (node "no"))))
+    (put opts "0") (put opts "0") (put opts "0")
+    (put opts (if json "json" "plain")) (put opts "auto") opts))
+(defun compiler-summary ((opts node) (kernel-mode bool) (proofs bool)) unit
+  (if (= (get opts 5) "json")
+    (print (cat4 (cat3 (if kernel-mode "{\"ok\":true,\"kernels\":1,\"backend\":\"metal\",\"functions\":"
+                  "{\"ok\":true,\"functions\":") (get opts 2) ",\"theorems\":")
+                (get opts 3) (cat3 ",\"expressions\":" (get opts 4) ",\"obligations\":")
+                (cat (if proofs (tag opts) "null") "}")))
+    (print (if proofs (cat3 "verified " (tag opts) " obligations") "typechecked"))))
+(defun compiler-read ((src str) (opts node) (describe bool)) node
+  (let ((lines (at opts 5)) (json (= (get opts 5) "json")))
+    (if (not (or json describe)) (read-all src)
+      (let* ((forms (node "(")) (p (node "0")) (line-no (node "1")) (previous (node "0")))
+        (when (begins src "#!") (move p (scan src 0 true)))
+        (while (< (skip src (pos p)) (bytes src))
+          (let ((i (skip src (pos p))))
+            (move line-no (fold (j (pos previous) i) (n (pos line-no)) (if (= (byte-at src j) 10) (+ n 1) n)))
+            (move previous i)
+            (diagnostic-at "" (pos line-no) json)
+            (let ((x (read-one src p 0)))
+              (push! lines (one (tag line-no) x)) (push! forms x))))
+        forms))))
+(defun compiler-asm ((code str)) unit
+  (let ((cmd (node "clang")))
+    (put cmd "-x") (put cmd "c") (put cmd "-std=c11") (put cmd "-O3")
+    (put cmd "-march=native") (put cmd "-S") (put cmd "-I")
+    (put cmd (console "runtime" "")) (put cmd "-") (put cmd "-o") (put cmd "-")
+    (let ((reply (run-process cmd code)))
+      (console "stderr" (get reply 1))
+      (require (= (tag reply) "0") "E_BUILD: assembly generation failed")
+      (write (get reply 0)))))
+(defun compiler-command? ((op str)) bool
+  (or (= op "check") (= op "describe") (= op "eval") (= op "verify") (= op "build")
+      (= op "run") (= op "asm") (= op "emit-c") (= op "emit-eval") (= op "emit-metal")
+      (= op "emit-metal-host") (= op "optimize") (= op "emit-proof") (= op "emit-kernel")))
 (defun command ((offset i64)) unit
-  (require (> (argc) (+ offset 1)) "expected command and input")
-  (let* ((op (arg offset)) (index (node (decimal (+ offset 1)))) (path (node "")) (out (node ""))
+  (let* ((implicit (not (compiler-command? (arg offset)))) (jobs (node ""))
+         (op (if implicit "run" (arg offset)))
+         (index (node (decimal (if implicit offset (+ offset 1)))))
+         (path (node "")) (out (node ""))
          (shared (node "")) (batch (node "")) (arm (node "")) (reference (node "")) (portable (node ""))
-         (opts (two "0" (node "1") (node "no"))))
-    (put opts "0") (put opts "0") (put opts "0") (put opts (if (= offset 1) "json" "plain")) (put opts "auto")
+         (opts (compiler-options (= offset 1))))
+    (require (or implicit (> (argc) (+ offset 1))) "E_USAGE: expected command and input")
     (while (and (< (pos index) (argc)) (not (and (= op "run") (found path))))
       (let* ((flag (arg (pos index))))
         (move index (+ (pos index) 1))
@@ -3379,60 +3920,71 @@
                (require (found batch) "empty batch layout"))
               ((= flag "--verified") (set-tag! (at opts 1) "yes"))
               ((= flag "--jobs")
+               (require (and (not (found jobs)) (or (= op "build") (= op "run") (= op "asm") (= op "emit-c")))
+                        "E_USAGE: unexpected --jobs")
+               (set-tag! jobs "yes")
                (let* ((n (arg-int (pos index))))
                  (require (and (>= n 1) (<= n 64)) "jobs must be between 1 and 64")
                  (move (at opts 0) n) (move index (+ (pos index) 1))))
               ((and (= flag "-o") (= op "build") (not (found out)))
                (set-tag! out (arg (pos index))) (move index (+ (pos index) 1)))
+              ((and (not (= op "eval")) (begins flag "-") (/= flag "-")) (error "E_USAGE: unknown option"))
               ((not (found path)) (set-tag! path flag))
               (else (error "unexpected argument")))))
     (require (found path) "missing file")
     (when (found portable)
       (require (and (not (found arm)) (or (= op "build") (= op "run"))) "unexpected --c"))
     (when (and (native-arm64?) (not (found portable)) (not (found shared)) (not (found arm))
-               (or (= op "build") (= op "run")) (= (get opts 0) "1") (= (get opts 6) "auto"))
+               (or (= op "build") (= op "run") (= op "eval")) (= (get opts 0) "1") (= (get opts 6) "auto"))
       (set-tag! arm "default"))
     (when (found arm)
-      (require (and (or (= op "build") (= op "run")) (not (found shared)) (= (get opts 0) "1"))
+      (require (and (or (= op "build") (= op "run") (= op "eval")) (not (found shared)) (= (get opts 0) "1"))
                "ARM64 requires a sequential executable build or run")
       (set-tag! (at opts 6) "arm64"))
     (require (or (found shared) (not (found batch))) "--batch requires --shared")
     (if (found shared)
       (progn (put (at opts 0) (tag batch)) (set-tag! (at opts 6) "off")
              (set-tag! (at opts 1) "yes")) (progn0))
+    (diagnostic-at (if (= op "eval") "<eval>" (tag path)) 0 (= (get opts 5) "json"))
     (let* ((eval-mode (= op "eval"))
            (src (if eval-mode (tag path) (load-source (tag path))))
            (packed (and (found arm) (not (found reference)) (= op "build")
                         (found out) (/= (tag path) (tag out)) (= (get opts 1) "no")
                         (native-assemble src (tag path) (tag out) (builtins) (function pack-body)))))
       (unless packed
-        (let* ((forms (read-all src))
+        (let* ((forms (compiler-read src opts (= op "describe")))
            (kernel-mode (and (> (size forms) 0) (= (head (at forms 0)) "defkernel")))
            (code (if kernel-mode
                    (progn (require (not (or (= (tag arm) "yes") (found shared))) "cannot export a Metal kernel") (gpu-compile forms op opts))
-                   (if (found arm) (compile-file src forms op opts)
-                     (iv-dispatch src forms (if eval-mode "emit-eval" op) opts)))))
-      (cond ((= op "check") (print "typechecked"))
-            ((= op "verify")
-             (if (= (get opts 5) "json")
-               (print (cat4 (cat3 (if kernel-mode "{\"ok\":true,\"kernels\":1,\"backend\":\"metal\",\"functions\":"
-                           "{\"ok\":true,\"functions\":") (get opts 2) ",\"theorems\":")
-                       (get opts 3) (cat3 ",\"expressions\":" (get opts 4) ",\"obligations\":")
-                       (cat (tag opts) "}")))
-               (print (cat3 "verified " (tag opts) " obligations"))))
+                   (if (found arm) (compile-file src forms (if eval-mode "emit-eval" op) opts)
+                     (iv-dispatch src forms (cond (eval-mode "emit-eval") ((= op "describe") "check") ((= op "asm") "emit-c") (else op)) opts)))))
+      (cond ((or (= op "check") (= op "verify")) (compiler-summary opts kernel-mode (= op "verify")))
+            ((= op "describe")
+             (fold (i 0 (size forms)) (n 0)
+               (when (= (head (at forms i)) "defun")
+                 (describe-one (at forms i) (get (at opts 5) i) (= (get opts 5) "json"))) 0)
+             (progn0))
+            ((= op "asm") (compiler-asm code))
             ((or (= op "optimize") (= op "emit-kernel") (= op "emit-proof") (= op "emit-c") (= op "emit-eval") (= op "emit-metal") (= op "emit-metal-host")) (write-code code))
             ((= op "build") (require (found out) "expected -o EXE")
              (publish code (tag path) (tag out)))
             ((or (= op "run") eval-mode) (run-code code (pos index)))
             (else (error "unknown compiler command"))))))))
 (defun main () unit
-  (cond ((or (= (argc) 0) (= (arg 0) "--help"))
+  (let ((json (and (> (argc) 0) (= (arg 0) "--json"))))
+    (diagnostic-at "<command>" 0 json)
+  (cond ((or (= (argc) 0) (and json (= (argc) 1)) (= (arg (if json 1 0)) "repl"))
+         (require (<= (argc) (if json 2 1)) "E_USAGE: repl takes no arguments")
+         (repl json))
+        ((= (arg 0) "--repl-input") (repl-worker (arg 1) (= (argc) 3)))
+        ((or (= (arg 0) "--help") (= (arg 0) "-h") (= (arg 0) "help"))
+         (print "lispect repl  |  lispect [--json] describe FILE  |  lispect asm FILE")
          (print "lispect check|verify|emit-metal|emit-metal-host|emit-c|build|run [--verified] [--jobs N] FILE [-o OUT]")
          (print "lispect build|run --arm64 FILE [-o EXE]  |  native Apple silicon")
          (print "lispect build|run --arm64-reference|--c FILE  |  force reference or C backend")
          (print "lispect build --shared [--batch LAYOUT] FILE -o LIB")
          (print "lispect optimize|emit-kernel|emit-proof FILE  |  --no-interval disables CPU specialization")
          (print "lispect eval FORMS  |  lispect --json verify FILE"))
-        ((= (arg 0) "--version") (print "lispect 0.8.0"))
-        (else (command (if (= (arg 0) "--json") 1 0)))))
+        ((or (= (arg 0) "--version") (= (arg 0) "-V")) (print "lispect 0.8.0"))
+        (else (command (if json 1 0))))))
 (main)

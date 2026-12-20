@@ -37,9 +37,7 @@ for fn, expected in [(lib.lispect_sum_add_one, 63), (lib.lispect_any_negative, 0
     assert status == 0 and total.value == expected
 ```
 
-The combined Cargo CLI accepts the same flags. Use `emit-c --shared` to
-inspect the generated unit. For ordinary serial code the combined CLI also
-has a legacy Rust backend. Pass `--hosted` to select the Lispect backend.
+Use `emit-c --shared` to inspect the generated unit.
 
 ## Eligibility and verification
 
@@ -90,4 +88,4 @@ Sum combines i64 results modulo 2^64. From 65536 records it can use
 `--jobs N` partitions, including the calling thread. Any requires a bool
 result and stops on the first true value in order. Only visited elements
 are checked for preconditions. Empty batches return zero. See the
-[Python regression](../tests/shared.py) and [Astrally results](../bench/astrally/README.md).
+[ABI assertions](../tests/backends.lisp), [Python caller](../tests/shared.py) and [Astrally results](../bench/astrally/README.md).

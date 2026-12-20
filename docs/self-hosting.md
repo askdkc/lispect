@@ -6,11 +6,11 @@
 
 Use the [direct ARM64 backend](arm64.md) with a native Lispect image and the
 compiler source. It emits a signed Mach-O executable. The remainder of this
-guide covers the portable C bootstrap and optional Cargo CLI.
+guide covers the portable C bootstrap and REPL.
 
 ## From a source checkout
 
-Use Clang and Make on a POSIX host. The bootstrap runs without Rust, Cargo or Z3. Install Z3 for verification and `make test-hosted`. This release was exercised on macOS arm64.
+Use Clang and Make on a POSIX host. The bootstrap runs without Z3. Install Z3 for verification and `make test-hosted`. This release was exercised on macOS arm64.
 
 ```sh
 make bootstrap
@@ -31,7 +31,7 @@ Once `target/selfhost/lispect` exists, edit the Lisp source and run the followin
 make selfhost
 ```
 
-This target has no Cargo or Rust step. To start from a different installation, use `make selfhost HOST=/path/to/lispect`. The compiler looks for `lispect.h` in `compiler/` relative to the working directory. Set `LISPECT_RUNTIME_DIR` to an absolute directory containing that header when working elsewhere. Generated applications need neither the header nor a compiler at run time.
+To start from a different installation, use `make selfhost HOST=/path/to/lispect`. The compiler looks for `lispect.h` in `compiler/` relative to the working directory. Set `LISPECT_RUNTIME_DIR` to an absolute directory containing that header when working elsewhere. Generated applications need neither the header nor a compiler at run time.
 
 The individual steps can also be run by hand.
 
@@ -54,17 +54,13 @@ The comparison checks for a fixed point in **generated C**. Executable bytes can
 
 Reproduce the release seed with `target/selfhost/lispect emit-c compiler/lispect.lisp > target/candidate.c` and `cmp bootstrap/seed.c target/candidate.c`. After editing the compiler, expect the candidate to change. Refresh the frozen seed only after checking the new fixed point. Changes to the language used by the compiler itself may require an intermediate compiler that understands the new syntax.
 
-The optional [Cargo build script](../build.rs) compiles the same seed and uses it to build the compiler embedded in the combined CLI. No Rust translator participates in the standalone bootstrap.
+## Compiler and REPL
 
-## Choosing a compiler
+Both `target/selfhost/lispect` and `target/arm64/lispect` include the REPL, command-line driver and verifier. Run `lispect --help` for commands. Use `--json` before `describe`, `check` or `verify` for machine-readable output. The `asm` command uses Clang. The `emit-c` output includes `lispect.h` by reference.
 
-| Entry point | Behavior |
-| --- | --- |
-| `target/selfhost/lispect` | Standalone Lispect compiler with `check`, `verify`, `eval`, `emit-c`, `build FILE -o EXE` and `run FILE [ARGS...]`. Use `--verified` before the file to gate a build or run, and `--jobs N` for parallel reductions. `--json verify FILE` prints a machine-readable success summary. Errors go to stderr as text. Use `-` for stdin. |
-| `target/release/lispect` | Combined CLI. Rust provides the REPL, legacy first-order interpreter and serial code generation. The embedded Lispect compiler handles all proofs, parallel builds and higher-order programs. |
-| `target/release/lispect build --hosted FILE -o EXE` | Explicitly select the Lispect compiler, including for a first-order program. The same option works after `check`, `run`, `eval`, `describe`, `emit-c` and `asm`. |
+The [REPL](../compiler/repl.lisp) retains the original definitions and infers missing types for each submission. A child compiler checks the candidate definitions and dependent calls. The session commits them only after compilation and execution succeed. The native Apple silicon REPL can evaluate expressions with an empty toolchain PATH. The portable REPL uses Clang. Proofs still require Z3. Run only trusted code. The language exposes file reads and process execution.
 
-The combined CLI accepts managed code in the REPL. Each managed submission compiles to a temporary executable. The REPL retains definitions, and the temporary process owns its heap. The standalone compiler's `emit-c` output includes `lispect.h` by reference. The combined CLI inlines the header. Run only trusted code. The language exposes file reads and primitives that can compile and execute C.
+After editing `compiler/repl.lisp`, run `make sync-repl` to embed the changes in the single-file compiler. `make check-kernel` rejects differences. The [Lispect tests](../tests/suite.lisp) link against the same compiler definitions. Run `make test` from the repository root.
 
 ## Runtime and limits
 
@@ -72,7 +68,7 @@ Every generated function reserves a contiguous frame on a shadow stack. All valu
 
 An allocation triggers collection when accounted heap storage reaches the threshold. After collection the next threshold is twice the retained size plus 256 KiB. The collector traces roots iteratively through closure environments, list tails, node labels and children. Each object is marked at most once. Sweeping unlinks and frees unreachable objects, including cycles. Live objects have stable addresses. This is a single-threaded, non-moving, stop-the-world collector. Some temporaries can remain rooted until their surrounding function returns. Macro use can cause conservative capture of additional in-scope bindings.
 
-The hosted runtime allows 1,048,576 root slots and 1,024 active frames including the script entry, subject to available memory and C stack. It has no general tail-call elimination. Use `fold` or `while` for long iterations. Hosted errors currently have less precise source locations than first-order diagnostics.
+The hosted runtime allows 1,048,576 root slots and 1,024 active frames including the script entry, subject to available memory and C stack. The compiler reuses the current frame for [direct tail recursion](language.md#direct-tail-recursion) without a pending postcondition. Each iteration stores the next arguments in a traced area beyond the temporary slots and clears the used temporaries before jumping back to the precondition.
 
 ## Verification and parallelism
 

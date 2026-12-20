@@ -1,6 +1,6 @@
 """Compare end-to-end process times for the same runtime-sized integer loop.
 
-Run cargo build --release, then python3 bench/bench.py. The native binary and
+Run make bootstrap, then python3 bench/bench.py. The native binary and
 SBCL FASL are built before timing. Each sample includes launching a fresh
 process through successful exit and collecting the printed checksum. A zero-trip
 control shows the scale of startup costs without subtracting them.
@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-LISPECT = HERE.parent / "target" / "release" / "lispect"
+LISPECT = HERE.parent / "target" / "selfhost" / "lispect"
 SOURCE = HERE / "mix.lisp"
 NATIVE = "Lispect native"
 
@@ -85,7 +85,7 @@ def main():
     if args.runs < 1:
         parser.error("runs must be positive")
     if not args.compiler.is_file():
-        parser.error(f"missing {args.compiler}. Run cargo build --release first")
+        parser.error(f"missing {args.compiler}. Run make bootstrap first")
 
     print(platform.platform(), platform.python_implementation(), platform.python_version())
     print(subprocess.check_output(["clang", "--version"], text=True).splitlines()[0])

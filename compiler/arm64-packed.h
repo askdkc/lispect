@@ -278,7 +278,7 @@ static void declarations(Module *m, const char *rules, const char *src) {
     unsigned first = m->nt;
     tokenize(m, src, m->strings + strlen(rules) + 1);
     // Restrict this path to definitions followed by a single invocation.
-    // The interpreter, macros, contracts and theorem-bearing units keep
+    // Macros, contracts and theorem-bearing units keep
     // the full checked path.
     for (unsigned i = first; i < m->nt; i = t[i].end) {
         CHECK(m, !t[i].kind && t[i].n && t[i + 1].name && m->nf + 1 < MAX_FUN);
@@ -344,6 +344,7 @@ typedef struct {
 typedef struct {
     Routine *fn;
     unsigned slots, nbind, mark, saved_pc, saved_slots, nargs, ncapture, result, arg_type;
+    unsigned body_pc, tail_fix;
     Binding env[MAX_BIND];
     Loc args[512], captures[MAX_BIND];
     bool leaf;
@@ -431,9 +432,7 @@ static inline void copy_to(Frame *f, unsigned rd, Loc src) {
     word(f, 0xa9002809 | (rd << 5));
     word(f, 0xf900080b | (rd << 5));
 }
-static Loc assign_slot(Frame *f, Loc dst, Loc src) {
-    NEED(type(src) && (!type(dst) || type(src) == type(dst)) && base_reg(dst) == 19 &&
-         index_of(dst) < f->slots);
+static void move_value(Frame *f, Loc dst, Loc src) {
     if (type(src) <= P_BOOL) {
         mem(f, true, 9, src);
         mem(f, false, 9, dst);
@@ -441,6 +440,11 @@ static Loc assign_slot(Frame *f, Loc dst, Loc src) {
         addr(f, 0, dst);
         copy_to(f, 0, src);
     }
+}
+static Loc assign_slot(Frame *f, Loc dst, Loc src) {
+    NEED(type(src) && (!type(dst) || type(src) == type(dst)) && base_reg(dst) == 19 &&
+         index_of(dst) < f->slots);
+    move_value(f, dst, src);
     return dst | (type(src) << 24);
 }
 static inline void service(Frame *f, unsigned id) {
@@ -480,9 +484,40 @@ static void prologue(Frame *f, Routine *r) {
     word(f, 0);
     service(f, 0);
     add_offset(f, 19, 0, 0);
+    f->body_pc = pc(f);
+    f->tail_fix = 0;
+}
+
+// The unpatched ADD pairs form a linked list. Their destination is the
+// traced argument area just past the last temporary of the whole routine.
+static Loc self_jump(Frame *f, const Loc *args, unsigned n) {
+    f->leaf = false;
+    unsigned first = f->slots;
+    for (unsigned i = 0; i < n; ++i)
+        assign_slot(f, fresh_slot(f, type(args[i])), args[i]);
+    unsigned site = pc(f);
+    word(f, f->tail_fix);
+    word(f, 0);
+    f->tail_fix = site;
+    for (unsigned i = 0; i < n; ++i)
+        move_value(f, location(type(args[i]), 20, i), location(type(args[i]), 19, first + i));
+    drop_slots(f, 0);
+    word(f, 0x14000000 | ((f->body_pc - pc(f)) & 0x3ffffff));
+    return fresh_slot(f, f->result);
 }
 static void epilogue(Frame *f, Loc v) {
     NEED(type(v) == f->result && !f->nargs);
+    if (f->tail_fix) {
+        unsigned off = f->slots * 24;
+        for (unsigned site = f->tail_fix; site;) {
+            unsigned prev = f->fn->code.words[site];
+            patch(f, site, 0x91000000 | ((off & 4095) << 10) | (19 << 5) | 20);
+            patch(f, site + 1, 0x91400000 | ((off >> 12) << 10) | (20 << 5) | 20);
+            site = prev;
+        }
+        f->slots += current_worker->m->syms[f->fn->name].argc;
+        NEED(f->slots < 65536);
+    }
     if (f->leaf && f->slots <= 256) {
         unsigned bytes = (f->slots * 24 + 15) & ~15u;
         patch(f, 9, 0xd2800009 | (bytes << 5));
@@ -640,7 +675,7 @@ static Loc atom(Module *m, Frame *f, unsigned x) {
     }
     decline();
 }
-static Loc apply_call(Module *m, Frame *f, unsigned x, Loc fn) {
+static Loc apply_call(Module *m, Frame *f, unsigned x, Loc fn, bool tail) {
     Token *t = m->tokens + x;
     NEED(!t->kind && t->n);
     unsigned n = t->n - (fn ? 2 : 1);
@@ -655,6 +690,8 @@ static Loc apply_call(Module *m, Frame *f, unsigned x, Loc fn) {
     NEED(s->argc == n && (s->function || s->primitive));
     for (unsigned j = 0; j < n; ++j)
         NEED(type(a[j]) == s->args[j]);
+    if (tail && s->function && m->func + s->function == f->fn)
+        return self_jump(f, a, n);
     if (s->function)
         return call(f, s->function, 0, a, n, s->result, false);
     Loc dst = fresh_slot(f, s->result);
@@ -712,11 +749,13 @@ static void observer(Module *m, unsigned x) {
 // 21..25: loop header, increment, annotations, current PC and back edge.
 // 26..29: +, *, =, /=. 30..32: closure entry, return and named reference.
 // 33..36: print, body start, erase checked annotations and unary minus.
+// 37: apply a direct call in tail position.
 static uint32_t step(Worker *w, unsigned op, unsigned x, unsigned y) {
     Module *m = w->m;
     Frame *f = w->stack + w->level;
     Token *t = m->tokens;
-    if (op <= 4 || op == 6 || op == 17 || op == 20 || op == 23 || op == 30 || op == 32 || op == 34)
+    if (op <= 4 || op == 6 || op == 17 || op == 20 || op == 23 || op == 30 || op == 32 ||
+        op == 34 || op == 37)
         NEED(x && x < m->nt);
     switch (op) {
     case 0: {
@@ -754,7 +793,8 @@ static uint32_t step(Worker *w, unsigned op, unsigned x, unsigned y) {
         f->args[f->nargs++] = x;
         return 0;
     case 6:
-        return apply_call(m, f, x, y);
+    case 37:
+        return apply_call(m, f, x, y, op == 37);
     case 7:
         return constant(f, x, y);
     case 9:

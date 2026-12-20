@@ -32,10 +32,29 @@ test-hosted:
 	! $(OUT)/lispect verify examples/rejected/callback.lisp 2>$(OUT)/failure.log
 	grep -q E_PROOF $(OUT)/failure.log
 
-test:
-	cargo fmt --all -- --check
-	cargo clippy --offline --all-targets -- -D warnings
-	cargo test --offline
+# Link the compiler definitions into the suite for reader and editor tests.
+# The last line is the CLI's (main) invocation.
+TEST_SOURCES = tests/harness.lisp tests/repl.lisp tests/proofs.lisp tests/cli.lisp tests/tail.lisp \
+               tests/translation.lisp tests/backends.lisp tests/suite.lisp
+ifeq ($(shell uname -s)-$(shell uname -m),Darwin-arm64)
+test: arm64
+TEST_HOST = $(ARM_OUT)/lispect
+else
+test: bootstrap
+TEST_HOST = $(OUT)/lispect
+endif
+
+define run_suite
+	@set -eu; dir=$$(mktemp -d "$(abspath $(OUT))/tests.XXXXXXXX"); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	sed '$$d' $(SOURCE) > "$$dir/suite.lisp"; \
+	cat $(1) >> "$$dir/suite.lisp"; \
+	"$(2)" build "$$dir/suite.lisp" -o "$$dir/test"; \
+	"$$dir/test" "$(abspath $(2))" "$$dir"
+endef
+
+test: check-kernel
+	$(call run_suite,$(TEST_SOURCES),$(TEST_HOST))
 
 # Keep the candidate separate until both translations and all local theorems pass.
 .PHONY: self-verify
@@ -186,5 +205,19 @@ selfhost-arm64: check-kernel
 	PATH=/nonexistent $(ARM_OUT)/rebuilt run --arm64 examples/collector.lisp
 	mv $(ARM_OUT)/rebuilt $(ARM_OUT)/lispect
 
-test-arm64: arm64
-	python3 tests/arm64.py $(ARM_OUT)/lispect
+test-arm64: arm64 check-kernel
+	$(call run_suite,tests/harness.lisp tests/arm64.lisp,$(ARM_OUT)/lispect)
+
+.PHONY: check-repl-source sync-repl
+check-kernel: check-repl-source
+check-repl-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN REPL$$/,/^; END REPL$$/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/repl.lisp
+	cmp compiler/repl.lisp $(OUT)/proof/repl.lisp
+
+sync-repl:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN REPL$$/p' $(SOURCE) > $(OUT)/proof/with-repl.lisp
+	cat compiler/repl.lisp >> $(OUT)/proof/with-repl.lisp
+	sed -n '/^; END REPL$$/,$$p' $(SOURCE) >> $(OUT)/proof/with-repl.lisp
+	cp $(OUT)/proof/with-repl.lisp $(SOURCE)

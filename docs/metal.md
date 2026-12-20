@@ -18,7 +18,7 @@ lispect run bench/solid/column.lisp 9 224 56
 
 Both programs print `36046920`. The first evaluates each voxel. The second counts inclusive vertical intervals in the same solid. See the [comparison and timing methodology](../bench/solid/README.md).
 
-Commands `check`, `verify`, `emit-metal`, `emit-metal-host`, `build` and `run` all enforce the kernel checks. `emit-metal` prints MSL. `emit-metal-host` prints a host translation unit that includes [lispect-metal.h](../compiler/lispect-metal.h). Use `LISPECT_RUNTIME_DIR` to locate that header outside the repository. The optional Cargo CLI embeds the header when building. The CPU `--jobs` setting does not control GPU parallelism.
+Commands `check`, `verify`, `emit-metal`, `emit-metal-host`, `build` and `run` all enforce the kernel checks. `emit-metal` prints MSL. `emit-metal-host` prints a host translation unit that includes [lispect-metal.h](../compiler/lispect-metal.h). Use `LISPECT_RUNTIME_DIR` to locate that header outside the repository. The CPU `--jobs` setting does not control GPU parallelism.
 
 ## Type and memory model
 

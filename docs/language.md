@@ -147,9 +147,28 @@ Macros expand in expression position before typechecking the expansion. The sign
 
 ## 8. Execution limits
 
-The reference implementation bounds reader nesting and lowered expression nesting at 128 levels. Flat forms that expand into chains consume this budget. Template substitution has a 100,000-node file budget. A non-tail call chain has at most 1,024 active function frames, subject to host stack and memory availability. In the optional Rust serial backend, direct self-calls in tail position reuse the frame when there is no pending postcondition. Tail positions include the selected branch of `if`, the final form of a body, a binding body and the last operand of `and` or `or`.
+The reader limits nesting to 128 levels. Template substitution has a 100,000-node file budget. A call chain has at most 1,024 active frames including the script entry, subject to host stack and memory availability. The runtime uses a tracing collector. The proof model assumes sufficient resources. See [the trust boundary](verification.md#scope-and-trust).
 
-The standalone compiler uses a tracing collector. The Rust serial backend uses arena storage for lists per top-level expression. Live and discarded cells in that expression are reclaimed together. Long-running folds that allocate lists can exhaust memory. The proof model assumes sufficient resources. See [the trust boundary](verification.md#scope-and-trust).
+### Direct tail recursion
+
+A named function without `ensures` reuses its frame when it calls itself directly in tail position. This works in the REPL and with both native backends. For example, this program prints `2` without growing the call stack.
+
+```lisp
+(defun swap ((a i64) (b i64) (n i64)) i64
+  (requires (>= n 0))
+  (decreases n)
+  (if (= n 0) a (swap b a (- n 1))))
+
+(print (swap 1 2 100001))
+```
+
+The final expression of a function body is in tail position. If a form is in tail position, the following expressions inherit it.
+
+- The selected arm of `if` and the final expression of a selected `cond` clause.
+- The last expression of a `progn`, `let`, `let*`, `when` or `unless` body.
+- The last operand of `and` or `or`, and the consequent of `implies`.
+
+Macro expansion preserves the surrounding tail position. The compiler evaluates arguments once from left to right, saves all their values, then replaces all parameters and checks `requires` again. A pending `ensures` needs each caller's bindings during return, so those calls keep their frames. Mutual recursion, indirect calls through `funcall`, and recursive calls with more work to do still consume frames. See the [tail recursion tests](../tests/tail.lisp).
 
 ## 9. Native semantics
 
@@ -221,10 +240,13 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
 | `(gc)` | Force tracing collection and return `unit` |
 | `(gc-live)`, `(gc-count)` | Current allocated object count or number of completed collections. Both return `i64`. |
 | `(z3-query text)` | Send an SMT-LIB request to Z3 and return its output as text. Intended for trusted compiler code. |
+| `(run-process command input)` | Run the program named by the node's tag with its child tags as arguments and text input on stdin. An empty program name selects the current executable. The result node holds the decimal exit status and two children tagged with stdout and stderr. Streams must be NUL-free. |
+| `(console operation data)` | Internal terminal operations for reading keys or lines, accessing history and writing diagnostics. Returns text. |
+| `(diagnostic-at file line json)` | Set the compiler's diagnostic location and format. Returns `unit`. |
 | `(native-build code input output)` | Compile C text to an executable, protecting the named source file from replacement. Returns `unit`. |
 | `(native-run code skip)` | Compile C text, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
 
-The runtime flushes stdout before reading input, launching a process and returning normally. The final two operations invoke Clang and are intended for trusted compiler code. They confer the host process's filesystem and execution permissions. Managed contracts accept integers, Booleans, string equality, total arithmetic and bit operations, `if`, `implies`, `length` and `endp`. Postconditions also allow `funcall`. Other user calls, effects and partial primitives are excluded. See [runtime limits](self-hosting.md#runtime-and-limits).
+The runtime flushes stdout before reading input, launching a process and returning normally. Process and terminal operations are intended for trusted code. The C backend invokes Clang. They confer the host process's filesystem and execution permissions. Managed contracts accept integers, Booleans, string equality, total arithmetic and bit operations, `if`, `implies`, `length` and `endp`. Postconditions also allow `funcall`. Other user calls, effects and partial primitives are excluded. See [runtime limits](self-hosting.md#runtime-and-limits).
 
 
 ## Internal ARM64 compiler primitives
