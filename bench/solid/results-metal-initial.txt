@@ -1,0 +1,70 @@
+Apple M6 device setup 55.3933 ms
+Metal voxel pipeline setup 43.1507 ms
+Lispect GPU voxel pipeline setup 0.1090 ms
+Metal columns pipeline setup 11.9731 ms
+Lispect GPU columns pipeline setup 10.5580 ms
+checks passed: 513 transforms, 8 SIMD tail sizes, 30 boundary solids
+side=64 radius=28 bore=7 occupied=71980
+11 rotating trials, milliseconds, min / median / max
+Lispect i64 1          0.1608    0.1644    0.1829
+Lispect i64 4          0.1604    0.1637    0.1928
+C++ i64 1              0.1640    0.1709    0.1833
+C++ i64 4              0.1080    0.1123    0.1293
+C++ i32 1              0.0884    0.0944    0.0968
+C++ i32 4              0.0694    0.0707    0.0760
+C++ i32 columns 4      0.0260    0.0270    0.0314
+Metal voxel            0.1435    0.1472    0.1653
+  GPU interval         0.0159    0.0160    0.0160
+  shared reduction     0.0004    0.0004    0.0005
+Lispect GPU voxel      0.1179    0.1326    0.1448
+  GPU interval         0.0165    0.0165    0.0165
+  shared reduction     0.0004    0.0005    0.0005
+Metal columns          0.0954    0.1050    0.1436
+  GPU interval         0.0049    0.0050    0.0050
+  shared reduction     0.0000    0.0001    0.0001
+Lispect GPU columns    0.0969    0.1158    0.1327
+  GPU interval         0.0048    0.0049    0.0050
+  shared reduction     0.0000    0.0001    0.0001
+side=256 radius=112 bore=28 occupied=4512404
+11 rotating trials, milliseconds, min / median / max
+Lispect i64 1         10.8990   10.9514   11.1250
+Lispect i64 4          4.2838    4.3661    4.4001
+C++ i64 1             10.7245   10.7585   11.0685
+C++ i64 4              4.2130    4.2402    4.2660
+C++ i32 1              5.8825    5.9105    5.9599
+C++ i32 4              1.8999    1.9059    1.9239
+C++ i32 columns 4      0.0658    0.0707    0.0745
+Metal voxel            1.1912    1.3828    1.5467
+  GPU interval         0.7330    0.7338    0.7355
+  shared reduction     0.0181    0.0436    0.0487
+Lispect GPU voxel      1.1875    1.3397    1.4598
+  GPU interval         0.8021    0.8022    0.8031
+  shared reduction     0.0201    0.0452    0.0602
+Metal columns          0.3671    0.3860    0.4779
+  GPU interval         0.0114    0.0116    0.0126
+  shared reduction     0.0002    0.0002    0.0006
+Lispect GPU columns    0.1274    0.1588    0.4336
+  GPU interval         0.0110    0.0112    0.0116
+  shared reduction     0.0002    0.0002    0.0003
+side=512 radius=224 bore=56 occupied=36046920
+11 rotating trials, milliseconds, min / median / max
+Lispect i64 1         84.5113   85.0076   85.3340
+Lispect i64 4         30.8121   30.9345   34.3965
+C++ i64 1             83.4493   84.0748   84.5738
+C++ i64 4             29.9121   30.1631   31.5068
+C++ i32 1             47.2901   47.3110   47.4611
+C++ i32 4             14.5326   14.5772   15.1547
+C++ i32 columns 4      0.1820    0.1887    0.1967
+Metal voxel            6.6844    6.9881    7.1772
+  GPU interval         5.7621    5.7789    5.8177
+  shared reduction     0.3548    0.3942    0.5469
+Lispect GPU voxel      6.6203    7.0920    7.5007
+  GPU interval         6.1225    6.3069    6.5998
+  shared reduction     0.2478    0.4410    0.6629
+Metal columns          0.1448    0.2155    0.3781
+  GPU interval         0.0088    0.0300    0.0304
+  shared reduction     0.0004    0.0004    0.0005
+Lispect GPU columns    0.1051    0.1661    0.4471
+  GPU interval         0.0091    0.0310    0.0315
+  shared reduction     0.0004    0.0005    0.0005
+all runs match

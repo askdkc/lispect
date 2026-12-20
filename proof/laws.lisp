@@ -1,0 +1,58 @@
+; Linked by make self-verify to the actual compiler definitions.
+(defthm record-layout ((label str) (left node) (right node))
+  (let ((v (two label left right)))
+    (and (= (size v) 2) (= (tag v) label)
+         (not (same-node? v left)) (not (same-node? v right))
+         (same-node? left (at v 0)) (same-node? right (at v 1)))))
+
+(defthm slot-allocation ((i i64) (t node))
+  (requires (and (>= i 0) (< i 1048576)))
+  (let* ((f (node (decimal i))) (v (fresh f t)))
+    (and (= (pos f) (+ i 1))
+         (= (tag v) (cat "s[" (cat (decimal i) "]")))
+         (= (size v) 1) (same-node? (at v 0) t))))
+
+(defthm assignment ((i i64) (typ node) (rhs str) (lines node))
+  (requires (and (>= i 0) (< i 1048576) (< (size lines) 9223372036854775807)))
+  (let* ((n (size lines))
+         (f (two (decimal i) (node "module") lines))
+         (v (value f typ rhs)))
+    (and (= (pos f) (+ i 1))
+         (= (size lines) (+ n 1))
+         (same-node? (at v 0) typ)
+         (= (tag (at lines n))
+            (cat "s[" (cat (decimal i) (cat "]=" (cat rhs ";"))))))))
+
+(defthm lexical-extension ((name str) (v node) (bindings node))
+  (requires (< (size bindings) 9223372036854775807))
+  (let* ((n (size bindings))
+         (f (add (two "0" (node "module") (node "code")) bindings)))
+    (local f name v)
+    (and (= (size bindings) (+ n 1))
+         (= (tag (at bindings n)) name)
+         (same-node? (at (at bindings n) 0) v))))
+
+(defthm literal-byte-roundtrip ((b i64))
+  (requires (and (>= b 0) (<= b 255)))
+  (= b (+ (* 64 (integer (octal (shr b 6))))
+          (* 8 (integer (octal (shr b 3)))) (integer (octal b)))))
+
+(defthm smt-layout ((op str) (a str) (b str))
+  (= (smt2 op a b) (cat "(" (cat op (cat " " (cat a (cat " " (cat b ")"))))))))
+
+(defthm partial-operations-excluded ()
+  (and (not (scalar-op? "/")) (not (scalar-op? "rem"))
+       (not (scalar-op? "funcall")) (not (scalar-op? "set-at!"))
+       (not (scalar-op? "write"))))
+
+(defthm signed-operator-selection ()
+  (and (= (binary-op "/") "bvsdiv") (= (binary-op "rem") "bvsrem")
+       (= (binary-op "shr") "bvashr") (= (binary-op "<") "bvslt")))
+
+
+(defthm scanner-bounds ((s str) (i i64) (comment bool))
+  (requires (and (>= i 0) (<= i (bytes s))))
+  (let ((j (scan s i comment)))
+    (and (>= j i) (<= j (bytes s))
+         (or (= j (bytes s))
+             (if comment (= (byte-at s j) 10) (delimiter (byte-at s j)))))))

@@ -1,0 +1,643 @@
+// Runtime ABI shared by the trusted seed and Lispect's own code generator.
+#ifndef LISPECT_H
+#define LISPECT_H
+#define _DARWIN_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#include <errno.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+typedef struct Object Object;
+typedef struct {
+    int64_t n;
+    Object *o;
+    const char *literal;
+} V;
+typedef V (*Code)(V, V *);
+struct Object {
+    Object *next, *gray;
+    bool marked;
+    size_t bytes, len, capacity, textlen;
+    V label, *items;
+    Code code;
+    char data[];
+};
+static V num(int64_t n) { return (V){.n = n}; }
+static V lit(const char *s) { return (V){.literal = s}; }
+static V ref(Object *o) { return (V){.o = o}; }
+static const char *str(V v) { return v.o ? v.o->data : v.literal; }
+static _Noreturn void die(const char *msg) {
+    (void)fflush(stdout);
+    fprintf(stderr, "lispect: %s\n", msg);
+    exit(1);
+}
+// A following read or external process can observe previous stdout bytes.
+static void publish_stdout(void) {
+    if (fflush(stdout) == EOF || ferror(stdout)) die("stdout write failed");
+}
+static V p_error(V msg) { die(str(msg)); }
+// Only checked numeric leaves are callable in a library. A guard failure
+// returns a tagged error to its wrapper, never exit() into the Python process.
+#ifdef LISPECT_SHARED
+#define LP_FAIL(msg) return (msg)
+#else
+#define LP_FAIL(msg) p_error(msg)
+#endif
+static int nargs;
+static char **args;
+
+#define ROOTS (1u << 20)
+// Generated code spills managed values into exact roots before the next
+// allocation. The caller owns argument and closure roots until leave returns.
+// A runtime primitive may allocate once before publishing its new object.
+static V roots[ROOTS];
+static size_t top, live, used, collections, depth, threshold = 262144;
+static void clear(V *s, size_t n) { memset(s, 0, n * sizeof(V)); }
+static Object *heap, *gray;
+static V *enter(size_t n) {
+    if (++depth > 1024)
+        die("call depth exceeded");
+    if (n > ROOTS - top)
+        die("root stack exhausted");
+    V *s = roots + top;
+    top += n;
+    memset(s, 0, n * sizeof(V));
+    return s;
+}
+static V leave(V *s, V result) {
+    depth--;
+    top = (size_t)(s - roots);
+    return result;
+}
+static void shade(V v) {
+    Object *o = v.o;
+    if (o && !o->marked) {
+        o->marked = true;
+        o->gray = gray;
+        gray = o;
+    }
+}
+// Intrusive gray stack. Marking a deep graph needs no C recursion or
+// auxiliary allocations, and the mark bit breaks cycles.
+static V p_gc(void) {
+    for (size_t i = 0; i < top; i++)
+        shade(roots[i]);
+    while (gray) {
+        Object *o = gray;
+        gray = o->gray;
+        shade(o->label);
+        for (size_t i = 0; i < o->len; i++)
+            shade(o->items[i]);
+    }
+    Object **p = &heap;
+    while (*p) {
+        Object *o = *p;
+        if (o->marked) {
+            o->marked = false;
+            p = &o->next;
+        } else {
+            *p = o->next;
+            used -= o->bytes;
+            live--;
+            free(o->items);
+            free(o);
+        }
+    }
+    threshold = used * 2 + 262144;
+    collections++;
+    return num(0);
+}
+static V p_live(void) { return num(live); }
+static V p_cycles(void) { return num(collections); }
+static Object *alloc_obj(size_t extra) {
+#ifdef LISPECT_GC_STRESS
+    p_gc();
+#else
+    if (used >= threshold)
+        p_gc();
+#endif
+    if (extra > SIZE_MAX - sizeof(Object))
+        die("object too large");
+    size_t n = sizeof(Object) + extra;
+    Object *o = calloc(1, n);
+    if (!o)
+        die("out of memory");
+    o->textlen = extra ? extra - 1 : 0;
+    o->bytes = n;
+    used += n;
+    live++;
+    o->next = heap;
+    heap = o;
+    return o;
+}
+static V p_node(V label) {
+    Object *o = alloc_obj(0);
+    o->label = label;
+    return ref(o);
+}
+static V p_same(V a, V b) { return num(a.o == b.o); }
+static V p_tag(V x) { return x.o->label; }
+static V p_retag(V x, V label) {
+    x.o->label = label;
+    return num(0);
+}
+static V p_size(V x) { return num(x.o->len); }
+static V p_at(V x, V i) {
+    if ((uint64_t)i.n >= x.o->len)
+        die("node index out of range");
+    return x.o->items[i.n];
+}
+static V p_push(V x, V v) {
+    Object *o = x.o;
+    if (o->len == o->capacity) {
+        size_t cap = o->capacity ? o->capacity * 2 : 4;
+        if (cap <= o->capacity || cap > SIZE_MAX / sizeof(V))
+            die("node too large");
+        V *a = realloc(o->items, cap * sizeof(V));
+        if (!a)
+            die("out of memory");
+        o->items = a;
+        size_t delta = (cap - o->capacity) * sizeof(V);
+        used += delta;
+        o->bytes += delta;
+        o->capacity = cap;
+    }
+    o->items[o->len++] = v;
+    return num(0);
+}
+static V p_set(V x, V i, V v) {
+    p_at(x, i);
+    x.o->items[i.n] = v;
+    return num(0);
+}
+static V closure(Code code, size_t n, V *items) {
+    Object *o = alloc_obj(0);
+    o->code = code;
+    for (size_t i = 0; i < n; i++)
+        p_push(ref(o), items[i]);
+    return ref(o);
+}
+static V p_cons(V head, V tail) {
+    Object *o = alloc_obj(0);
+    V v = ref(o);
+    v.n = tail.n + 1;
+    p_push(v, head);
+    p_push(v, tail);
+    return v;
+}
+static V p_car(V v) {
+    if (!v.o)
+        die("car of empty list");
+    return v.o->items[0];
+}
+static V p_cdr(V v) {
+    if (!v.o)
+        die("cdr of empty list");
+    return v.o->items[1];
+}
+static V p_endp(V v) { return num(!v.o); }
+static V p_length(V v) { return num(v.n); }
+static V p_showlist(V v) {
+    putchar('(');
+    while (v.o) {
+        printf("%" PRId64, p_car(v).n);
+        v = p_cdr(v);
+        if (v.o)
+            putchar(' ');
+    }
+    puts(")");
+    return num(0);
+}
+static V p_bytes(V s) { return num(s.o ? s.o->textlen : strlen(str(s))); }
+static V p_byte(V s, V i) {
+    if ((uint64_t)i.n >= (uint64_t)p_bytes(s).n)
+        die("byte index out of range");
+    return num((unsigned char)str(s)[i.n]);
+}
+static V p_slice(V s, V lo, V hi) {
+    if (lo.n < 0 || hi.n < lo.n || (uint64_t)hi.n > (uint64_t)p_bytes(s).n)
+        die("invalid slice");
+    size_t n = hi.n - lo.n;
+    Object *o = alloc_obj(n + 1);
+    memcpy(o->data, str(s) + lo.n, n);
+    return ref(o);
+}
+static V p_cat(V a, V b) {
+    size_t n = strlen(str(a)), m = strlen(str(b));
+    if (n > SIZE_MAX - m - 1)
+        die("string too large");
+    Object *o = alloc_obj(n + m + 1);
+    memcpy(o->data, str(a), n);
+    memcpy(o->data + n, str(b), m);
+    return ref(o);
+}
+static V p_join(V x, V sep) {
+    Object *o = x.o;
+    size_t k = strlen(str(sep)), n = 0;
+    for (size_t i = 0; i < o->len; i++) {
+        size_t len = strlen(str(p_tag(o->items[i])));
+        if (k > SIZE_MAX - n - 1 || len > SIZE_MAX - n - k - 1)
+            die("string too large");
+        n += len + (i ? k : 0);
+    }
+    Object *out = alloc_obj(n + 1);
+    char *p = out->data;
+    for (size_t i = 0; i < o->len; i++) {
+        if (i) {
+            memcpy(p, str(sep), k);
+            p += k;
+        }
+        const char *s = str(p_tag(o->items[i]));
+        size_t len = strlen(s);
+        memcpy(p, s, len);
+        p += len;
+    }
+    return ref(out);
+}
+static V p_lower(V s) {
+    V copy = p_slice(s, num(0), p_bytes(s));
+    for (char *p = copy.o->data; *p; p++)
+        if (*p >= 'A' && *p <= 'Z')
+            *p += 32;
+    return copy;
+}
+static V p_decimal(V a) {
+    Object *o = alloc_obj(32);
+    snprintf(o->data, 32, "%" PRId64, a.n);
+    o->textlen = strlen(o->data);
+    return ref(o);
+}
+static bool parse(const char *s, int64_t *out) {
+    const char *p = s + (*s == '-' || *s == '+');
+    if (*p < '0' || *p > '9')
+        return false;
+    errno = 0;
+    char *end;
+    intmax_t n = strtoimax(s, &end, 10);
+    if (*end || errno || n < INT64_MIN || n > INT64_MAX)
+        return false;
+    *out = n;
+    return true;
+}
+static V p_numeric(V s) {
+    int64_t i;
+    return num(parse(str(s), &i));
+}
+static V p_integer(V s) {
+    int64_t i;
+    if (!parse(str(s), &i))
+        die("expected i64");
+    return num(i);
+}
+static V p_streq(V a, V b) { return num(!strcmp(str(a), str(b))); }
+static V p_eq(V a, V b) { return num(a.n == b.n); }
+static V p_lt(V a, V b) { return num(a.n < b.n); }
+static V p_le(V a, V b) { return num(a.n <= b.n); }
+static V p_gt(V a, V b) { return num(a.n > b.n); }
+static V p_ge(V a, V b) { return num(a.n >= b.n); }
+static V p_not(V a) { return num(!a.n); }
+static V p_add(V a, V b) { return num((uint64_t)a.n + b.n); }
+static V p_sub(V a, V b) { return num((uint64_t)a.n - b.n); }
+static V p_mul(V a, V b) { return num((uint64_t)a.n * b.n); }
+static V p_div(V a, V b) {
+    if (!b.n)
+        die("division by zero");
+    return b.n == -1 ? p_sub(num(0), a) : num(a.n / b.n);
+}
+static V p_rem(V a, V b) {
+    if (!b.n)
+        die("remainder by zero");
+    return num(b.n == -1 ? 0 : a.n % b.n);
+}
+static V p_band(V a, V b) { return num(a.n & b.n); }
+static V p_bor(V a, V b) { return num(a.n | b.n); }
+static V p_xor(V a, V b) { return num(a.n ^ b.n); }
+static V p_shl(V a, V b) { return num((uint64_t)a.n << (b.n & 63)); }
+static V p_shr(V a, V b) { return num(a.n >> (b.n & 63)); }
+static V p_print(V x) {
+    puts(str(x));
+    return num(0);
+}
+static V p_write(V x) {
+    fputs(str(x), stdout);
+    return num(0);
+}
+static V p_showint(V x) {
+    printf("%" PRId64 "\n", x.n);
+    return num(0);
+}
+static V p_showbool(V x) {
+    puts(x.n ? "true" : "false");
+    return num(0);
+}
+static V p_shownode(V x) {
+    printf("#<node %s>\n", str(p_tag(x)));
+    return num(0);
+}
+static V p_showfn(V x) {
+    puts("#<closure>");
+    return num(0);
+}
+static V p_showunit(V x) {
+    puts("()");
+    return num(0);
+}
+static V p_assert(V x) {
+    if (!x.n)
+        die("assertion failed");
+    return num(0);
+}
+static V p_argc(void) { return num(nargs); }
+static V p_arg(V i) {
+    if ((uint64_t)i.n >= (unsigned)nargs)
+        die("missing argument");
+    return lit(args[i.n]);
+}
+static V p_argint(V i) { return p_integer(p_arg(i)); }
+static V p_argor(V i, V fallback) {
+    int64_t n;
+    return (uint64_t)i.n < (unsigned)nargs && parse(args[i.n], &n) ? num(n) : fallback;
+}
+static V p_read(V path) {
+    publish_stdout();
+    FILE *f = !strcmp(str(path), "-") ? stdin : fopen(str(path), "rb");
+    if (!f)
+        die("cannot open input");
+    size_t n = 0, cap = 4096;
+    char *s = malloc(cap);
+    if (!s)
+        die("out of memory");
+    for (;;) {
+        size_t count = fread(s + n, 1, cap - n, f);
+        if (memchr(s + n, 0, count))
+            die("NUL in input");
+        n += count;
+        if (n < cap)
+            break;
+        if (cap > SIZE_MAX / 2)
+            die("input too large");
+        cap *= 2;
+        s = realloc(s, cap);
+        if (!s)
+            die("out of memory");
+    }
+    if (ferror(f))
+        die("read failed");
+    if (f != stdin)
+        fclose(f);
+    Object *o = alloc_obj(n + 1);
+    memcpy(o->data, s, n);
+    free(s);
+    return ref(o);
+}
+
+// The only external compiler operation accepts already generated C, never Lisp.
+// Use argv directly so neither source paths nor output names enter a shell.
+static int wait_for(pid_t child) {
+    if (child < 0)
+        die("cannot fork");
+    int status;
+    while (waitpid(child, &status, 0) < 0)
+        if (errno != EINTR)
+            die("cannot wait");
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 1;
+}
+
+// Transport only. The Lispect verifier owns the SMT script and checks answers.
+// Separate anonymous files avoid pipe deadlocks even for large generated proofs.
+static V solver_request(V input, bool optional) {
+    FILE *in = tmpfile(), *out = tmpfile();
+    if (!in || !out || fputs(str(input), in) < 0 || fflush(in) || fseek(in, 0, SEEK_SET))
+        die("E_SOLVER: cannot stage solver request");
+    publish_stdout();
+    pid_t pid = fork();
+    if (!pid) {
+        if (dup2(fileno(in), STDIN_FILENO) < 0 || dup2(fileno(out), STDOUT_FILENO) < 0)
+            _exit(126);
+        execlp("z3", "z3", "-in", "-smt2", (char *)0);
+        _exit(127);
+    }
+    bool failed = wait_for(pid) || fseek(out, 0, SEEK_END);
+    long len = failed ? -1 : ftell(out);
+    if (len <= 0 || fseek(out, 0, SEEK_SET)) {
+        fclose(in);
+        fclose(out);
+        if (optional) return lit("unknown\n");
+        die("E_SOLVER: Z3 unavailable or failed");
+    }
+    Object *answer = alloc_obj((size_t)len + 1);
+    if (fread(answer->data, 1, len, out) != (size_t)len) die("E_SOLVER: short response");
+    fclose(in);
+    fclose(out);
+    return ref(answer);
+}
+
+static V p_z3(V input) { return solver_request(input, false); }
+static V p_probe(V input) { return solver_request(input, true); }
+
+// Total scalar instruction. The interval pass proves that the clamp is idle.
+static V p_root20(V x) {
+    int32_t n = x.n < 0 ? 0 : x.n > 1048575 ? 1048575 : (int32_t)x.n;
+    int32_t r = 0;
+    for (int32_t bit = 512; bit; bit >>= 1) {
+        int32_t t = r + bit;
+        r = t * t <= n ? t : r;
+    }
+    return num(r);
+}
+
+// Workers access only a private numeric frame and immutable scalar captures.
+// All decisions about eligibility, partitioning, identity and merging are in Lisp.
+#ifdef LISPECT_PARALLEL
+// This ABI is confined to proof-authorized interval workers. The index,
+// parameters, partial counts and every live temporary fit a signed word.
+typedef struct { int32_t n; } W;
+static W w_num(int64_t x) {return (W){(int32_t)x};}
+static W w_add(W a,W b) {return w_num((uint32_t)a.n+(uint32_t)b.n);}
+static W w_mul(W a,W b) {return w_num((uint32_t)a.n*(uint32_t)b.n);}
+static W w_sub(W a,W b) {return w_num((uint32_t)a.n-(uint32_t)b.n);}
+static W w_band(W a,W b) {return w_num(a.n & b.n);}
+static W w_shr(W a,W b) {return w_num((uint32_t)a.n >> (b.n & 31));}
+static W w_shl(W a,W b) {return w_num((uint32_t)a.n << (b.n & 31));}
+static W w_lt(W a,W b) {return w_num(a.n < b.n);}
+static W w_le(W a,W b) {return w_num(a.n <= b.n);}
+static W w_gt(W a,W b) {return w_num(a.n > b.n);}
+static W w_ge(W a,W b) {return w_num(a.n >= b.n);}
+static W w_not(W a) {return w_num(!a.n);}
+static W w_root20(W a) {
+#if defined(__aarch64__) && defined(__clang__)
+    // All inputs 0..2^20-1 are exactly representable. Even at the top
+    // of this range adjacent integral radicands are more than 1/2048
+    // apart after sqrt, whereas a binary32 ulp is at most 1/8192.
+    return w_num((int32_t)__builtin_sqrtf((float)a.n));
+#else
+    return w_num(p_root20(num(a.n)).n);
+#endif
+}
+// The value-only frame cannot contain references or participate in GC.
+static void w_clear(W *s, size_t n) { (void)s; (void)n; }
+
+
+#include <pthread.h>
+typedef struct {
+    int64_t lo, hi, value;
+    const V *env;
+    pthread_t thread;
+    bool started;
+} Task;
+static void dispatch(void *(*worker)(void *), Task *tasks, unsigned count) {
+    for (unsigned j=0; j<count; ++j) {
+        Task *task = &tasks[j];
+        task->started = j+1<count && !pthread_create(&task->thread, NULL, worker, task);
+        if (!task->started) worker(task);
+    }
+    for (unsigned j=0; j<count; ++j)
+        if (tasks[j].started && pthread_join(tasks[j].thread, NULL)) die("joining worker failed");
+}
+#endif
+
+#ifdef LISPECT_SHARED
+#include <pthread.h>
+typedef int (*LpRange)(const unsigned char *const *, size_t, size_t, uint64_t *);
+typedef struct {
+    LpRange range;
+    const unsigned char *const *buffers;
+    size_t lo, hi;
+    uint64_t value;
+    int status;
+    pthread_t thread;
+    bool started;
+} LpChunk;
+
+static void *lp_sum_worker(void *arg) {
+    LpChunk *c = arg;
+    c->status = c->range(c->buffers, c->lo, c->hi, &c->value);
+    return NULL;
+}
+
+static int lp_sum_ranges(LpRange range, const unsigned char *const *buffers,
+                         size_t n, uint64_t *out, unsigned jobs) {
+    if (n < 65536 || jobs == 1) return range(buffers, 0, n, out);
+    LpChunk chunks[64];
+    size_t lo = 0;
+    for (unsigned i = 0; i < jobs; ++i) {
+        size_t hi = lo + n / jobs + (i < n % jobs);
+        LpChunk *c = &chunks[i];
+        *c = (LpChunk){.range=range, .buffers=buffers, .lo=lo, .hi=hi};
+        c->started = i+1 < jobs && !pthread_create(&c->thread, NULL, lp_sum_worker, c);
+        if (!c->started) lp_sum_worker(c);
+        lo = hi;
+    }
+    uint64_t total = 0;
+    int status = 0;
+    for (unsigned i = 0; i < jobs; ++i) {
+        LpChunk *c = &chunks[i];
+        if (c->started) pthread_join(c->thread, NULL);
+        status |= c->status;
+        total += c->value;
+    }
+    if (!status) *out = total;
+    return status;
+}
+#endif
+
+static bool build(const char *source, const char *dest) {
+    char tmp[PATH_MAX], cfile[PATH_MAX], exe[PATH_MAX];
+    if (snprintf(tmp, sizeof tmp, "%s.tmp.XXXXXX", dest) >= (int)sizeof(tmp) - 16 ||
+        !mkdtemp(tmp))
+        die("cannot stage output");
+    snprintf(cfile, sizeof cfile, "%s/main.c", tmp);
+    snprintf(exe, sizeof exe, "%s/app", tmp);
+    FILE *f = fopen(cfile, "w");
+    if (!f) {
+        rmdir(tmp);
+        return false;
+    }
+    bool ok = fputs(source, f) >= 0;
+    if (fclose(f))
+        ok = false;
+    if (ok) {
+        publish_stdout();
+        pid_t pid = fork();
+        if (pid == 0) {
+            const char *dir = getenv("LISPECT_RUNTIME_DIR");
+            if (!strncmp(source, "#define LISPECT_SHARED\n", sizeof("#define LISPECT_SHARED\n") - 1)) {
+                execlp("clang", "clang", "-std=c11", "-O3", "-march=native", "-shared",
+                       "-fPIC", "-pthread", "-I", dir ? dir : "compiler", "-o", exe, cfile, (char *)0);
+                _exit(127);
+            }
+            if (!strncmp(source, "// lispect-metal\n", 17)) {
+                execlp("clang++", "clang++", "-x", "objective-c++", "-std=c++17",
+                       "-fobjc-arc", "-O3", "-march=native", "-framework", "Foundation",
+                       "-framework", "Metal", "-I", dir ? dir : "compiler", "-o", exe,
+                       cfile, (char *)0);
+                _exit(127);
+            }
+            execlp("clang", "clang", "-std=c11", "-O3", "-march=native", "-pthread", "-I", dir ? dir : "compiler", "-o", exe,
+                   cfile, (char *)0);
+            _exit(127);
+        }
+        ok = wait_for(pid) == 0 && !rename(exe, dest);
+    }
+    unlink(cfile);
+    unlink(exe);
+    rmdir(tmp);
+    return ok;
+}
+static V p_build(V code, V src, V out) {
+    struct stat a, b;
+    if (!stat(str(src), &a) && !stat(str(out), &b) && a.st_dev == b.st_dev &&
+        a.st_ino == b.st_ino)
+        die("output would overwrite source");
+    if (!build(str(code), str(out)))
+        die("native build failed");
+    return num(0);
+}
+static V p_run(V code, V skip) {
+    if (skip.n < 0 || skip.n > nargs)
+        die("invalid argument offset");
+    char tmp[] = "/tmp/lispect-run.XXXXXX";
+    if (!mkdtemp(tmp))
+        die("cannot stage executable");
+    char exe[128];
+    snprintf(exe, sizeof exe, "%s/app", tmp);
+    if (!build(str(code), exe)) {
+        rmdir(tmp);
+        die("native build failed");
+    }
+    publish_stdout();
+    pid_t pid = fork();
+    if (pid == 0) {
+        char **av = args + skip.n - 1;
+        av[0] = exe;
+        execv(exe, av);
+        _exit(127);
+    }
+    int status = wait_for(pid);
+    unlink(exe);
+    rmdir(tmp);
+    if (status)
+        exit(status);
+    return num(0);
+}
+#ifndef LISPECT_SHARED
+static V entry(V, V *);
+int main(int argc, char **argv) {
+    nargs = argc - 1;
+    args = argv + 1;
+    entry(num(0), NULL);
+    publish_stdout();
+    p_gc();
+    return 0;
+}
+
+#endif
+#endif

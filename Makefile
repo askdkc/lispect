@@ -1,0 +1,124 @@
+.PHONY: bootstrap selfhost test test-hosted
+OUT ?= target/selfhost
+HOST ?= $(OUT)/lispect
+SOURCE = compiler/lispect.lisp
+export LISPECT_RUNTIME_DIR := $(CURDIR)/compiler
+
+# The frozen C translation is needed only when no Lispect compiler exists.
+bootstrap: check-kernel
+	mkdir -p $(OUT)
+	clang -std=c11 -O1 -Icompiler bootstrap/seed.c -o $(OUT)/seed
+	$(MAKE) selfhost HOST=$(OUT)/seed
+
+selfhost: check-kernel
+	mkdir -p $(OUT)
+	$(HOST) build $(SOURCE) -o $(OUT)/next
+	$(OUT)/next emit-c $(SOURCE) > $(OUT)/next.c
+	$(OUT)/next build $(SOURCE) -o $(OUT)/rebuilt
+	$(OUT)/rebuilt emit-c $(SOURCE) > $(OUT)/rebuilt.c
+	cmp $(OUT)/next.c $(OUT)/rebuilt.c
+	$(OUT)/rebuilt build examples/closures.lisp -o $(OUT)/closures
+	test "$$($(OUT)/closures)" = 42
+	$(OUT)/rebuilt run examples/collector.lisp
+	mv $(OUT)/rebuilt $(OUT)/lispect
+
+test-hosted:
+	$(OUT)/lispect verify examples/higher-order.lisp
+	$(OUT)/lispect build --verified examples/higher-order.lisp -o $(OUT)/higher-order
+	test "$$($(OUT)/higher-order)" = 42
+	$(OUT)/lispect build --verified --jobs 4 bench/mix.lisp -o $(OUT)/mix
+	test "$$($(OUT)/mix 10000000)" = 21474829453926644
+	$(OUT)/lispect emit-c --jobs 4 bench/mix.lisp | grep -q 'dispatch(reduce'
+	! $(OUT)/lispect verify examples/rejected/callback.lisp 2>$(OUT)/failure.log
+	grep -q E_PROOF $(OUT)/failure.log
+
+test:
+	cargo fmt --all -- --check
+	cargo clippy --offline --all-targets -- -D warnings
+	cargo test --offline
+
+# Keep the candidate separate until both translations and all local theorems pass.
+.PHONY: self-verify
+self-verify: check-kernel
+	mkdir -p $(OUT)/proof
+	clang -std=c11 -O1 -Icompiler bootstrap/seed.c -o $(OUT)/proof/seed
+	$(OUT)/proof/seed build proof/translation.lisp -o $(OUT)/proof/validate
+	$(OUT)/proof/seed emit-c $(SOURCE) > $(OUT)/proof/compiler.c
+	$(OUT)/proof/validate $(SOURCE) $(OUT)/proof/compiler.c
+	clang -std=c11 -O3 -march=native -Icompiler $(OUT)/proof/compiler.c -o $(OUT)/proof/candidate
+	$(OUT)/proof/candidate emit-c $(SOURCE) > $(OUT)/proof/replay.c
+	$(OUT)/proof/validate $(SOURCE) $(OUT)/proof/replay.c
+	cmp $(OUT)/proof/compiler.c $(OUT)/proof/replay.c
+	$(OUT)/proof/validate project $(SOURCE) proof/domains.sexp > $(OUT)/proof/helpers.lisp
+	cat proof/laws.lisp >> $(OUT)/proof/helpers.lisp
+	$(OUT)/proof/candidate --json verify $(OUT)/proof/helpers.lisp
+	$(OUT)/proof/candidate verify examples/graphs.lisp
+	$(OUT)/proof/candidate verify examples/while.lisp
+	$(OUT)/proof/candidate verify examples/compiler-io.lisp
+	$(OUT)/proof/candidate run proof/semantics.lisp compiler/lispect.h
+	$(OUT)/proof/candidate emit-c --no-interval --jobs 4 bench/solid/volume.lisp > $(OUT)/proof/solid.c
+	$(OUT)/proof/validate bench/solid/volume.lisp $(OUT)/proof/solid.c 4
+	$(OUT)/proof/candidate verify bench/solid/voxel.lisp
+	$(OUT)/proof/candidate verify bench/solid/column.lisp
+	$(OUT)/proof/candidate verify examples/transform.metal.lisp
+	$(OUT)/proof/candidate run proof/metal.lisp
+	$(OUT)/proof/candidate optimize bench/solid/volume.lisp > $(OUT)/proof/specialized.lisp
+	$(OUT)/proof/candidate emit-proof bench/solid/volume.lisp > $(OUT)/proof/interval.smt2
+	$(OUT)/proof/candidate emit-kernel bench/solid/volume.lisp > $(OUT)/proof/automatic.lisp
+	$(OUT)/proof/candidate verify $(OUT)/proof/automatic.lisp
+	clang -std=c11 -O3 -march=native -Icompiler proof/root-check.c -o $(OUT)/proof/root-check
+	$(OUT)/proof/root-check
+	mv $(OUT)/proof/candidate $(OUT)/lispect
+
+# The embedded validator is kept in the source so one source file can still
+# rebuild the compiler in an otherwise empty working directory.
+.PHONY: check-kernel sync-kernel
+check-kernel: check-metal-source check-interval-source
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; END TRANSLATION KERNEL/p' proof/translation.lisp > $(OUT)/proof/standalone.lisp
+	sed -n '/^; BEGIN TRANSLATION KERNEL/,/^; END TRANSLATION KERNEL/p' $(SOURCE) | sed '1d' > $(OUT)/proof/embedded.lisp
+	cmp $(OUT)/proof/standalone.lisp $(OUT)/proof/embedded.lisp
+
+sync-kernel:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN TRANSLATION KERNEL/p' $(SOURCE) > $(OUT)/proof/source.lisp
+	sed -n '1,/^; END TRANSLATION KERNEL/p' proof/translation.lisp >> $(OUT)/proof/source.lisp
+	sed '1,/^; END TRANSLATION KERNEL/d' $(SOURCE) >> $(OUT)/proof/source.lisp
+	cp $(OUT)/proof/source.lisp $(SOURCE)
+
+.PHONY: stress-gc
+stress-gc:
+	mkdir -p $(OUT)/proof
+	$(OUT)/lispect emit-c proof/gc-stress.lisp > $(OUT)/proof/collect.c
+	clang -std=c11 -O1 -Icompiler -DLISPECT_GC_STRESS -fsanitize=address,undefined -fno-sanitize-recover=all $(OUT)/proof/collect.c -o $(OUT)/proof/collect
+	$(OUT)/proof/collect
+
+.PHONY: sync-metal check-metal-source benchmark-metal
+sync-metal:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN METAL BACKEND/p' $(SOURCE) > $(OUT)/proof/with-metal.lisp
+	cat compiler/metal.lisp >> $(OUT)/proof/with-metal.lisp
+	sed -n '/^; END METAL BACKEND/,$$p' $(SOURCE) >> $(OUT)/proof/with-metal.lisp
+	cp $(OUT)/proof/with-metal.lisp $(SOURCE)
+
+check-metal-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN METAL BACKEND/,/^; END METAL BACKEND/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/metal.lisp
+	cmp compiler/metal.lisp $(OUT)/proof/metal.lisp
+
+benchmark-metal:
+	LISPECT=$(OUT)/lispect bench/solid/build.sh
+	target/solid/benchmark bench/solid/volume.metal bench/solid/column.metal --batch
+
+.PHONY: sync-interval check-interval-source
+sync-interval:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN INTERVAL PASS/p' $(SOURCE) > $(OUT)/proof/with-interval.lisp
+	cat compiler/interval.lisp >> $(OUT)/proof/with-interval.lisp
+	sed -n '/^; END INTERVAL PASS/,$$p' $(SOURCE) >> $(OUT)/proof/with-interval.lisp
+	cp $(OUT)/proof/with-interval.lisp $(SOURCE)
+
+check-interval-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN INTERVAL PASS/,/^; END INTERVAL PASS/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/interval.lisp
+	cmp compiler/interval.lisp $(OUT)/proof/interval.lisp

@@ -1,0 +1,9 @@
+[package]
+name = "lispect"
+version = "0.7.0"
+edition = "2021"
+description = "A typed Lisp with executable contracts and native compilation"
+
+[profile.release]
+lto = "thin"
+strip = true

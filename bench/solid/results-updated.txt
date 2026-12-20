@@ -1,0 +1,32 @@
+Apple M6  setup 56.3916 ms, SIMD width 32
+side=64 radius=28 bore=7 occupied=71980 buffer=0.0082 ms  min/median/max (ms)
+Lispect i64 1          0.2284    0.2521    0.2766
+Lispect i64 4          0.2316    0.2517    0.2757
+C++ i64 1              0.2175    0.2379    0.2467
+C++ i64 4              0.1139    0.1261    0.1383
+C++ i32 1              0.1221    0.1316    0.1317
+C++ i32 4              0.0683    0.0734    0.0762
+Metal i32 host         0.1555    0.1760    0.3075
+  GPU interval         0.0159    0.0159    0.0165
+  shared reduction     0.0006    0.0006    0.0007
+side=256 radius=112 bore=28 occupied=4512404 buffer=0.0061 ms  min/median/max (ms)
+Lispect i64 1         10.8764   10.9392   10.9841
+Lispect i64 4          4.2953    4.2981    4.3071
+C++ i64 1             10.6469   10.6958   10.7059
+C++ i64 4              4.2107    4.2210    4.2363
+C++ i32 1              5.8843    5.9119    5.9266
+C++ i32 4              1.9005    1.9020    1.9035
+Metal i32 host         1.2317    1.3678    1.5150
+  GPU interval         0.7331    0.7336    0.7341
+  shared reduction     0.0312    0.0425    0.0457
+side=512 radius=224 bore=56 occupied=36046920 buffer=0.0204 ms  min/median/max (ms)
+Lispect i64 1         84.7085   84.7430   85.3354
+Lispect i64 4         30.5840   30.6135   33.9397
+C++ i64 1             83.6702   83.8176   84.3590
+C++ i64 4             30.1284   30.3532   31.3319
+C++ i32 1             47.2450   47.2948   47.8820
+C++ i32 4             14.5265   14.6415   15.8942
+Metal i32 host         6.3440    6.8035    7.2317
+  GPU interval         5.7587    5.7755    5.8225
+  shared reduction     0.1788    0.3105    0.4369
+all runs match

@@ -1,0 +1,10 @@
+(defun fill ((n i64)) node
+  (requires (>= n 0))
+  (ensures (= (size result) n))
+  (let ((xs (node "root")))
+    (while (< (size xs) n)
+      (invariant (<= (size xs) n))
+      (decreases (- n (size xs)))
+      (push! xs xs))
+    xs))
+(print (size (fill 42)))
