@@ -18,7 +18,7 @@ pub fn run(machine: bool) -> Result<()> {
     };
     if stdin.is_terminal() {
         let mut terminal = editor::Terminal::new(machine).map_err(editor::error)?;
-        writeln!(io::stdout(), "Lispect 0.7.0   :help for commands").map_err(io_error)?;
+        writeln!(io::stdout(), "Lispect 0.8.0   :help for commands").map_err(io_error)?;
         while let Some(line) = terminal.read(&session.definitions).map_err(editor::error)? {
             if !session.submit(&line, reader::read(&line)) {
                 break;

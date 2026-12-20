@@ -69,6 +69,13 @@ pub const PRIMITIVES: &[(&str, &[&str], &str)] = &[
     ("z3-query", &["str"], "str"),
     ("native-build", &["str", "str", "str"], "unit"),
     ("native-run", &["str", "i64"], "unit"),
+    (
+        "native-assemble",
+        &["str", "str", "str", "str", "(fn (i64) i64)"],
+        "bool",
+    ),
+    ("native-arm64?", &[], "bool"),
+    ("native-step", &["i64", "i64", "i64"], "i64"),
 ];
 
 pub fn builtins() -> impl Iterator<Item = &'static str> {

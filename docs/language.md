@@ -1,4 +1,4 @@
-# Lispect 0.7 language specification
+# Lispect 0.8 language specification
 
 Lispect is a statically typed Lisp. A file is one compilation unit. Sections 1–9 describe the first-order core and its optimized implementation. [Section 10](#10-managed-types-and-operations-in-02) adds typed closures, managed data and compiler I/O. The [verification rules](verification.md) are part of the specification.
 
@@ -225,3 +225,15 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
 | `(native-run code skip)` | Compile C text, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
 
 The runtime flushes stdout before reading input, launching a process and returning normally. The final two operations invoke Clang and are intended for trusted compiler code. They confer the host process's filesystem and execution permissions. Managed contracts accept integers, Booleans, string equality, total arithmetic and bit operations, `if`, `implies`, `length` and `endp`. Postconditions also allow `funcall`. Other user calls, effects and partial primitives are excluded. See [runtime limits](self-hosting.md#runtime-and-limits).
+
+
+## Internal ARM64 compiler primitives
+
+`native-arm64?` reports whether the running program uses the Apple silicon
+runtime. The trusted compiler uses `native-assemble` with source text,
+source and destination paths, primitive signatures and a unary integer
+lowering visitor. It returns false to request general translation when a
+module falls outside the packed fragment. `native-step` is valid only inside
+that visitor. These operations are internal to the compiler ABI, and carry
+the same trust requirements as `native-build`. Do not compile or execute
+untrusted projects with host access. See [ARM64](arm64.md).

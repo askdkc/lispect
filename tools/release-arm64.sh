@@ -1,0 +1,43 @@
+#!/bin/sh
+# Build a Developer ID distribution, retaining the original local compiler.
+# Run at repository root after make test-arm64.
+set -eu
+version=$(target/arm64/lispect --version | awk '{print $2}')
+name="lispect-$version-macos-arm64"
+identifier=jp.co.clickeys.lispect
+dest="$PWD/target/release-arm64"
+mkdir -p "$dest"
+tmp=$(mktemp -d "$dest/stage.XXXXXXXX")
+dir="$tmp/$name"
+mkdir -p "$dir/compiler"
+cp target/arm64/lispect "$dir/lispect"
+cp compiler/lispect.lisp "$dir/compiler/"
+cp docs/arm64.md "$dir/README.md"
+cp compiler/lispect.h "$dir/compiler/"
+codesign --force --options runtime --timestamp --identifier "$identifier" \
+    --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
+codesign --verify --strict "$dir/lispect"
+details=$(codesign -dvvv "$dir/lispect" 2>&1)
+printf '%s\n' "$details" | grep -Fx "Identifier=$identifier"
+printf '%s\n' "$details" | grep '^Authority=Developer ID Application:'
+printf '%s\n' "$details" | grep '^Timestamp='
+printf '%s\n' "$details" | grep 'flags=.*runtime'
+(
+    cd "$tmp"
+    COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+    mkdir verify
+    tar -xzf "$name.tar.gz" -C verify
+    cd "verify/$name"
+    codesign --verify --strict ./lispect
+    PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
+    PATH=/nonexistent ./second build compiler/lispect.lisp -o third
+    PATH=/nonexistent ./lispect build --arm64-reference compiler/lispect.lisp -o reference
+    cmp second third
+    cmp second reference
+    codesign --verify --strict second
+    test "$(printf '(print (* 6 7))\n' | PATH=/nonexistent ./third run -)" = 42
+    cd "$tmp"
+    shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
+    mv "$name.tar.gz" "$name.tar.gz.sha256" "$dest/"
+)
+printf 'Verified release archive %s/%s.tar.gz\n' "$dest" "$name"

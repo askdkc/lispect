@@ -6,7 +6,7 @@ pub fn requested(command: &str, args: &[String]) -> bool {
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         match arg.as_str() {
-            "--arm64" => return true,
+            "--arm64" | "--arm64-reference" => return true,
             "-o" | "--jobs" | "--batch" => {
                 iter.next();
             }

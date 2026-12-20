@@ -124,7 +124,20 @@ check-interval-source:
 	cmp compiler/interval.lisp $(OUT)/proof/interval.lisp
 
 .PHONY: check-arm64-source sync-arm64
-check-kernel: check-arm64-source
+check-kernel: check-arm64-source check-packed-source
+.PHONY: check-packed-source sync-packed
+check-packed-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN PACKED FRONTEND/,/^; END PACKED FRONTEND/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/packed.lisp
+	cmp compiler/packed.lisp $(OUT)/proof/packed.lisp
+
+sync-packed:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN PACKED FRONTEND/p' $(SOURCE) > $(OUT)/proof/with-packed.lisp
+	cat compiler/packed.lisp >> $(OUT)/proof/with-packed.lisp
+	sed -n '/^; END PACKED FRONTEND/,$$p' $(SOURCE) >> $(OUT)/proof/with-packed.lisp
+	cp $(OUT)/proof/with-packed.lisp $(SOURCE)
+
 check-arm64-source:
 	mkdir -p $(OUT)/proof
 	sed -n '/^; BEGIN ARM64 BACKEND/,/^; END ARM64 BACKEND/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/arm64.lisp
@@ -144,17 +157,18 @@ ARM_HOST ?= $(ARM_OUT)/lispect
 .PHONY: arm64 bootstrap-arm64 selfhost-arm64 test-arm64
 arm64: $(ARM_OUT)/lispect
 
-$(ARM_OUT)/lispect: $(SOURCE) compiler/arm64.lisp compiler/arm64-host.c compiler/lispect.h
-	@if test -x $@ && test $@ -nt compiler/arm64-host.c && test $@ -nt compiler/lispect.h; then \
+ARM_RUNTIME = compiler/arm64-host.c compiler/arm64-image.h compiler/arm64-packed.h compiler/lispect.h
+$(ARM_OUT)/lispect: $(SOURCE) compiler/arm64.lisp compiler/packed.lisp $(ARM_RUNTIME)
+	@if test -x $@ && test -z "$(filter $(ARM_RUNTIME),$?)"; then \
 	    $(MAKE) selfhost-arm64; else $(MAKE) bootstrap-arm64; fi
 
 ifeq ($(shell uname -s)-$(shell uname -m),Darwin-arm64)
 bootstrap self-verify: $(OUT)/arm64-runtime
 endif
 
-$(OUT)/arm64-runtime: compiler/arm64-host.c compiler/lispect.h
+$(OUT)/arm64-runtime: $(ARM_RUNTIME)
 	mkdir -p $(OUT)
-	clang -std=c11 -O3 compiler/arm64-host.c -o $@
+	clang -std=c11 -O3 -mmacosx-version-min=13.0 compiler/arm64-host.c -o $@
 
 bootstrap-arm64: check-kernel $(OUT)/arm64-runtime
 	mkdir -p $(ARM_OUT) $(OUT)

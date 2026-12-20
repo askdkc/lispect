@@ -4,7 +4,7 @@
 ; x23 = runtime service vector. x9..x12 and x16 are caller-saved scratch.
 (defun arm? ((f node)) bool (> (size f) 3))
 (defun arm-unit () node
-  (two "arm64" (read-all "enter leave clear closure requires ensures p_node p_same p_tag p_retag p_size p_at p_push p_set p_cons p_car p_cdr p_endp p_length p_showlist p_bytes p_byte p_slice p_cat p_join p_lower p_decimal p_numeric p_integer p_streq p_div p_rem p_print p_write p_showint p_showbool p_shownode p_showfn p_showunit p_assert p_argc p_arg p_argint p_argor p_read p_gc p_live p_cycles p_root20 p_z3 p_probe p_build p_run p_error") (node "")))
+  (two "arm64" (read-all "enter leave clear closure requires ensures p_node p_same p_tag p_retag p_size p_at p_push p_set p_cons p_car p_cdr p_endp p_length p_showlist p_bytes p_byte p_slice p_cat p_join p_lower p_decimal p_numeric p_integer p_streq p_div p_rem p_print p_write p_showint p_showbool p_shownode p_showfn p_showunit p_assert p_argc p_arg p_argint p_argor p_read p_gc p_live p_cycles p_root20 p_z3 p_probe p_build p_run p_error p_assemble p_step p_isarm") (node "")))
 (defun arm-word ((f node) (w i64)) unit (put (at f 3) (decimal w)))
 (defun arm-pc ((f node)) i64 (size (at f 3)))
 (defun arm-patch ((f node) (pc i64) (word i64)) unit

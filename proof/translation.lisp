@@ -137,6 +137,8 @@
     (decimal p_decimal str i64) (integer p_integer i64 str) (integer? p_numeric bool str)
     (print p_print unit str) (error p_error unit str) (assert p_assert unit bool)
     (argc p_argc i64) (arg p_arg str i64) (arg-int p_argint i64 i64)
+    (native-assemble p_assemble bool str str str str (fn (i64) i64))
+    (native-step p_step i64 i64 i64 i64) (native-arm64? p_isarm bool)
     (native-run p_run unit str i64) (native-build p_build unit str str str)
     (probe-z3 p_probe str str) (root20 p_root20 i64 i64) (z3-query p_z3 str str) (read-file p_read str str))"))
 (defun register ((idx node) (forms node)) unit
@@ -340,7 +342,7 @@
       (demand (= (size x) (+ arity 1)) "argument count")
       (fold (i 0 arity) (unused 0)
         (let* ((v (judge k (at x (+ i 1)))))
-          (typed v (if prim (part sig (+ i 3)) (type-of (at (at (at sig 2) i) 1))))
+          (typed v (if prim (type-of (at sig (+ i 3))) (type-of (at (at (at sig 2) i) 1))))
           (push! args v) 0))
       (derive k ret (surround id "("
         (cat (if prim (join args ",") (cat "num(0)," (vector-text args))) ")"))))))

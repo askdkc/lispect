@@ -549,6 +549,23 @@ static int lp_sum_ranges(LpRange range, const unsigned char *const *buffers,
 }
 #endif
 
+// Native compilation services are optional. Other hosts decline the
+// optimization and use the ordinary checked, serial lowering.
+#ifdef LISPECT_ARM64_IMAGE
+static V p_assemble(V src, V path, V dest, V rules, V visitor);
+#else
+static V p_assemble(V src, V path, V dest, V rules, V visitor) { return num(0); }
+#endif
+static V p_step(V op, V x, V y) { die("native-step outside lowering"); }
+
+static V p_isarm(void) {
+#ifdef LISPECT_ARM64_IMAGE
+    return num(1);
+#else
+    return num(0);
+#endif
+}
+
 #define ARM64_MARK "// lispect-arm64-v1\n"
 #ifdef LISPECT_ARM64_IMAGE
 static bool arm64_image(const char *source, const char *dest);

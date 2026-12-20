@@ -12,7 +12,8 @@
 #include <stddef.h>
 
 #define IMAGE_BYTES (4u << 20)
-__attribute__((used, section("__TEXT,__lispect"), aligned(16)))
+// Keep ASan from padding the fixed-size Mach-O code section.
+__attribute__((no_sanitize("address"), used, section("__TEXT,__lispect"), aligned(16)))
 static const uint32_t program[IMAGE_BYTES / 4] = {0};
 
 typedef void (*Service)(void);
@@ -39,11 +40,12 @@ static void rt_ensures(void) { die("ensures failed"); }
     X(1, showunit) X(1, assert) X(0, argc) X(1, arg) \
     X(1, argint) X(2, argor) X(1, read) X(0, gc) \
     X(0, live) X(0, cycles) X(1, root20) X(1, z3) \
-    X(1, probe) X(3, build) X(2, run) X(1, error)
+    X(1, probe) X(3, build) X(2, run) X(1, error) X(5, assemble) X(3, step) X(0, isarm)
 #define A0(k) static void rt_##k(V *d) { *d = p_##k(); }
 #define A1(k) static void rt_##k(V *d, V *a) { *d = p_##k(*a); }
 #define A2(k) static void rt_##k(V *d, V *a, V *b) { *d = p_##k(*a,*b); }
 #define A3(k) static void rt_##k(V *d, V *a, V *b, V *c) { *d = p_##k(*a,*b,*c); }
+#define A5(k) static void rt_##k(V *d,V *a,V *b,V *c,V *e,V *f) { *d=p_##k(*a,*b,*c,*e,*f); }
 #define ADAPTER(n,k) A##n(k)
 PRIMITIVES(ADAPTER)
 #define ADDRESS(n,k) (Service)rt_##k,
@@ -59,70 +61,29 @@ static const uint32_t *image_code(void) {
     return code;
 }
 
-// Word stream already contains resolved branches and in-line literal data.
-// Only this transport, the ABI and the Mach-O container are platform code.
+#include "arm64-image.h"
+#include "arm64-packed.h"
+
+// Reference path for validated programs using the general frontend.
 static bool arm64_image(const char *source, const char *dest) {
-    char path[PATH_MAX];
-    uint32_t cap = sizeof path;
-    if (_NSGetExecutablePath(path, &cap)) return false;
-    FILE *in = fopen(path, "rb");
-    if (!in) return false;
-    const size_t offset = (uintptr_t)image_code() - (uintptr_t)&_mh_execute_header;
-    bool ok = !fseek(in, 0, SEEK_END);
-    long len = ftell(in);
-    if (!ok || len < 0 || (size_t)len < offset + IMAGE_BYTES) {
-        fclose(in);
-        return false;
-    }
-    char *image = malloc((size_t)len);
-    rewind(in);
-    ok = image && fread(image, 1, len, in) == (size_t)len;
-    fclose(in);
-    if (!ok) { free(image); return false; }
-    uint32_t *words = (uint32_t *)(image + offset);
-    memset(words, 0, IMAGE_BYTES);
+    uint32_t *words = malloc(IMAGE_BYTES);
+    if (!words) return false;
     size_t count = 0;
     const char *s = source + strlen(ARM64_MARK);
     while (*s) {
         if (*s < '0' || *s > '9' || count >= IMAGE_BYTES/4) {
-            free(image); return false;
+            free(words); return false;
         }
         uint64_t value = 0;
         do {
             value = 10*value + (*s++ - '0');
-            if (value > UINT32_MAX) { free(image); return false; }
+            if (value > UINT32_MAX) { free(words); return false; }
         } while (*s >= '0' && *s <= '9');
-        if (*s && *s++ != '\n') { free(image); return false; }
+        if (*s && *s++ != '\n') { free(words); return false; }
         words[count++] = (uint32_t)value;
     }
-    if (!count || (words[0] >> 26) != 5 || (words[0] & 0x3ffffff) >= count) {
-        free(image); return false;
-    }
-    FILE *out = fopen(dest, "wb");
-    ok = out && fwrite(image, 1, len, out) == (size_t)len;
-    if (out && fclose(out)) ok = false;
-    free(image);
-    if (!ok || chmod(dest, 0755)) return false;
-    // Apple silicon requires an ad hoc signature on newly emitted executables.
-    // Keep the normal "replacing existing signature" notice off script stderr.
-    FILE *messages = tmpfile();
-    publish_stdout();
-    pid_t child = fork();
-    if (!child) {
-        if (messages && dup2(fileno(messages), STDERR_FILENO) < 0) _exit(126);
-        execl("/usr/bin/codesign", "codesign", "--force", "--sign", "-",
-              "--identifier", "org.lispect.arm64", dest, (char *)0);
-        _exit(127);
-    }
-    ok = wait_for(child) == 0;
-    if (messages) {
-        if (!ok) {
-            rewind(messages);
-            int ch;
-            while ((ch = getc(messages)) != EOF) putc(ch, stderr);
-        }
-        fclose(messages);
-    }
+    bool ok = write_program(words, count, dest);
+    free(words);
     return ok;
 }
 

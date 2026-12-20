@@ -23,7 +23,13 @@ fn main() {
     if env::var("TARGET").unwrap() == "aarch64-apple-darwin" {
         let image = dir.join("arm64-runtime");
         assert!(Command::new("clang")
-            .args(["-std=c11", "-O3", "compiler/arm64-host.c", "-o"])
+            .args([
+                "-std=c11",
+                "-O3",
+                "-mmacosx-version-min=13.0",
+                "compiler/arm64-host.c",
+                "-o"
+            ])
             .arg(&image)
             .status()
             .unwrap()

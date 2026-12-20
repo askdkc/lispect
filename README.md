@@ -6,20 +6,25 @@ Lispect is a small, statically typed Lisp for coding agents and the people revie
 
 ## Direct ARM64 self-hosting
 
-On Apple silicon, use [the native compiler](docs/arm64.md) to build another
-copy without Rust, Cargo, Clang, an assembler or a linker. Starting from
-source alone, the first `make arm64` uses Clang for the seed and runtime.
+The [Apple silicon compiler](docs/arm64.md) can rebuild itself from one Lisp
+file with no Rust, Cargo, Clang or external signer. In the macOS binary
+archive, run the following from the extracted folder.
 
 ```sh
-make arm64
-PATH=/nonexistent target/arm64/lispect build --arm64 compiler/lispect.lisp -o target/next
-cmp target/arm64/lispect target/next
-target/next run --arm64 examples/closures.lisp
+PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
+PATH=/nonexistent ./second build compiler/lispect.lisp -o third
+cmp second third
 ```
 
-The direct backend supports sequential macOS executables and uses the
-system code signer. [Five paired compiler rebuilds](bench/arm64-results.json)
-measured a 16.4× median speedup over the C path.
+With only a source checkout, use `make arm64` for the initial bootstrap.
+It uses Clang once to build the seed and runtime. The native compiler then
+lives at `target/arm64/lispect`.
+
+[Six paired, uncached rebuilds](bench/arm64-results.json) took 7.16 ms
+through ARM64 and 7,528 ms through C and Clang at the median on one Mac.
+The 1,051× ratio applies to full compiler rebuilds. The packed path uses
+direct type checks and binary emission. Use `--arm64-reference` for the
+general frontend with an independent C translation check.
 
 ## Python shared libraries
 
@@ -72,7 +77,7 @@ The standalone compiler checks each CPU C translation against its source before 
 
 ## Standalone compiler
 
-[Lispect 0.7](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable. Rust and Cargo are optional.
+[Lispect 0.8](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable. Rust and Cargo are optional.
 
 ```sh
 make bootstrap

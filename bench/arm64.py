@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--runs", type=int, default=6)
     parser.add_argument("--compiler", type=Path, default=ROOT / "target/arm64/lispect")
     args = parser.parse_args()
     if args.runs < 1:
@@ -29,7 +29,7 @@ def main():
     empty = dict(os.environ, PATH="/nonexistent")
     for key in ("LISPECT_ARM64_RUNTIME", "LISPECT_RUNTIME_DIR"):
         empty.pop(key, None)
-    for i in range(args.runs + 1):
+    for i in range(args.runs):
         for name in list(cases) if i % 2 == 0 else reversed(cases):
             with tempfile.TemporaryDirectory() as tmp:
                 src, exe = Path(tmp) / "source.lisp", Path(tmp) / "compiler"
@@ -38,12 +38,16 @@ def main():
                 env = (
                     empty
                     if native
-                    else dict(os.environ, LISPECT_RUNTIME_DIR=str(ROOT / "compiler"))
+                    else dict(
+                        os.environ,
+                        LISPECT_RUNTIME_DIR=str(ROOT / "compiler"),
+                        CCACHE_DISABLE="1",
+                    )
                 )
                 cmd = [
                     compiler,
                     "build",
-                    *(["--arm64"] if native else []),
+                    "--arm64" if native else "--c",
                     src,
                     "-o",
                     exe,
@@ -56,10 +60,22 @@ def main():
                     != reference
                 ):
                     raise RuntimeError("Self translation changed")
-                if native and exe.read_bytes() != compiler.read_bytes():
-                    raise RuntimeError("Native compiler fixed point changed")
-                if i:
-                    cases[name].append(ms)
+                if native:
+                    # Developer ID signatures on release downloads differ from
+                    # local builds. Compare two fresh generations instead.
+                    next_exe = Path(tmp) / "rebuilt"
+                    subprocess.run(
+                        [exe, "build", src, "-o", next_exe],
+                        cwd=tmp,
+                        env=empty,
+                        check=True,
+                    )
+                    if exe.read_bytes() != next_exe.read_bytes():
+                        raise RuntimeError("Native compiler fixed point changed")
+                    subprocess.run(
+                        ["/usr/bin/codesign", "--verify", "--strict", exe], check=True
+                    )
+                cases[name].append(ms)
     medians = {name: statistics.median(times) for name, times in cases.items()}
     report = {
         "host": platform.platform(),

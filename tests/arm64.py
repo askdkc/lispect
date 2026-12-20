@@ -34,6 +34,69 @@ def executable(path):
     return data
 
 
+def differential():
+    # Every pair must produce exactly the same Mach-O, including relocations,
+    # even when the destination previously held unrelated generated code.
+    forms = [
+        "(print (- (+ 1 2)))",
+        "(print (let ((x 1)) (let ((x 2) (y (let ((z 3)) (+ z x)))) (+ x y))))",
+        "(defun f ((x i64)) i64 (let* ((y x) (y (+ 1 y))) y)) (print (f 3))",
+        "(print (cond ((= 2 0) (+ 3 3)) (true 4) (else 8)))",
+        "(print (fold (i -5 5) (n 1) (+ i n)))",
+        '(let ((m (node "0"))) (while (< (integer (tag m)) 5) '
+        "(set-tag! m (decimal (+ 1 (integer (tag m)))))) (print (tag m)))",
+        "(print (let* ((a 2) (f (lambda ((v i64)) i64 "
+        "(funcall (lambda ((x i64)) i64 (+ a v x)) 3)))) (funcall f 5)))",
+        "(defun f ((x i64)) i64 (+ x 1)) (print (funcall (function f) 41))",
+        '(let ((s "wow")) (print (/= "no" s)))',
+        "(print (and (= 1 1) (or false (not false))))",
+        '(print (let* ((x (node "a")) (f (lambda ((y i64)) str (tag x)))) (gc) (funcall f 1)))',
+        '(print (if true "日本語" "b"))',
+        "(print (list 1 2 3))",
+        "(print (let ((a 1)) (unless (= a 2) (print 3)) 2))",
+    ]
+    for text in forms:
+        run("./stage 2", "build", "--arm64", "-", "-o", "fast", stdin=text)
+        run("./stage 2", "build", "--arm64-reference", "-", "-o", "slow", stdin=text)
+        assert Path("fast").read_bytes() == Path("slow").read_bytes(), text
+        assert run("./fast") == run("./slow")
+    for bad in [
+        "(defun bad ((a i64)) bool a) (print 0)",
+        "(defun f ((a i64) (a str)) str a) (print 0)",
+        "(print (let ((x true) (x 1)) x))",
+        "(print (let ((x 1) (y x)) y))",
+        "(print (if true 1 false))",
+        "(print (and true 1))",
+        "(print (fold (i 0 2) (acc 1) false))",
+        "(print (car 0))",
+        "(print (funcall (lambda ((x bool)) bool x) 0))",
+        "(print (cond (true 1)))",
+        "(print (let ((x 1))))",
+        "(print (while true (invariant 7) (decreases 1) 0))",
+    ]:
+        prior = Path("fast").read_bytes()
+        run("./stage 2", "build", "-", "-o", "fast", stdin=bad, ok=False)
+        assert Path("fast").read_bytes() == prior
+    # A changed lowering function must actually run in the workers.
+    # Disable the packed visitor in a compiler built from modified source.
+    altered = SOURCE.read_text().replace(
+        "(pack-sequence (native-step 34 x 0) (pack-end x))", "(native-step 99 x 0)"
+    )
+    assert altered != SOURCE.read_text()
+    run("./stage 2", "build", "-", "-o", "no-visitor", stdin=altered)
+    for host, expected in [("./stage 2", "packed"), ("./no-visitor", "general")]:
+        p = subprocess.run(
+            [host, "build", "compiler.lisp", "-o", "check-path"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=20,
+            env={"PATH": "/nonexistent", "LISPECT_TRACE_ARM64": "1"},
+        )
+        assert f"arm64: {expected} " in p.stderr, p.stderr
+        assert Path("check-path").read_bytes() == Path("stage 2").read_bytes()
+
+
 def check():
     Path("solver").mkdir()
     z3 = shutil.which("z3")
@@ -41,7 +104,11 @@ def check():
         Path("solver/z3").symlink_to(z3)
     shutil.copyfile(SOURCE, "compiler.lisp")
     shutil.copy2(HOST, "compiler")
-    run("./compiler", "build", "--arm64", "compiler.lisp", "-o", "stage 1")
+    # No target flag, toolchain, previous executable at the destination or
+    # build products in this directory. The native distribution defaults to ARM.
+    run("./compiler", "build", "compiler.lisp", "-o", "stage 1")
+    run("./compiler", "build", "--arm64-reference", "compiler.lisp", "-o", "reference")
+    assert executable("stage 1") == executable("reference")
     run("./stage 1", "build", "--arm64", "compiler.lisp", "-o", "stage 2")
     assert executable("stage 1") == executable("stage 2")
     assert (
@@ -51,7 +118,12 @@ def check():
     changed = SOURCE.read_text().replace('"typechecked"', '"modified compiler"')
     assert changed != SOURCE.read_text()
     run("./stage 2", "build", "--arm64", "-", "-o", "changed", stdin=changed)
+    run(
+        "./stage 2", "build", "--arm64-reference", "-", "-o", "different", stdin=changed
+    )
+    assert executable("changed") == executable("different")
     assert executable("changed") != executable("stage 2")
+    differential()
     assert run("./changed", "check", "-", stdin="(print 42)") == "modified compiler\n"
     for example, expected in [
         ("closures", "42\n"),

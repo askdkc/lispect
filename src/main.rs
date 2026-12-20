@@ -15,7 +15,7 @@ use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
 
-const HELP: &str = "Lispect 0.7.0 — typed Lisp for scripts, proofs and native programs
+const HELP: &str = "Lispect 0.8.0 — typed Lisp for scripts, proofs and native programs
 
   lispect [run] FILE [ARGS...]          Run a script (FILE may be - for stdin)
   lispect eval 'FORMS'                 Evaluate forms and display their values
