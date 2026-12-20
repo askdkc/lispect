@@ -4,6 +4,23 @@ Lispect is a small, statically typed Lisp for coding agents and the people revie
 
 [Self-hosting guide](docs/self-hosting.md) · [Language specification](docs/language.md) · [Proof system](docs/verification.md) · [Performance measurements](docs/performance.md)
 
+## Direct ARM64 self-hosting
+
+On Apple silicon, use [the native compiler](docs/arm64.md) to build another
+copy without Rust, Cargo, Clang, an assembler or a linker. Starting from
+source alone, the first `make arm64` uses Clang for the seed and runtime.
+
+```sh
+make arm64
+PATH=/nonexistent target/arm64/lispect build --arm64 compiler/lispect.lisp -o target/next
+cmp target/arm64/lispect target/next
+target/next run --arm64 examples/closures.lisp
+```
+
+The direct backend supports sequential macOS executables and uses the
+system code signer. [Five paired compiler rebuilds](bench/arm64-results.json)
+measured a 16.4× median speedup over the C path.
+
 ## Python shared libraries
 
 The self-hosted compiler automatically places bounded numeric leaves on the stack.

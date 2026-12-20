@@ -549,6 +549,10 @@ static int lp_sum_ranges(LpRange range, const unsigned char *const *buffers,
 }
 #endif
 
+#define ARM64_MARK "// lispect-arm64-v1\n"
+#ifdef LISPECT_ARM64_IMAGE
+static bool arm64_image(const char *source, const char *dest);
+#endif
 static bool build(const char *source, const char *dest) {
     char tmp[PATH_MAX], cfile[PATH_MAX], exe[PATH_MAX];
     if (snprintf(tmp, sizeof tmp, "%s.tmp.XXXXXX", dest) >= (int)sizeof(tmp) - 16 ||
@@ -556,6 +560,15 @@ static bool build(const char *source, const char *dest) {
         die("cannot stage output");
     snprintf(cfile, sizeof cfile, "%s/main.c", tmp);
     snprintf(exe, sizeof exe, "%s/app", tmp);
+    bool arm = !strncmp(source, ARM64_MARK, sizeof(ARM64_MARK) - 1);
+#ifdef LISPECT_ARM64_IMAGE
+    if (arm) {
+        bool saved = arm64_image(source, exe) && !rename(exe, dest);
+        unlink(exe);
+        rmdir(tmp);
+        return saved;
+    }
+#endif
     FILE *f = fopen(cfile, "w");
     if (!f) {
         rmdir(tmp);
@@ -568,6 +581,11 @@ static bool build(const char *source, const char *dest) {
         publish_stdout();
         pid_t pid = fork();
         if (pid == 0) {
+            if (arm) {
+                const char *rt = getenv("LISPECT_ARM64_RUNTIME");
+                execl(rt ? rt : "target/selfhost/arm64-runtime", "arm64-runtime", cfile, exe, (char *)0);
+                _exit(127);
+            }
             const char *dir = getenv("LISPECT_RUNTIME_DIR");
             if (!strncmp(source, "#define LISPECT_SHARED\n", sizeof("#define LISPECT_SHARED\n") - 1)) {
                 execlp("clang", "clang", "-std=c11", "-O3", "-march=native", "-shared",
@@ -628,7 +646,7 @@ static V p_run(V code, V skip) {
         exit(status);
     return num(0);
 }
-#ifndef LISPECT_SHARED
+#if !defined(LISPECT_SHARED) && !defined(LISPECT_ARM64_IMAGE)
 static V entry(V, V *);
 int main(int argc, char **argv) {
     nargs = argc - 1;

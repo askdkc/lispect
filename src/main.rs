@@ -1,3 +1,4 @@
+mod arm64;
 mod check;
 mod driver;
 mod eval;
@@ -23,6 +24,7 @@ const HELP: &str = "Lispect 0.7.0 — typed Lisp for scripts, proofs and native 
   lispect describe FILE                List checked function signatures
   lispect verify FILE                  Prove contracts and theorems with Z3
   lispect build [--verified] [--jobs N] FILE -o EXE
+  lispect build|run --arm64 FILE [-o EXE]  Direct Apple silicon code generation
   lispect build --shared [--batch LAYOUT] FILE -o LIB
   lispect optimize FILE                Print proved CPU specialization and fallback
   lispect emit-proof FILE              Print candidate proof obligations as SMT-LIB
@@ -37,7 +39,7 @@ the Lispect compiler. Closures and managed nodes select it automatically.
 Use --no-interval before FILE to disable interval specialization.
 Use --json before any command for JSON diagnostics and check/verify summaries.
 Use --verified before FILE on run or build to require proofs. A defthm also
-requires proofs before execution or compilation. Build and asm require Clang.
+requires proofs before execution or compilation. The C backend and asm require Clang.
 On build, emit-c and asm, --jobs N before or after FILE caps runtime threads for
 eligible reductions (1–64, default 1).";
 
@@ -256,6 +258,9 @@ fn dispatch(mut args: &[String], machine: bool, file: &mut String) -> Result<()>
         );
     if hosted_only {
         args = &args[1..];
+    }
+    if matches!(command, "build" | "run") && arm64::requested(command, args) {
+        return arm64::run(command, args);
     }
     let opts = options(command, args, file)?;
     let Options {

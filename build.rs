@@ -13,11 +13,27 @@ fn main() {
         .status()
         .unwrap()
         .success());
-    assert!(Command::new(seed)
+    assert!(Command::new(&seed)
         .args(["build", "compiler/lispect.lisp", "-o"])
         .arg(dir.join("lispectc"))
         .env("LISPECT_RUNTIME_DIR", "compiler")
         .status()
         .unwrap()
         .success());
+    if env::var("TARGET").unwrap() == "aarch64-apple-darwin" {
+        let image = dir.join("arm64-runtime");
+        assert!(Command::new("clang")
+            .args(["-std=c11", "-O3", "compiler/arm64-host.c", "-o"])
+            .arg(&image)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new(seed)
+            .args(["build", "--arm64", "compiler/lispect.lisp", "-o"])
+            .arg(dir.join("lispect-arm64"))
+            .env("LISPECT_ARM64_RUNTIME", image)
+            .status()
+            .unwrap()
+            .success());
+    }
 }

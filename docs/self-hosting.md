@@ -2,6 +2,12 @@
 
 [compiler/lispect.lisp](../compiler/lispect.lisp) reads source, parses forms, expands macros, resolves lexical bindings, checks types, converts closures, verifies claims, optimizes reductions, assigns root slots and generates C11. It uses its own first-class functions and managed data structures. [compiler/lispect.h](../compiler/lispect.h) supplies the object representation, garbage collector, primitive operations, file access and process support. Clang compiles and links the generated C.
 
+## Apple silicon without a development toolchain
+
+Use the [direct ARM64 backend](arm64.md) with a native Lispect image and the
+compiler source. It emits a signed Mach-O executable. The remainder of this
+guide covers the portable C bootstrap and optional Cargo CLI.
+
 ## From a source checkout
 
 Use Clang and Make on a POSIX host. The bootstrap runs without Rust, Cargo or Z3. Install Z3 for verification and `make test-hosted`. This release was exercised on macOS arm64.

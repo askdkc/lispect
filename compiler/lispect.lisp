@@ -170,13 +170,11 @@
 (defun scalar ((f node) (ty str) (rhs str)) node (value f (node ty) rhs))
 (defun literal ((f node) (x node)) node
   (let* ((s (tag x)))
-    (cond ((= s "\"") (scalar f "str" (c-string (get x 0))))
-          ((= s "true") (scalar f "bool" "num(1)"))
-          ((= s "false") (scalar f "bool" "num(0)"))
-          ((= s "nil") (scalar f "list" "num(0)"))
-          ((integer? s) (scalar f "i64"
-            (if (= (integer s) -9223372036854775808) "num(INT64_MIN)"
-              (cat3 "num(" (decimal (integer s)) ")"))))
+    (cond ((= s "\"") (arm-string f (get x 0)))
+          ((= s "true") (arm-number f "bool" 1))
+          ((= s "false") (arm-number f "bool" 0))
+          ((= s "nil") (arm-number f "list" 0))
+          ((integer? s) (arm-number f "i64" (integer s)))
           (else (let* ((binding (lookup (scope f) s)))
             (require (found binding) (cat "unbound variable " s))
             (at binding 0))))))
@@ -184,7 +182,8 @@
 ; finishes. A returned value gets a slot outside the discarded interval.
 (defun release ((f node) (base i64)) unit
   (if (< base (pos f))
-    (line f (cat4 "clear(s+" (decimal base) "," (cat (decimal (- (pos f) base)) ");")))
+    (progn (arm-clear f base)
+      (line f (cat4 "clear(s+" (decimal base) "," (cat (decimal (- (pos f) base)) ");"))))
     (progn0)))
 (defun sequence ((f node) (x node) (start i64)) node
   (require (< start (size x)) "missing body")
@@ -196,10 +195,10 @@
   (let* ((test (expr f (at x 1))))
     (expect test (node "bool"))
     (line f (cat3 "if(" (tag test) ".n){"))
-    (let* ((yes (expr f (at x 2))) (out (fresh f (at yes 0))))
-      (store f out (tag yes)) (line f "}else{")
-      (let* ((no (expr f (at x 3))))
-        (expect no (at yes 0)) (store f out (tag no)) (line f "}") out))))
+    (let* ((skip (arm-test f test false)) (yes (expr f (at x 2))) (out (fresh f (at yes 0))))
+      (store f out (tag yes)) (arm-copy f out yes) (line f "}else{")
+      (let* ((done (arm-hole f)) (patched (arm-here f skip)) (no (expr f (at x 3))))
+        (expect no (at yes 0)) (store f out (tag no)) (arm-copy f out no) (arm-here f done) (line f "}") out))))
 (defun cond-tree ((x node) (i i64)) node
   (require (< i (size x)) "cond needs else")
   (let* ((clause (at x i)) (body (one "(" (node "progn"))))
@@ -222,7 +221,7 @@
         (if serial (set-at! f 2 inner) (progn0)))))
     (set-at! f 2 inner)
     (let* ((out (sequence f x 2)))
-      (store f dest (tag out)) (set-at! dest 0 (at out 0))
+      (store f dest (tag out)) (arm-copy f dest out) (set-at! dest 0 (at out 0))
       (release f base) (set-at! f 2 outer) dest)))
 
 ; Parallel reduction analysis. Only total scalar operations can enter a
@@ -316,26 +315,29 @@
            (start (if has-inv 4 3))
            ; A single chunk uses the same private, allocation-free frame.
            ; Keeping these temporaries off the GC stack lets Clang promote them.
-           (op (if (and (= (tag ty) "i64")
+           (op (if (and (not (arm? f)) (= (tag ty) "i64")
                         (= (size x) (+ start 1)) (scalar-scope? f (at x start)))
                    (reduction (at x start) (head seed)) "")))
       (expect lo (node "i64")) (expect hi (node "i64"))
       (set-at! f 2 (copy outer))
+      (arm-copy f i lo) (arm-copy f acc init)
       (local f (head range) i) (local f (head seed) acc)
       (if has-inv (obligation f (at x 3) "bool" false) (progn0))
       (if (= op "")
         (progn
           (line f (cat4 "for(;" (tag i) ".n<" (cat4 (tag hi) ".n;" (tag i) ".n++){")))
-          (let* ((step (sequence f x start))) (expect step ty) (store f acc (tag step)))
+          (let* ((begin (arm-mark f)) (end (arm-loop f i hi)) (step (sequence f x start)))
+            (expect step ty) (store f acc (tag step)) (arm-copy f acc step) (arm-next f i begin end))
           (line f "}") (set-at! f 2 outer))
         (progn (set-at! f 2 outer) (parallel-fold f x (at x start) op lo hi acc)))
       acc)))
 
 (defun bool-chain ((f node) (x node) (all bool)) node
-  (let* ((out (scalar f "bool" (if all "num(1)" "num(0)"))))
+  (let* ((out (arm-number f "bool" (if all 1 0))))
     (fold (i 1 (size x)) (dst out)
       (line f (cat4 "if(" (if all "" "!") (tag dst) ".n){"))
-      (let* ((v (expr f (at x i)))) (expect v (node "bool")) (store f dst (tag v)))
+      (let* ((skip (arm-test f dst (not all))) (v (expr f (at x i))))
+        (expect v (node "bool")) (store f dst (tag v)) (arm-copy f dst v) (arm-here f skip))
       (line f "}") dst)
     out))
 
@@ -358,7 +360,8 @@
         (progn (push! bindings b) (push! captures (at b 0)))
         (progn0))))
     (emit-function m name ps (at x 2) x 3 bindings)
-    (value f sig (cat4 "closure(" name "," (cat4 (decimal (size captures)) "," (c-array captures) ")")))))
+    (arm-call f (value f sig (cat4 "closure(" name "," (cat4 (decimal (size captures)) "," (c-array captures) ")")))
+              "closure" name captures)))
 (defun call-args ((f node) (x node) (start i64) (types node)) node
   (let* ((vs (node "")))
     (require (= (- (size x) start) (size types)) (cat "wrong arity for " (head x)))
@@ -369,7 +372,8 @@
   (let* ((fnval (expr f (at x 1))) (sig (at fnval 0)) (v (tag fnval)))
     (require (= (head sig) "fn") "funcall requires a closure")
     (let* ((args (call-args f x 2 (at sig 1))))
-      (value f (at sig 2) (cat4 v ".o->code(" v (cat3 "," (c-array args) ")"))))))
+      (arm-call f (value f (at sig 2) (cat4 v ".o->code(" v (cat3 "," (c-array args) ")")))
+                "indirect" v args))))
 (defun equal-form ((f node) (x node)) node
   (arity x 2)
   (let* ((a (expr f (at x 1))) (b (expr f (at x 2))) (ty (at a 0))
@@ -377,40 +381,57 @@
     (require (or (= (tag ty) "str") (= (tag ty) "bool") (= (tag ty) "i64")) "bad equality type")
     (expect b ty)
     (let* ((rhs (cat4 op (tag a) "," (cat (tag b) ")"))))
-      (scalar f "bool" (if (= (head x) "=") rhs (cat3 "p_not(" rhs ")"))))))
+      (let ((dst (scalar f "bool" (if (= (head x) "=") rhs (cat3 "p_not(" rhs ")")))))
+        (when (arm? f)
+          (arm-primitive f dst (if (= (tag ty) "str") "p_streq" "p_eq") (two "" a b))
+          (when (= (head x) "/=") (arm-primitive f dst "p_not" (one "" dst))))
+        dst))))
 (defun output ((f node) (v node)) node
   (let* ((ty (tag (at v 0)))
          (op (cond ((= ty "str") "print") ((= ty "i64") "showint")
                    ((= ty "list") "showlist") ((= ty "bool") "showbool")
                    ((= ty "unit") "showunit") ((= ty "node") "shownode") (else "showfn"))))
-    (scalar f "unit" (cat4 "p_" op "(" (cat (tag v) ")")))))
+    (arm-prim-value f "unit" (cat "p_" op) (one "" v))))
+; Module declarations are immutable after the first pass. Preserve the
+; order within each bucket so full-name comparisons still resolve shadows.
+(defun name-bucket ((table node) (key str)) node
+  (at table (fold (i 0 (bytes key)) (h 0)
+              (logand (+ (* h 33) (byte-at key i)) 255))))
+(defun name-index ((keys node)) node
+  (let ((table (fold (i 0 256) (t (node "")) (add t (node "")))))
+    (each keys (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
+    table))
+(defun named-lookup ((table node) (key str)) node (lookup (name-bucket table key) key))
 (defun ordinary ((f node) (x node)) node
-  (let* ((m (at f 0)) (op (head x)) (prim (if (found (lookup (at m 1) op)) (missing) (lookup (at m 0) op)))
-         (binding (if (found prim) prim (lookup (at m 1) op))))
+  (let* ((m (at f 0)) (op (head x)) (binding (named-lookup (at m 7) op)))
     (require (found binding) (cat "unknown function " op))
     (let* ((sig (at binding 1)) (args (call-args f x 1 (at sig 1)))
-           (params (if (found prim) (join args ",") (cat "num(0)," (c-array args)))))
-      (value f (at sig 2) (cat4 (get binding 0) "(" params ")")))))
+           (prim (= (size binding) 2)) (params (if prim (join args ",") (cat "num(0)," (c-array args)))))
+      (let ((dst (value f (at sig 2) (cat4 (get binding 0) "(" params ")"))))
+        (if prim
+          (progn (arm-primitive f dst (get binding 0) args) dst)
+          (arm-call f dst "direct" (get binding 0) args))))))
 
 (defun arithmetic ((f node) (x node)) node
   (let* ((mul (= (head x) "*")) (op (if mul "p_mul(" "p_add(")))
-    (fold (i 1 (size x)) (a (scalar f "i64" (if mul "num(1)" "num(0)")))
+    (fold (i 1 (size x)) (a (arm-number f "i64" (if mul 1 0)))
       (let* ((b (expr f (at x i))))
         (expect b (node "i64"))
-        (scalar f "i64" (cat4 op (tag a) "," (cat (tag b) ")")))))))
+        (let ((dst (scalar f "i64" (cat4 op (tag a) "," (cat (tag b) ")")))))
+          (when (arm? f) (arm-primitive f dst (if mul "p_mul" "p_add") (two "" a b))) dst)))))
 (defun list-form ((f node) (x node) (start i64) (quoted bool)) node
   (let* ((elems (node "")))
     (require (group? x) "quote expects an integer list")
     (fold (i start (size x)) (vs elems)
       (require (or (not quoted) (integer? (get x i))) "quoted lists contain integers")
       (let* ((v (expr f (at x i)))) (expect v (node "i64")) (add vs v)))
-    (fold (i 0 (size elems)) (xs (scalar f "list" "num(0)"))
-      (scalar f "list" (cat4 "p_cons(" (get elems (- (- (size elems) i) 1)) "," (cat (tag xs) ")"))))))
+    (fold (i 0 (size elems)) (xs (arm-number f "list" 0))
+      (arm-prim-value f "list" "p_cons" (two "" (at elems (- (- (size elems) i) 1)) xs)))))
 (defun guard-form ((f node) (x node)) node
   (let* ((test (expr f (at x 1))))
     (expect test (node "bool"))
     (line f (cat4 "if(" (if (= (head x) "unless") "!" "") (tag test) ".n){"))
-    (sequence f x 2) (line f "}") (scalar f "unit" "num(0)")))
+    (let ((skip (arm-test f test (= (head x) "unless")))) (sequence f x 2) (arm-here f skip)) (line f "}") (arm-number f "unit" 0)))
 
 ; Contract expressions can read heap state. Safety of partial reads is a proof obligation.
 (defun total ((x node) (callbacks bool)) unit
@@ -440,10 +461,10 @@
   (arity clause 1)
   (check-observer f (at clause 1) (= (head clause) "ensures"))
   ; Typecheck proof-only expressions in a detached statement buffer.
-  (let* ((scratch (copy f)))
-    (set-at! scratch 1 (node ""))
+  (let* ((scratch (add (two (tag f) (at f 0) (node "")) (scope f))))
     (let* ((v (expr (if runtime f scratch) (at clause 1))))
     (expect v (node ty))
+    (when runtime (arm-guard f v (= (head clause) "requires")))
     (if runtime (line f (cat4 "if(!" (tag v) ".n)LP_FAIL(" (cat (c-string (cat (head clause) " failed")) ");")))
       (progn0)))))
 (defun clause? ((op str)) bool
@@ -515,7 +536,7 @@
 (defun expr ((f node) (x node)) node
   (let* ((op (head x)) (macro (lookup (at (at f 0) 4) op)))
     (cond ((not (group? x)) (literal f x))
-          ((= (size x) 0) (scalar f "list" "num(0)"))
+          ((= (size x) 0) (arm-number f "list" 0))
           ((found macro) (expr f (expand-form (at f 0) x macro)))
           ((= op "if") (branch f x))
           ((= op "implies") (arity x 2)
@@ -526,7 +547,7 @@
           ((= op "list") (list-form f x 1 false))
           ((= op "quote") (arity x 1) (list-form f (at x 1) 0 true))
           ((= op "cond") (expr f (cond-tree x 1)))
-          ((= op "progn") (if (= (size x) 1) (scalar f "unit" "num(0)") (sequence f x 1)))
+          ((= op "progn") (if (= (size x) 1) (arm-number f "unit" 0) (sequence f x 1)))
           ((or (= op "let*") (= op "let")) (bind-form f x (= op "let*")))
           ((= op "fold") (fold-form f x))
           ((= op "while") (compile-while f x))
@@ -537,7 +558,8 @@
            (arity x 1)
            (let* ((fn (lookup (at (at f 0) 1) (get x 1))))
              (require (found fn) "function expects a defun name")
-             (value f (at fn 1) (cat3 "closure(" (get fn 0) ",0,NULL)"))))
+             (arm-call f (value f (at fn 1) (cat3 "closure(" (get fn 0) ",0,NULL)"))
+                       "closure" (get fn 0) (node ""))))
           ((or (= op "=") (= op "/=")) (equal-form f x))
           ((= op "%echo") (arity x 1)
             (let* ((v (expr f (at x 1))))
@@ -561,6 +583,7 @@
                  (body node) (start i64) (captures node)) unit
   (let* ((f (add (two "0" m (node "")) (node "")))
          (decl (cat3 "static V " name "(V self,V *a)")))
+    (when (= (tag m) "arm64") (arm-begin f name))
     (put (at m 2) (cat decl ";"))
     (fold (i 0 (size captures)) (dummy 0)
       (let* ((b (at captures i)) (ty (at (at b 0) 0)))
@@ -574,6 +597,7 @@
              (frame (if stack
                         (cat3 "{V s[" (if (= (pos f) 0) "1" (tag f)) "]={0};")
                         (cat3 "{V *s=enter(" (tag f) ");"))))
+        (when (arm? f) (arm-end f v stack))
         (if (and (= start 4) (> (size (at m 5)) 0))
           (require stack (cat "E_UNSUPPORTED: not a bounded numeric leaf: " (get body 1))) (progn0))
         (line f (if stack (cat3 "return " (tag v) ";}") (cat3 "return leave(s," (tag v) ");}")))
@@ -1139,11 +1163,12 @@
         (obligation f (at x 3) "i64" false))
       (progn0))
     (line f "for(;;){")
-    (let* ((test (expr f (at x 1))))
+    (let* ((begin (arm-mark f)) (test (expr f (at x 1))) (skip (arm-test f test false)))
       (expect test (node "bool"))
-      (line f (cat3 "if(!" (tag test) ".n)break;")))
-    (sequence f x (if annotated 4 2))
-    (line f "}") (scalar f "unit" "num(0)")))
+      (line f (cat3 "if(!" (tag test) ".n)break;"))
+      (sequence f x (if annotated 4 2))
+      (arm-back f begin) (arm-here f skip))
+    (line f "}") (arm-number f "unit" 0)))
 
 
 (defun symbolic-primitive ((c node) (op str) (args node) (ty node)) node
@@ -1353,6 +1378,8 @@
          (script (node "(")) (claims (node "")))
     (push! m (node "0"))
     (push! m (at opts 0))
+    (when (= (get opts 6) "arm64")
+      (set-tag! m "arm64") (push! m (arm-unit)))
     (if (> (size opts) 7) (push! m (at opts 7)) (progn0))
     (each forms (lambda ((x node)) unit
       (cond ((= (head x) "defmacro") (declare-macro m x))
@@ -1360,9 +1387,13 @@
             ((= (head x) "defthm") (progn0))
             ((= op "emit-eval") (push! script (two "(" (node "%echo") x)))
             (else (push! script x)))))
+    (when (= (size m) 6) (push! m (missing)))
+    (let ((table (name-index (at m 0))))
+      (each (at m 1) (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
+      (push! m table))
     (each forms (lambda ((x node)) unit
       (cond ((= (head x) "defun")
-             (emit-function m (get (lookup (at m 1) (get x 1)) 0) (at x 2) (at x 3) x 4 (node "")))
+             (emit-function m (get (named-lookup (at m 7) (get x 1)) 0) (at x 2) (at x 3) x 4 (node "")))
             ((= (head x) "defthm") (theorem m x claims))
             (else (progn0)))))
     (push! script (one "(" (node "progn")))
@@ -1375,11 +1406,219 @@
     (let* ((code (cat4 (if (= (tag m) "parallel") "#define LISPECT_PARALLEL\n" "")
       "#include \"lispect.h\"\n" (join (at m 2) "\n") (cat "\n" (join (at m 3) "\n")))))
       (validate-mode src (cat code "\n") (get opts 0) (= op "emit-eval") (> (size opts) 7))
-      (if (> (size (at opts 0)) 0)
-        (progn (require (= (size script) 1) "scripts cannot be exported")
-               (shared-source m code opts))
-        code))))
+      (cond ((= (tag m) "arm64") (arm-link (at m 6)))
+            ((> (size (at opts 0)) 0)
+             (require (= (size script) 1) "scripts cannot be exported")
+             (shared-source m code opts))
+            (else code)))))
 
+; BEGIN ARM64 BACKEND
+; Apple AArch64. All instruction selection, branch patching and relocation
+; are here. The image writer only packs the resolved little-endian words.
+; x19 = root frame, x20 = parameters, x21 = captures, x22 = result address,
+; x23 = runtime service vector. x9..x12 and x16 are caller-saved scratch.
+(defun arm? ((f node)) bool (> (size f) 3))
+(defun arm-unit () node
+  (two "arm64" (read-all "enter leave clear closure requires ensures p_node p_same p_tag p_retag p_size p_at p_push p_set p_cons p_car p_cdr p_endp p_length p_showlist p_bytes p_byte p_slice p_cat p_join p_lower p_decimal p_numeric p_integer p_streq p_div p_rem p_print p_write p_showint p_showbool p_shownode p_showfn p_showunit p_assert p_argc p_arg p_argint p_argor p_read p_gc p_live p_cycles p_root20 p_z3 p_probe p_build p_run p_error") (node "")))
+(defun arm-word ((f node) (w i64)) unit (put (at f 3) (decimal w)))
+(defun arm-pc ((f node)) i64 (size (at f 3)))
+(defun arm-patch ((f node) (pc i64) (word i64)) unit
+  (set-at! (at f 3) pc (node (decimal word))))
+(defun arm-imm ((f node) (rd i64) (v i64)) unit
+  ; MOVZ, followed by only the nonzero MOVK halfwords.
+  (arm-word f (+ 3531603968 (shl (logand v 65535) 5) rd)) ; 0xd2800000
+  (fold (i 1 4) (n 0)
+    (let ((h (logand (shr v (* i 16)) 65535)))
+      (when (/= h 0) (arm-word f (+ 4068474880 (shl i 21) (shl h 5) rd))) 0)) ; 0xf2800000
+  (progn0))
+(defun arm-add ((f node) (rd i64) (rn i64) (offset i64)) unit
+  (require (and (>= offset 0) (< offset 16777216)) "ARM64 slot offset")
+  (arm-word f (+ 2432696320 (shl (logand offset 4095) 10) (shl rn 5) rd)) ; 0x91000000
+  (when (>= offset 4096)
+    (arm-word f (+ 2436890624 (shl (shr offset 12) 10) (shl rd 5) rd)))) ; 0x91400000
+(defun arm-base ((s str)) i64
+  (cond ((begins s "s[") 19) ((begins s "a[") 20)
+        ((begins s "self.o->items[") 21) (else (error "ARM64 invalid operand") 0)))
+(defun arm-offset ((s str)) i64
+  (* 24 (integer (slice s (if (= (peek s 1) 91) 2 14) (- (bytes s) 1)))))
+(defun arm-addr ((f node) (rd i64) (s str)) unit (arm-add f rd (arm-base s) (arm-offset s)))
+(defun arm-mem ((f node) (load bool) (reg i64) (s str)) unit
+  (let ((op (if load 4181721088 4177526784)) (base (arm-base s)) (off (arm-offset s))) ; 0xf9400000, 0xf9000000
+    (if (< off 32768)
+      (arm-word f (+ op (shl off 7) (shl base 5) reg))
+      (progn (arm-add f 12 base off) (arm-word f (+ op (shl 12 5) reg))))))
+(defun arm-copy-to ((f node) (dst i64) (src str)) unit
+  (arm-addr f 12 src)
+  (arm-word f 2839554441) ; ldp x9,x10,[x12]
+  (arm-word f 4181723531) ; ldr x11,[x12,#16]
+  (arm-word f (+ 2835359753 (shl dst 5))) ; 0xa9002809
+  (arm-word f (+ 4177528843 (shl dst 5)))) ; 0xf900080b
+(defun arm-copy ((f node) (dst node) (src node)) unit
+  (when (arm? f)
+    (if (numeric-type? (get src 0))
+      (progn (arm-mem f true 9 (tag src)) (arm-mem f false 9 (tag dst)))
+      (progn (arm-addr f 0 (tag dst)) (arm-copy-to f 0 (tag src))))))
+(defun arm-service ((f node) (id i64)) unit
+  (arm-word f (+ 4181721840 (shl id 10))) ; ldr x16,[x23,#8*id]
+  (arm-word f 3594453504)) ; blr x16
+(defun arm-begin ((f node) (name str)) unit
+  (push! f (node name)) (push! f (node ""))
+  (arm-word f 2847702013) ; stp fp,lr,[sp,#-64]!
+  (arm-word f 2432697341) ; mov fp,sp
+  (arm-word f 2835436531) (arm-word f 2835504117) (arm-word f 4177533943) ; 0xa90153f3, 0xa9025bf5, 0xf9001bf7
+  (arm-add f 22 0 0) (arm-add f 20 1 0) (arm-add f 21 2 0) (arm-add f 23 3 0)
+  (arm-word f 0) (arm-word f 0) ; slots patched at end
+  (arm-service f 0) (arm-add f 19 0 0))
+(defun arm-end ((f node) (v node) (stack bool)) unit
+  (let ((count (pos f)))
+    (require (<= count 1048576) "ARM64 root frame too large")
+    (arm-patch f 9 (+ 3531603968 (shl (logand count 65535) 5))) ; 0xd2800000
+    (arm-patch f 10 (+ 4070572032 (shl (shr count 16) 5)))) ; 0xf2a00000
+  (if stack
+    (let ((bytes (logand (+ (* (pos f) 24) 15) -16)))
+      ; Only numeric leaves qualify. No references, allocation or user calls.
+      (arm-patch f 9 (+ 3531603977 (shl bytes 5))) ; movz x9,bytes
+      (arm-patch f 10 3408487423) ; sub sp,sp,x9
+      (arm-patch f 11 2432697331) ; mov x19,sp
+      (arm-patch f 12 3573751839) (arm-patch f 13 3573751839) ; nop
+      (arm-mem f true 9 (tag v))
+      (arm-word f 2835381961) ; stp x9,xzr,[x22]
+      (arm-word f 4177529567) ; str xzr,[x22,#16]
+      (arm-word f 2432697279)) ; mov sp,fp
+    (progn (arm-copy-to f 22 (tag v)) (arm-add f 0 19 0) (arm-service f 1)))
+  (arm-word f 4181728247) (arm-word f 2839698421) (arm-word f 2839630835) ; 0xf9401bf7, 0xa9425bf5, 0xa94153f3
+  (arm-word f 2831449085) (arm-word f 3596551104) ; 0xa8c47bfd, 0xd65f03c0
+  (push! (at (at (at f 0) 6) 1) (one (tag (at f 3)) (two "0" (at f 3) (at f 4)))))
+(defun arm-fix ((f node) (name str) (op str)) unit
+  (push! (at f 4) (two (decimal (arm-pc f)) (node name) (node op)))
+  (arm-word f 0))
+(defun arm-link ((unit node)) str
+  (let* ((funcs (at unit 1)) (labels (name-index funcs)) (text (node ""))
+         (words (fold (i 0 (size funcs)) (pc 1)
+           (let ((fn (at (at funcs i) 0)))
+             (move fn pc) (+ pc (size (at fn 0)))))))
+    (require (<= words 1048576) "ARM64 code exceeds 4 MiB")
+    (put text "// lispect-arm64-v1")
+    (put text (decimal (+ 335544320 (pos (at (lookup funcs "entry") 0))))) ; 0x14000000
+    (each funcs (lambda ((item node)) unit
+      (let* ((fn (at item 0)) (code (at fn 0)))
+        (each (at fn 1) (lambda ((fix node)) unit
+          (let* ((pc (pos fix)) (target (named-lookup labels (get fix 0)))
+                 (delta (- (pos (at target 0)) (+ (pos fn) pc))))
+            (if (= (get fix 1) "bl")
+              (set-at! code pc (node (decimal (+ 2483027968 (logand delta 67108863))))) ; 0x94000000
+              (let ((dist (* 4 (if (< delta 0) (- delta) delta))))
+                ; ADR x3, . then add/sub a full section-relative byte displacement.
+                (set-at! code pc (node "268435459"))
+                (set-at! code (+ pc 1) (node (decimal (+ 3531603977 (shl (logand dist 65535) 5))))) ; 0xd2800009
+                (set-at! code (+ pc 2) (node (decimal (+ 4070572041 (shl (shr dist 16) 5))))) ; 0xf2a00009
+                (set-at! code (+ pc 3) (node (decimal (if (< delta 0) 3406364771 2332622947))))))))) ; 0xcb090063, 0x8b090063
+        (put text (join code "\n")))))
+    (join text "\n")))
+
+; CBZ/CBNZ and B. Conditional jumps skip an unrestricted forward B, so a
+; large function never silently truncates a 19-bit conditional displacement.
+(defun arm-mark ((f node)) i64 (if (arm? f) (arm-pc f) 0))
+(defun arm-hole ((f node)) i64
+  (let ((pc (arm-mark f))) (when (arm? f) (arm-word f 0)) pc))
+(defun arm-test ((f node) (test node) (invert bool)) i64
+  (when (arm? f)
+    (arm-mem f true 9 (tag test))
+    (arm-word f (if invert 3019898953 3036676169))) ; 0xb4000049, 0xb5000049
+  (arm-hole f))
+(defun arm-here ((f node) (pc i64)) unit
+  (when (arm? f) (arm-patch f pc (+ 335544320 (- (arm-pc f) pc))))) ; 0x14000000
+(defun arm-back ((f node) (pc i64)) unit
+  (when (arm? f) (arm-word f (+ 335544320 (logand (- pc (arm-pc f)) 67108863))))) ; 0x14000000
+(defun arm-number ((f node) (ty str) (n i64)) node
+  (let ((v (scalar f ty (if (= n -9223372036854775808) "num(INT64_MIN)" (cat3 "num(" (decimal n) ")")))))
+    (when (arm? f) (arm-imm f 9 n) (arm-mem f false 9 (tag v))) v))
+(defun arm-string ((f node) (s str)) node
+  (let ((v (scalar f "str" (c-string s))))
+    (when (arm? f)
+      (let ((n (+ 1 (/ (bytes s) 4))))
+        (arm-addr f 0 (tag v))
+        (arm-word f 268435561) ; adr x9, .+12
+        (arm-word f 4177528841) ; str x9,[x0,#16]
+        (arm-word f (+ 335544321 n)) ; 0x14000001
+        (fold (i 0 n) (unused 0)
+          (arm-word f (fold (j 0 4) (word 0)
+            (let ((c (peek s (+ (* 4 i) j))))
+              (if (< c 0) word (+ word (shl c (* j 8))))))) 0)
+        (progn0))) v))
+(defun arm-clear ((f node) (base i64)) unit
+  (when (arm? f)
+    (arm-add f 0 19 (* base 24)) (arm-imm f 1 (- (pos f) base)) (arm-service f 2)))
+(defun arm-loop ((f node) (i node) (hi node)) i64
+  (when (arm? f)
+    (arm-mem f true 9 (tag i)) (arm-mem f true 10 (tag hi))
+    (arm-word f 3943301439) ; cmp x9,x10
+    (arm-word f 1409286219)) ; b.lt .+8
+  (arm-hole f))
+(defun arm-next ((f node) (i node) (start i64) (end i64)) unit
+  (when (arm? f)
+    (arm-mem f true 9 (tag i)) (arm-word f 2432697641) (arm-mem f false 9 (tag i)) ; 0x91000529
+    (arm-back f start) (arm-here f end)))
+(defun arm-guard ((f node) (v node) (pre bool)) unit
+  (when (arm? f)
+    (arm-mem f true 9 (tag v)) (arm-word f 3036676201) ; cbnz x9, .+12
+    (arm-service f (if pre 4 5))))
+
+; Typed i64 and Boolean operations. These instructions need no tag tests.
+(defun arm-alu ((op str)) i64
+  (cond ((= op "p_add") 2332688681) ((= op "p_sub") 3406430505) ; 0x8b0a0129, 0xcb0a0129
+        ((= op "p_mul") 2601155881) ((= op "p_band") 2315911465) ; 0x9b0a7d29, 0x8a0a0129
+        ((= op "p_bor") 2852782377) ((= op "p_xor") 3389653289) ; 0xaa0a0129, 0xca0a0129
+        ((= op "p_shl") 2596938025) ((= op "p_shr") 2596940073) ; 0x9aca2129, 0x9aca2929
+        ((= op "p_not") 3527409961) ; 0xd2400129
+        ; Inverse condition code for CSET (CSINC X9,XZR,XZR,cond).
+        ((= op "p_eq") 1) ((= op "p_lt") 10) ((= op "p_le") 12)
+        ((= op "p_gt") 13) ((= op "p_ge") 11) (else -1)))
+(defun arm-primitive ((f node) (dst node) (op str) (args node)) unit
+  (when (arm? f)
+    (let ((ins (arm-alu op)))
+      (if (>= ins 0)
+        (progn
+          (arm-mem f true 9 (get args 0))
+          (when (= (size args) 2) (arm-mem f true 10 (get args 1)))
+          (if (< ins 16)
+            (progn (arm-word f 3943301439) (arm-word f (+ 2594113513 (shl ins 12)))) ; 0xeb0a013f, 0x9a9f07e9
+            (arm-word f ins))
+          (arm-mem f false 9 (tag dst)))
+        (let* ((names (at (at (at f 0) 6) 0))
+               (id (fold (i 0 (size names)) (k -1) (if (= (get names i) op) i k))))
+          (require (>= id 0) (cat "ARM64 missing service " op))
+          (arm-addr f 0 (tag dst))
+          (fold (i 0 (size args)) (n 0) (arm-addr f (+ i 1) (get args i)) 0)
+          (arm-service f id))))))
+(defun arm-prim-value ((f node) (ty str) (op str) (args node)) node
+  (let ((dst (scalar f ty (cat4 op "(" (join args ",") ")"))))
+    (arm-primitive f dst op args) dst))
+(defun arm-args ((f node) (vs node)) i64
+  ; All originals are still in traced caller slots. Keep SP 16-byte aligned.
+  (let ((n (logand (+ (* (size vs) 24) 15) -16)))
+    (require (< n 65536) "ARM64 argument vector too large")
+    (when (> n 0)
+      (arm-imm f 9 n) (arm-word f 3408487423) ; sub sp,sp,x9
+      (fold (i 0 (size vs)) (k 0)
+        (arm-add f 0 31 (* i 24)) (arm-copy-to f 0 (get vs i)) 0))
+    (arm-add f 1 31 0) n))
+(defun arm-call ((f node) (dst node) (kind str) (callee str) (args node)) node
+  (when (arm? f)
+    (let ((n (arm-args f args)))
+      (arm-addr f 0 (tag dst))
+      (cond ((= kind "closure")
+             (arm-imm f 2 (size args))
+             (arm-fix f callee "adr") (arm-word f 0) (arm-word f 0) (arm-word f 0)
+             (arm-service f 3))
+            ((= kind "indirect")
+             (arm-addr f 12 callee) (arm-word f 4181722505) ; object
+             (arm-word f 4181731618) (arm-word f 4181732656) ; items, code
+             (arm-add f 3 23 0) (arm-word f 3594453504)) ; 0xd63f0200
+            (else (arm-imm f 2 0) (arm-add f 3 23 0) (arm-fix f callee "bl")))
+      (when (> n 0) (arm-imm f 9 n) (arm-word f 2334745599)))) ; add sp,sp,x9
+  dst)
+; END ARM64 BACKEND
 ; BEGIN TRANSLATION KERNEL (generated from proof/translation.lisp)
 ; Translation validation for the standalone C backend. This file has its
 ; own reader, type and ABI tables, and worker recognizer. It never executes
@@ -1537,7 +1776,16 @@
               ((= (op-name def) "defmacro")
                (push! (at idx 4) (pair (part def 1) def)) n)
               (else n))))
-    (assert true)))
+    ; Build an independent index after checking declaration order and collisions.
+    (let ((buckets (fold (j 0 256) (out (node "")) (include-one out (node "")))))
+      (fold (j 0 (size table)) (n 0)
+        (let ((item (at table j))) (push! (signature-bucket buckets (tag item)) item) 0))
+      (set-at! idx 2 buckets))))
+(defun signature-bucket ((buckets node) (key str)) node
+  (at buckets (fold (j 0 (bytes key)) (h 17)
+                (logand (logxor (* 31 h) (byte-at key j)) 255))))
+(defun find-signature ((idx node) (key str)) node
+  (find-last (signature-bucket (at idx 2) key) key))
 (defun render-types ((ps node) (param bool)) str
   (let* ((ts (node "")))
     (fold (i 0 (size ps)) (dummy 0)
@@ -1706,7 +1954,7 @@
                     (surround (tag lhs) "," (cat (tag rhs) ")")))))
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
 (defun derive-call ((k node) (x node)) node
-  (let* ((binding (find-last (at (book k) 2) (part x 0))))
+  (let* ((binding (find-signature (book k) (part x 0))))
     (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
            (arity (if prim (- (size sig) 3) (size (at sig 2))))
@@ -1875,7 +2123,7 @@
                    ((= (size x) 0) (derive k "list" "num(0)"))
                    ((or (= op "let*") (= op "let")) (derive-let k x))
                    ((= op "function")
-                    (let* ((b (find-last (at (book k) 2) (part x 1))) (sig (at b 1)))
+                    (let* ((b (find-signature (book k) (part x 1))) (sig (at b 1)))
                       (demand (= (op-name sig) "defun") "expected function")
                       (derive k (signature-text (at sig 2) (type-of (at sig 3)))
                         (surround "closure(" (part b 0) ",0,NULL)"))))
@@ -2955,7 +3203,7 @@
 (defun command ((offset i64)) unit
   (require (> (argc) (+ offset 1)) "expected command and input")
   (let* ((op (arg offset)) (index (node (decimal (+ offset 1)))) (path (node "")) (out (node ""))
-         (shared (node "")) (batch (node ""))
+         (shared (node "")) (batch (node "")) (arm (node ""))
          (opts (two "0" (node "1") (node "no"))))
     (put opts "0") (put opts "0") (put opts "0") (put opts (if (= offset 1) "json" "plain")) (put opts "auto")
     (while (and (< (pos index) (argc)) (not (and (= op "run") (found path))))
@@ -2963,6 +3211,7 @@
         (move index (+ (pos index) 1))
         (cond ((= flag "--json") (set-tag! (at opts 5) "json"))
               ((= flag "--no-interval") (set-tag! (at opts 6) "off"))
+              ((= flag "--arm64") (set-tag! arm "yes"))
               ((= flag "--shared")
                (require (and (or (= op "build") (= op "emit-c")) (not (found shared))) "unexpected --shared")
                (set-tag! shared "yes"))
@@ -2980,6 +3229,10 @@
               ((not (found path)) (set-tag! path flag))
               (else (error "unexpected argument")))))
     (require (found path) "missing file")
+    (when (found arm)
+      (require (and (or (= op "build") (= op "run")) (not (found shared)) (= (get opts 0) "1"))
+               "ARM64 requires a sequential executable build or run")
+      (set-tag! (at opts 6) "arm64"))
     (require (or (found shared) (not (found batch))) "--batch requires --shared")
     (if (found shared)
       (progn (put (at opts 0) (tag batch)) (set-tag! (at opts 6) "off")
@@ -2989,8 +3242,9 @@
            (forms (read-all src))
            (kernel-mode (and (> (size forms) 0) (= (head (at forms 0)) "defkernel")))
            (code (if kernel-mode
-                   (progn (require (not (found shared)) "cannot export a Metal kernel") (gpu-compile forms op opts))
-                   (iv-dispatch src forms (if eval-mode "emit-eval" op) opts))))
+                   (progn (require (not (or (found arm) (found shared))) "cannot export a Metal kernel") (gpu-compile forms op opts))
+                   (if (found arm) (compile-file src forms op opts)
+                     (iv-dispatch src forms (if eval-mode "emit-eval" op) opts)))))
       (cond ((= op "check") (print "typechecked"))
             ((= op "verify")
              (if (= (get opts 5) "json")
@@ -3007,6 +3261,7 @@
 (defun main () unit
   (cond ((or (= (argc) 0) (= (arg 0) "--help"))
          (print "lispect check|verify|emit-metal|emit-metal-host|emit-c|build|run [--verified] [--jobs N] FILE [-o OUT]")
+         (print "lispect build|run --arm64 FILE [-o EXE]  |  native Apple silicon")
          (print "lispect build --shared [--batch LAYOUT] FILE -o LIB")
          (print "lispect optimize|emit-kernel|emit-proof FILE  |  --no-interval disables CPU specialization")
          (print "lispect eval FORMS  |  lispect --json verify FILE"))

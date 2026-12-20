@@ -9,6 +9,10 @@ target/selfhost/lispect --json verify target/selfhost/proof/helpers.lisp
 
 The build checks the compiler translation, proves local theorems over symbolic inputs and runs the [semantic preservation proof obligations](preservation.md). Every standalone CPU C compilation includes translation validation. [Metal modules](metal.md) have a separate type and proof pass. MSL generation is not covered by the C translation checker. **A universal semantic preservation theorem for Lispect is still open.** The check does not establish that all source programs accepted by the compiler have the intended meaning after compilation.
 
+The [ARM64 backend](arm64.md) checks the same typed lowering through a
+parallel C translation. The ARM64 instruction encodings and runtime image
+are tested separately by `make test-arm64`.
+
 ## Build gate
 
 1. Compile the frozen [C seed](../bootstrap/seed.c) and use it to build the separate [Lispect translation checker](../proof/translation.lisp). The checker has its own restricted reader, type rules and primitive ABI table.
@@ -17,7 +21,7 @@ The build checks the compiler translation, proves local theorems over symbolic i
 4. Have the checker extract selected definitions from the same compiler source, add the input conditions in [domains.sexp](../proof/domains.sexp) and append [laws.lisp](../proof/laws.lisp). Inspect the assembled proof unit at `target/selfhost/proof/helpers.lisp`. A third field on a domain row supplies an output obligation, never an assumed result.
 5. Have the candidate verify the proof unit and the graph, loop and I/O examples. Run [the semantic checks](../proof/semantics.lisp) on the C runtime and validate a four-worker solid model. The Make target promotes the candidate only after each command succeeds.
 
-The 0.7 checkout has 363 named definitions, 29 lambdas and 17,805 expression judgements in each checked self-translation. The separate solver pass on 29 extracted helpers and nine explicit theorems discharges 222 obligations, including safety and domain checks. Counts can change with source edits.
+The 0.7 checkout has 402 named definitions, 33 lambdas and 19,318 expression judgements in each checked self-translation. The separate solver pass on 29 extracted helpers and nine explicit theorems discharges 222 obligations, including safety and domain checks. Counts can change with source edits.
 
 For an [interval specialization](intervals.md) the compiler validates the initial source, checks the algorithmic rewrite with Z3 and structural checks, then checks the C translation against the guarded replacement. Word-frame checks are enabled only for the proved worker. The fallback is generated with full-width slots. The width adapter is shared by the generator and validator and remains trusted. `make self-verify` exercises the transformation, rechecks the GPU kernel, and tests the complete input range of the narrow square-root helper.
 

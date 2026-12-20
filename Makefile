@@ -122,3 +122,55 @@ check-interval-source:
 	mkdir -p $(OUT)/proof
 	sed -n '/^; BEGIN INTERVAL PASS/,/^; END INTERVAL PASS/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/interval.lisp
 	cmp compiler/interval.lisp $(OUT)/proof/interval.lisp
+
+.PHONY: check-arm64-source sync-arm64
+check-kernel: check-arm64-source
+check-arm64-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN ARM64 BACKEND/,/^; END ARM64 BACKEND/p' $(SOURCE) | sed '1d;$$d' > $(OUT)/proof/arm64.lisp
+	cmp compiler/arm64.lisp $(OUT)/proof/arm64.lisp
+
+sync-arm64:
+	mkdir -p $(OUT)/proof
+	sed -n '1,/^; BEGIN ARM64 BACKEND/p' $(SOURCE) > $(OUT)/proof/with-arm64.lisp
+	cat compiler/arm64.lisp >> $(OUT)/proof/with-arm64.lisp
+	sed -n '/^; END ARM64 BACKEND/,$$p' $(SOURCE) >> $(OUT)/proof/with-arm64.lisp
+	cp $(OUT)/proof/with-arm64.lisp $(SOURCE)
+
+# Only the initial seed and a change to the native runtime need Clang.
+# Once the image exists, selfhost-arm64 requires the native compiler alone.
+ARM_OUT ?= target/arm64
+ARM_HOST ?= $(ARM_OUT)/lispect
+.PHONY: arm64 bootstrap-arm64 selfhost-arm64 test-arm64
+arm64: $(ARM_OUT)/lispect
+
+$(ARM_OUT)/lispect: $(SOURCE) compiler/arm64.lisp compiler/arm64-host.c compiler/lispect.h
+	@if test -x $@ && test $@ -nt compiler/arm64-host.c && test $@ -nt compiler/lispect.h; then \
+	    $(MAKE) selfhost-arm64; else $(MAKE) bootstrap-arm64; fi
+
+ifeq ($(shell uname -s)-$(shell uname -m),Darwin-arm64)
+bootstrap self-verify: $(OUT)/arm64-runtime
+endif
+
+$(OUT)/arm64-runtime: compiler/arm64-host.c compiler/lispect.h
+	mkdir -p $(OUT)
+	clang -std=c11 -O3 compiler/arm64-host.c -o $@
+
+bootstrap-arm64: check-kernel $(OUT)/arm64-runtime
+	mkdir -p $(ARM_OUT) $(OUT)
+	clang -std=c11 -O1 -Icompiler bootstrap/seed.c -o $(ARM_OUT)/seed
+	LISPECT_ARM64_RUNTIME=$(abspath $(OUT))/arm64-runtime $(ARM_OUT)/seed build --arm64 $(SOURCE) -o $(ARM_OUT)/first
+	$(MAKE) selfhost-arm64 ARM_HOST=$(ARM_OUT)/first
+
+selfhost-arm64: check-kernel
+	mkdir -p $(ARM_OUT)
+	PATH=/nonexistent $(ARM_HOST) build --arm64 $(SOURCE) -o $(ARM_OUT)/next
+	PATH=/nonexistent $(ARM_OUT)/next build --arm64 $(SOURCE) -o $(ARM_OUT)/rebuilt
+	cmp $(ARM_OUT)/next $(ARM_OUT)/rebuilt
+	PATH=/nonexistent $(ARM_OUT)/rebuilt build --arm64 examples/closures.lisp -o $(ARM_OUT)/closures
+	test "$$($(ARM_OUT)/closures)" = 42
+	PATH=/nonexistent $(ARM_OUT)/rebuilt run --arm64 examples/collector.lisp
+	mv $(ARM_OUT)/rebuilt $(ARM_OUT)/lispect
+
+test-arm64: arm64
+	python3 tests/arm64.py $(ARM_OUT)/lispect

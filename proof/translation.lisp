@@ -154,7 +154,16 @@
               ((= (op-name def) "defmacro")
                (push! (at idx 4) (pair (part def 1) def)) n)
               (else n))))
-    (assert true)))
+    ; Build an independent index after checking declaration order and collisions.
+    (let ((buckets (fold (j 0 256) (out (node "")) (include-one out (node "")))))
+      (fold (j 0 (size table)) (n 0)
+        (let ((item (at table j))) (push! (signature-bucket buckets (tag item)) item) 0))
+      (set-at! idx 2 buckets))))
+(defun signature-bucket ((buckets node) (key str)) node
+  (at buckets (fold (j 0 (bytes key)) (h 17)
+                (logand (logxor (* 31 h) (byte-at key j)) 255))))
+(defun find-signature ((idx node) (key str)) node
+  (find-last (signature-bucket (at idx 2) key) key))
 (defun render-types ((ps node) (param bool)) str
   (let* ((ts (node "")))
     (fold (i 0 (size ps)) (dummy 0)
@@ -323,7 +332,7 @@
                     (surround (tag lhs) "," (cat (tag rhs) ")")))))
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
 (defun derive-call ((k node) (x node)) node
-  (let* ((binding (find-last (at (book k) 2) (part x 0))))
+  (let* ((binding (find-signature (book k) (part x 0))))
     (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
            (arity (if prim (- (size sig) 3) (size (at sig 2))))
@@ -492,7 +501,7 @@
                    ((= (size x) 0) (derive k "list" "num(0)"))
                    ((or (= op "let*") (= op "let")) (derive-let k x))
                    ((= op "function")
-                    (let* ((b (find-last (at (book k) 2) (part x 1))) (sig (at b 1)))
+                    (let* ((b (find-signature (book k) (part x 1))) (sig (at b 1)))
                       (demand (= (op-name sig) "defun") "expected function")
                       (derive k (signature-text (at sig 2) (type-of (at sig 3)))
                         (surround "closure(" (part b 0) ",0,NULL)"))))
@@ -621,7 +630,7 @@
     (register index defs)
     (fold (i 0 (size rows)) (n 0)
       (let* ((row (at rows i)) (key (part row 0))
-             (binding (find-last (at index 2) key)) (d (at binding 1)))
+             (binding (find-signature index key)) (d (at binding 1)))
         (demand (= (part d 0) "defun") (cat "missing helper " key))
         (demand (and (>= (size row) 1) (<= (size row) 3)) "domain shape")
         (write "(")
