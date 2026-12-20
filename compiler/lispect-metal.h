@@ -16,6 +16,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include <unistd.h>
 #ifndef LP_PROGRAM
 #define LP_PROGRAM lispect_program
 #endif
@@ -30,6 +31,8 @@ struct Layout {
     size_t packed()const{return rows*columns*4;}
     size_t stride()const{return (rows==3?4:rows)*columns*4;}
 };
+struct InputView { const void *data; size_t bytes; };
+struct ResultView { const void *data; size_t count,simdWidth; };
 struct Program {
     const char* source;
     std::vector<std::pair<int,int>> ranges;
@@ -105,7 +108,8 @@ public:
         output=allocate(program.sum?4*partials:n*program.result.stride());
         parameters=params;parameters.push_back(static_cast<int>(n));count=n;
     }
-    uint64_t dispatch(double *gpuMs=nullptr,double *reduceMs=nullptr){
+private:
+    void submit(double *gpuMs){
         completed=false;
         if(!count)throw std::runtime_error("kernel has not been prepared");
         id<MTLCommandBuffer> cmd=[queue commandBuffer];
@@ -121,6 +125,47 @@ public:
         if(cmd.status!=MTLCommandBufferStatusCompleted)throw std::runtime_error(reason(cmd.error));
         if(gpuMs)*gpuMs=(cmd.GPUEndTime-cmd.GPUStartTime)*1000;
         completed=true;
+    }
+public:
+    // Borrow native-layout, read-only inputs for one synchronous submission.
+    // The output view is valid until the next operation on this instance.
+    ResultView dispatchShared(const std::vector<int>& params,
+                              const std::vector<InputView>& views,double *gpuMs=nullptr){
+        completed=false;count=0;inputs.clear();
+        size_t n=program.validate(params);
+        if(views.size()!=program.inputs.size())throw std::runtime_error("buffer count mismatch");
+        const size_t page=getpagesize();
+        try {
+            for(size_t i=0;i<views.size();i++){
+                auto [ptr,len]=views[i];
+                if(!ptr||len!=n*program.inputs[i].stride()||len>device.maxBufferLength)
+                    throw std::runtime_error("invalid shared buffer");
+                id<MTLBuffer> b=nil;
+                // Metal maps whole VM pages. Only the verified n records
+                // can be addressed, including on a partially filled last page.
+                size_t mapped=(len+page-1)/page*page;
+                if(device.hasUnifiedMemory && uintptr_t(ptr)%page==0 && mapped<=device.maxBufferLength)
+                    b=[device newBufferWithBytesNoCopy:const_cast<void*>(ptr) length:mapped
+                              options:MTLResourceStorageModeShared deallocator:nil];
+                if(!b){
+                    b=allocate(len);
+                    std::memcpy(b.contents,ptr,len);
+                }
+                inputs.push_back(b);
+            }
+            partials=(n+width-1)/width;
+            size_t bytes=program.sum?4*partials:n*program.result.stride();
+            if(output.length<bytes)output=allocate(bytes);
+            parameters=params;parameters.push_back(static_cast<int>(n));count=n;
+            submit(gpuMs);
+        }catch(...){
+            inputs.clear();count=0;throw;
+        }
+        inputs.clear();count=0;
+        return {output.contents,program.sum?partials:n,width};
+    }
+    uint64_t dispatch(double *gpuMs=nullptr,double *reduceMs=nullptr){
+        submit(gpuMs);
         if(!program.sum)return 0;
         auto start=std::chrono::steady_clock::now();
         auto *data=static_cast<const uint32_t*>(output.contents);

@@ -873,6 +873,32 @@ fn metal_types_and_safe_index_permutations() {
 }
 
 #[test]
+fn metal_integer_lanes_bounded_minimum_and_wide_sum() {
+    let kernel = "(defkernel nearest ((n i32 1 4096) (points (buffer int2)))
+        (map i32) (grid n) (ensures (>= result 0))
+        (min-over (i n) (logand (lane (load points i) 1) 32767)))";
+    let msl = success(run(&["emit-metal", "-"], kernel));
+    assert!(msl.contains("device const int2* in0") && msl.contains("for(int v"));
+    for (from, to, reason) in [
+        ("(i n)", "(i 0)", "E_PROOF"),
+        ("(i n)", "(i 4097)", "E_PROOF"),
+        ("points i", "points (+ i 1)", "buffer index"),
+        ("points i) 1", "points i) 2", "component out of range"),
+        ("(>= result 0)", "(= result 0)", "postcondition failed"),
+        ("(i n)", "(i (min-over (j 1) 1))", "nested min-over"),
+    ] {
+        failure(run(&["verify", "-"], &kernel.replace(from, to)), reason);
+    }
+    let sum = "(defkernel rgba ((p (buffer int4))) (sum i32) (grid 1)
+               (logand (lane (load p gid) 3) 4194303))";
+    assert!(success(run(&["emit-metal", "-"], sum)).contains("device const int4*"));
+    failure(
+        run(&["verify", "-"], &sum.replace("4194303", "4194304")),
+        "sum contribution",
+    );
+}
+
+#[test]
 fn metal_rejects_bad_addresses_races_overflow_and_unproved_claims() {
     let dir = Temp::new();
     let exe = dir.binary();

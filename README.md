@@ -39,6 +39,8 @@ target/selfhost/lispect build --shared --batch '(sum add-one (i64 1 0))' example
 
 The [Astrally benchmark](bench/astrally/README.md) compares generated libraries
 with the previous C++ pixel counter and measures a three-frame EXR finish.
+The [Apple silicon comparison](bench/astrally/README.md#apple-silicon-and-metal)
+covers GPU EXR checks, contour distances and parallel CPU controls.
 
 ## Automatic interval reductions
 
