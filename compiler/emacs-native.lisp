@@ -7,8 +7,53 @@
     (cat4 (decimal (+ 1 (bytes s))) "," (em-string s) "};\n")))
 ; The first 15 slots are the runtime helpers in src/comp.c. The remaining
 ; slots follow comp-subr-list. A change to this ABI requires a new target.
-(defun en-preamble () str
-  (cat (en-blob "freloc_hash" "\"329cd220\"")
+; Ask the actual target for its ABI, including the ordered primitive
+; signatures. The prefix affects comp-abi-hash, but not the object layout.
+; This profile is specific to the audited helper slots and Darwin layout.
+(defun en-probe ((target str)) str
+  (let ((cmd (node target)))
+    (put cmd "-Q") (put cmd "--batch") (put cmd "--eval")
+    (put cmd "(progn
+      (require 'comp)
+      (let ((print-length nil) (print-level nil) (print-circle nil))
+        (prin1 (list emacs-version system-configuration most-positive-fixnum
+          (native-comp-available-p) comp-abi-hash
+          (secure-hash 'sha256 (prin1-to-string
+            (mapcar (lambda (f) (list (subr-name f) (subr-arity f))) comp-subr-list)))
+          (replace-regexp-in-string \"--prefix=[^ ]+\" \"\" system-configuration-options)))))")
+    (let ((reply (run-process cmd "")))
+      (require (= (tag reply) "0") (cat4 "E_ABI: cannot probe " target " " (get reply 1)))
+      (get reply 0))))
+(defun en-abi-id ((profile str)) str
+  (let* ((rows (read-all profile)) (row (if (= (size rows) 1) (at rows 0) (missing))))
+    (require (and (group? row) (= (size row) 7)
+                  (fold (i 0 7) (ok true)
+                    (and ok (or (= i 2) (= i 3) (= (get row i) "\"")))))
+             "E_ABI: invalid Emacs probe response")
+    (require (and (= (get (at row 0) 0) "31.1.90")
+                  (= (get (at row 1) 0) "aarch64-apple-darwin27.2.0")
+                  (= (get row 2) "2305843009213693951") (= (get row 3) "t")
+                  (= (get (at row 5) 0) "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
+                  (= (get (at row 6) 0) "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib"))
+             "E_ABI: unsupported Emacs version, layout or primitive table")
+    (let ((id (get (at row 4) 0)))
+      (require (and (= (bytes id) 8)
+                    (fold (i 0 8) (ok true) (let ((c (byte-at id i)))
+                      (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
+               "E_ABI: invalid Emacs ABI ID") id)))
+(defun en-target () str
+  (let ((chosen (node "")))
+    (fold (i (if (or (= (arg 0) "abi") (= (arg 0) "emit-eln"))
+                (if (= (arg 0) "abi") 1 2) 3) (argc)) (n 0)
+      (let ((s (arg i)))
+        (cond ((begins s "--emacs=")
+               (require (and (not (found chosen)) (> (bytes s) 8)) "E_USAGE: expected one Emacs executable")
+               (set-tag! chosen (slice s 8 (bytes s))))
+              ((or (begins s "--deps=") (= s "-O0")) (progn0))
+              (else (error (cat "E_USAGE: unknown ELN option " s)))) 0))
+    (if (found chosen) (tag chosen) "emacs")))
+(defun en-preamble ((abi str)) str
+  (cat (en-blob "freloc_hash" (dialect-literal abi))
     (cat (en-blob "text_optim_qly" "((native-comp-speed . 2) (native-comp-debug . 0) (lispect . t))")
     "#include <stdint.h>
 #include <stddef.h>
@@ -55,12 +100,12 @@ V comp_unit;
   (cat3 "READ(" (en-text u raw) ")"))
 (defun en-string ((u node) (s str)) str (en-read u (dialect-literal s)))
 (defun en-start ((u node) (line-text str)) unit (put (at u 2) line-text))
-(defun en-finish ((u node)) str
+(defun en-finish ((u node) (abi str)) str
   (let* ((pool (at u 0)) (n (pos u)) (lambdas (size (at u 4))) (out (node ""))
          (slots (node "")) (reserved (node "")))
     (fold (i 0 n) (k 0) (put slots "nil") 0)
     (fold (i 0 lambdas) (k 0) (put reserved "nil") 0)
-    (put out (en-preamble))
+    (put out (en-preamble abi))
     (put out (cat3 "static unsigned char dynamic_slot[" (decimal (+ 1 n)) "];"))
     (put out (cat4 "V d_reloc[" (decimal (+ 2 lambdas)) "],d_reloc_eph["
                         (cat (decimal (+ 1 (size pool))) "];")))
@@ -455,10 +500,10 @@ static int lp_preloaded(V sym,V unit_file){
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
     (put stats (decimal (- (- (pos count) (pos defs)) (pos other)))) (put stats (tag other))
-    (if (= (arg 0) "report-eln") "" (en-finish u))))
+    (if (= (arg 0) "report-eln") "" (en-finish u (en-abi-id (en-probe (en-target)))))))
 (defun en-main () unit
   (require (and (>= (argc) 2) (or (= (arg 0) "report-eln") (= (arg 0) "emit-eln") (>= (argc) 3)))
-           "usage: lispect-emacs eln|eln-strict FILE.el OUT.eln [--deps=DIR]")
+           "usage: lispect-emacs eln|eln-strict FILE.el OUT.eln [--emacs=EXECUTABLE] [--deps=DIR]")
   (let* ((stats (node "")) (code (en-unit (read-file (arg 1)) (= (arg 0) "eln-strict") stats)))
     (if (= (arg 0) "emit-eln") (write code)
       (progn (unless (= (arg 0) "report-eln") (en-compile (arg 1) (arg 2) code))

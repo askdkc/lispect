@@ -1,10 +1,27 @@
 # Direct Emacs compilation units
 
-This experimental compiler targets the local Apple silicon build of
-GNU Emacs 31.1.90 with native ABI `329cd220`. It requires that ABI,
-the matching object layout and the exported Emacs runtime symbols. Do not
-install these units in another Emacs build's native cache. The existing
-[dynamic module](../bench/emacs/README.md) target remains available.
+This experimental compiler supports an audited Apple silicon layout for
+GNU Emacs 31.1.90. It runs the selected executable with `-Q --batch` and
+reads its native compilation ABI hash. It checks the Emacs version, target
+triple, fixnum limit, native compilation availability, normalized build flags
+and a SHA-256 digest of the ordered primitive names and arities.
+Installation prefixes can differ. The two local builds returned `329cd220`
+and `3a589975`. Each needs its own compilation unit.
+
+```sh
+make emacs-module
+target/arm64/lispect-emacs abi
+target/arm64/lispect-emacs abi --emacs=emacs-lispect
+target/arm64/lispect-emacs eln-strict tests/emacs-native.el target/sample.eln --emacs=emacs-lispect
+```
+
+Use a trusted executable. The default is `emacs` on PATH. The probe rejects
+unknown profiles before Clang is invoked. A new layout still needs a review
+of the helper slots, object representation and exported symbols. A matching
+profile cannot detect every local patch. Keep the generated units outside
+other builds' native caches. The [dynamic module](../bench/emacs/README.md)
+target remains available. See the [compatibility checks](../bench/compat/README.md)
+for loading and registration tests.
 
 ## Try the editor commands
 

@@ -142,6 +142,7 @@
 (defun dt-invoke ((c node) (op str) (args node)) node
   (let* ((fn (lookup (at c 0) op)) (stack (at c 2)) (edge (lookup stack op)))
     (cond ((not (found fn)) (dt-primitive op args))
+          ((> (size fn) 3) (missing))
           ((/= (pos (at fn 1)) (size args)) (missing))
           ((found edge)
            (if (and (same-node? edge (at stack (- (size stack) 1))) (= (size args) 1)

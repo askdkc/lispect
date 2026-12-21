@@ -32,37 +32,51 @@ helpers it uses. `check` validates the translation, names and call arities.
 Dynamic operand types and format directives are checked during execution.
 The verifier and shared-library interface are unavailable for these inputs.
 
+For an environment that retains definitions across file loads and calls
+to `eval`, see the [Common Lisp image](cl-image.md). It is a separate
+Lispect executable with a dynamic evaluator and a process-local code cache.
+
 ## Supported subset
 
 * Use ASCII identifiers, UTF-8 strings, semicolon comments, signed decimal
   integers, `t`, `nil`, quoted symbols and proper lists. Common Lisp folds
   unescaped ASCII symbol names and backslash quotes the next character in
   strings. Emacs Lisp preserves case and supports `\n`, `\r`, `\t`, `\"`, `\\`.
-* Define fixed-arity functions with `defun`, optionally with a docstring.
-  Direct calls can be recursive. `funcall` and single-list `mapcar` take a
-  literal lambda or a named function such as `#'square`. The lambda can
-  capture and update local bindings. Function names and variables are separate.
+* Define functions with `defun`, including recursive calls, optional
+  arguments and rest lists. `lambda`, `function`, `funcall`, `apply` and
+  single-list `mapcar` support closures with shared, mutable lexical
+  bindings. Function names and variables are separate.
+* Template macros support quasiquote, unquote and splicing. The expander
+  evaluates a restricted set of syntax operations. Local `macrolet` and
+  destructuring of syntax lists are supported.
 * Use `let`, `let*`, `setq`, `progn`, `if`, `cond`, `when`, `unless`, `dotimes`,
   `dolist`, `and`, `or`, `not` and `null`. Only nil is false. Ordinary locals
   are lexical. An initialized top-level `defvar` declares a dynamically
   bound variable. Each global and function may be defined once.
-* `+`, `-`, `*`, `1+`, `1-`, `min`, `max`, `abs`, `zerop`, binary integer
-  comparisons and `expt` with a nonnegative i64 exponent support large
-  integers. Binary `/` and `mod` take signed 64-bit inputs. Common Lisp
-  division requires an exact integer result. Emacs Lisp truncates toward zero.
-* Data operations include `cons`, `car`, `cdr`, `list`, `nth` with a nonnegative
-  i64 index, two-list `append`, list `reverse`, and `length` on lists or UTF-8
-  strings. Use `equal` for structural equality. `eq` compares pairs and
-  strings by identity and symbols and integers by value. There is also
-  `string=` for strings, `atom`, `consp`, `listp`, `symbolp`, `stringp`,
-  `integerp` and `numberp`.
+* Integer arithmetic uses a signed 64-bit fast path and arbitrary-size
+  decimal integers. Addition and multiplication process nine digits per
+  limb. Division returns a quotient and remainder from one pass. Common
+  Lisp supports exact ratios, finite binary floats and complex arithmetic.
+  Emacs Lisp integer division truncates toward zero. Its floating literals
+  default to double precision.
+* Data operations include dotted pairs, mutable lists, vectors, UTF-8
+  substrings and indexing. Emacs Lisp supports bracket vectors and basic
+  character literals. Common Lisp supports character names, bit vectors,
+  multidimensional array indexing and a subset of `make-array` options.
+* `catch`, `throw` and `unwind-protect` use per-activation exit state.
+  Handlers support explicit errors. Failures inside primitives can still
+  terminate the program.
 * Use `princ`, `prin1`, `print`, `terpri` and `format` for text output.
   `print` includes a leading newline and a trailing space in Common Lisp,
   or a trailing newline in Emacs Lisp. `princ` adds neither.
 
-Common Lisp additionally supports `defparameter`, `incf` and `decf` on
-variables, `rem`, `plusp`, `minusp`, `endp`, `first` and `rest`. Use
-`(format t ...)` for stdout or `(format nil ...)` for a string.
+Common Lisp also supports multiple values, `flet`, `labels`, keyword
+parameters, `block`, `return-from`, `tagbody`, `go`, selected `setf` places,
+and a subset of `loop`. For example, `(loop for i below n sum (* i i))`
+can specialize to one typed fold. Packages are resolved within one
+translation unit. The object system supports single inheritance, slot
+accessors and primary methods specialized on the first argument.
+Use `(format t ...)` for stdout or `(format nil ...)` for a string.
 Directives include `~A`, `~S`, `~D`, `~%` and `~~`.
 
 Emacs Lisp additionally supports `while`, `%`, string `concat`,
@@ -121,18 +135,25 @@ For a separate experimental backend targeting the Emacs module API, see
 [hosted Emacs Lisp](../bench/emacs/README.md). The following limits apply
 to the standalone compiler.
 
-This is a standalone script compiler. It does not load Emacs packages,
-implement editor primitives, produce .eln modules or provide a Common Lisp
-image. Unsupported features include user macros, reader extensions,
-packages, CLOS, optional/rest parameters, arbitrary function values,
-floating point, ratios, conditions, and general dynamic scope for Emacs
-Lisp locals. The generated program shares Lispect's resource limits.
+The standalone compiler has no live Emacs buffers or Common Lisp image.
+Remaining work includes reader extensions, general macro evaluation,
+runtime loading, streams and pathnames, symbol and package identity,
+generalized places, full condition signaling and restarts, multiple
+inheritance and method combination. Emacs Lisp locals default to lexical
+scope. General dynamic binding and editor primitives require more work.
+The floating-point code has bounded input exponents and lacks signed zero
+and nonfinite values. Positive integer `random` uses a fixed initial state
+per process. There is no full random-state API. See the
+[compatibility report](../bench/compat/README.md) for the test boundary.
+
 Dynamic values allocate memory and large arithmetic uses decimal digits.
 Benchmark a workload before drawing speed conclusions.
 
 The [frontends](../compiler/dialects.lisp) lower source expressions into
 Lispect functions, branches and loops. The [helpers](../compiler/dialect-runtime.lisp)
-implement dynamic values and operations. All three files are Lispect. Run
+implement dynamic values alongside the [shared runtime](../compiler/dialect-common.lisp)
+and [numeric operations](../compiler/dialect-numbers.lisp). The Makefile
+lists all compiler and runtime sources in `DIALECT_INPUTS`. Run
 `make sync-dialects` after editing them to embed the changes in
 `compiler/lispect.lisp`. Run `make bootstrap`, `make test-arm64` and `make test`
 to check the compiler and its standalone executables. The translation

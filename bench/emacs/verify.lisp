@@ -1,7 +1,7 @@
 ; Audit actual registration separately from the compile-time manifest.
 ; Use independent processes for isolated libraries and ERT suites.
 (defun audit ((name str) (test str)) unit
-  (let ((cmd (node "emacs")))
+  (let ((cmd (node (if (> (argc) 3) (arg 3) "emacs"))))
     (push! cmd (node "-Q")) (push! cmd (node "--batch"))
     (push! cmd (node "--module-assertions")) (push! cmd (node "--eval"))
     (push! cmd (node

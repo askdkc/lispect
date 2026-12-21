@@ -79,7 +79,17 @@ target/squares-el
 どちらも `(36 9223372037000250000)` と表示します。実行に SBCL や Emacs は不要です。
 `.lisp` は従来どおり Lispect として読みます。Common Lisp の場合は
 `target/arm64/lispect run --lang common-lisp program.lisp` と指定します。
-Emacs のバッファ操作、ユーザー定義マクロ、CLOS などは未対応です。
+共通ランタイムでクロージャ、可変長引数、多倍長整数を扱えます。
+マクロと Common Lisp の CLOS は一部に対応しています。
+単体実行では Emacs のバッファ操作は使えません。
+[互換性試験の結果と制限](bench/compat/README.md)も参照してください。
+
+実行中にファイルやマクロを読み込む場合は、[Common Lisp の実行環境](docs/cl-image.md)を使えます。
+`make cl-image` でビルドし、`target/arm64/lispect-cl tests/cl-image/start.cl` で動作を確認できます。
+[SBCL の一部を移植](docs/sbcl-port.md)し、世代別 GC と実行中の ARM64 コンパイルに対応しました。
+一部の式は引き続きインタープリターで評価します。
+`make sbcl-program` で、対応するプログラムを ARM64 実行ファイルに変換できます。
+[ANSI 試験の合否と実行時間の比較](bench/sbcl/README.md)に未対応の範囲と計測条件を記載しました。
 
 Emacs 31.1.90 の特定の Apple シリコン版では、[実験的な ELN バックエンド](docs/emacs-native.md)で
 Emacs 内部の値を直接扱えます。[macOS 版 Emacs での測定](bench/emacs/native/README.md)では、

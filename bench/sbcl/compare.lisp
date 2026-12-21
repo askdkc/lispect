@@ -1,0 +1,47 @@
+; Validate every checksum and report median time per full workload call.
+; Only the elapsed_ns column is timed. This analysis runs afterwards.
+(defun row-words ((line str)) node
+  (let ((v (node "")))
+    (fold (j 0 (+ (bytes line) 1)) (from 0)
+      (if (or (= j (bytes line)) (= (byte-at line j) 9))
+        (progn (push! v (node (slice line from j))) (+ j 1)) from))
+    v))
+(defun median-sample ((samples node)) i64
+  (assert (= (size samples) 9))
+  (fold (i 0 9) (v -1)
+    (let* ((x (integer (tag (at samples i))))
+           (lt (fold (j 0 9) (n 0) (if (< (integer (tag (at samples j))) x) (+ 1 n) n)))
+           (gt (fold (j 0 9) (n 0) (if (> (integer (tag (at samples j))) x) (+ 1 n) n))))
+      (if (and (<= lt 4) (<= gt 4)) x v))))
+(defun find-id ((entries node) (key str)) i64
+  (let ((id (fold (i 0 (size entries)) (k -1) (if (= (tag (at entries i)) key) i k))))
+    (assert (>= id 0)) id))
+(defun number-at ((row node) (i i64)) i64 (integer (tag (at row i))))
+(defun report () unit
+  (let* ((text (read-file (arg 0)))
+         (names (row-words "squares\tlists\tgcd\tbyte-fields\tcharacters\tspine"))
+         (answers (row-words "41654167500\t112300\t22216\t1999000\t33991445\t507500"))
+         (engines (row-words "SBCL\tlispect-aot\tlispect-cl"))
+         (buckets (fold (i 0 18) (v (node "")) (push! v (node "")) v)))
+    (fold (i 0 (bytes text)) (start 0)
+      (if (/= (byte-at text i) 10) start
+        (progn
+          (when (> start 0)
+            (let ((row (row-words (slice text start i))))
+              (assert (= (size row) 6))
+              (let* ((index (find-id names (tag (at row 0)))) (engine (find-id engines (tag (at row 1))))
+                     (bucket (at buckets (+ (* index 3) engine)))
+                     (n (number-at row 3)) (elapsed (number-at row 4)))
+                (assert (and (> n 0) (> elapsed 0) (= (number-at row 2) (+ 1 (size bucket)))
+                             (= (number-at row 5) (* n (number-at answers index)))))
+                (push! bucket (node (decimal (/ (+ elapsed (/ n 2)) n)))))))
+          (+ i 1))))
+    (print "workload\tSBCL_ns\tlispect-aot_ns\tlispect-cl_ns")
+    (fold (i 0 6) (k 0)
+      (let ((values (node "")))
+        (push! values (at names i))
+        (fold (j 0 3) (n 0)
+          (push! values (node (decimal (median-sample (at buckets (+ (* 3 i) j)))))) 0)
+        (print (join values "\t")) 0))
+    (assert true)))
+(report)

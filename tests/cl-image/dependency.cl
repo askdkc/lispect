@@ -1,0 +1,7 @@
+(in-package :sample)
+(defparameter *source* (file-namestring *load-truename*))
+(defmacro twice (v) `(+ ,v ,v))
+(defstruct pair left right)
+(defun compute (x &optional (y 1) &key (k 3))
+  (let ((p (make-pair :left x :right y)))
+    (values (twice (+ (pair-left p) (pair-right p))) k)))

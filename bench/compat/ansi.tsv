@@ -1,0 +1,973 @@
+arrays/vector.lsp	vector-as-class.1	PASS
+arrays/vector.lsp	vector-as-class.10	PASS
+arrays/vector.lsp	vector-as-class.11	PASS
+arrays/vector.lsp	vector-as-class.12	PASS
+arrays/vector.lsp	vector-as-class.13	PASS
+arrays/vector.lsp	vector-as-class.14	PASS
+arrays/vector.lsp	vector-as-class.15	PASS
+arrays/vector.lsp	vector-as-class.16	PASS
+arrays/vector.lsp	vector-as-class.17	PASS
+arrays/vector.lsp	vector-as-class.18	PASS
+arrays/vector.lsp	vector-as-class.2	PASS
+arrays/vector.lsp	vector-as-class.3	PASS
+arrays/vector.lsp	vector-as-class.4	PASS
+arrays/vector.lsp	vector-as-class.5	PASS
+arrays/vector.lsp	vector-as-class.6	PASS
+arrays/vector.lsp	vector-as-class.7	PASS
+arrays/vector.lsp	vector-as-class.8	ERROR lispect: E_NAME: unbound variable #0anil
+arrays/vector.lsp	vector-as-class.9	ERROR lispect: E_NAME: unbound variable #2a
+arrays/vector.lsp	vector.1	PASS
+arrays/vector.lsp	vector.10	PASS
+arrays/vector.lsp	vector.2	PASS
+arrays/vector.lsp	vector.3	ERROR lispect: E_SYNTAX: unsupported loop driver
+arrays/vector.lsp	vector.4	PASS
+arrays/vector.lsp	vector.5	PASS
+arrays/vector.lsp	vector.6	PASS
+arrays/vector.lsp	vector.7	PASS
+arrays/vector.lsp	vector.8	PASS
+arrays/vector.lsp	vector.9	PASS
+arrays/vector.lsp	vector.order.1	PASS
+arrays/vector.lsp	vector.type.1	PASS
+arrays/vector.lsp	vector.type.10	PASS
+arrays/vector.lsp	vector.type.11	PASS
+arrays/vector.lsp	vector.type.12	PASS
+arrays/vector.lsp	vector.type.13	PASS
+arrays/vector.lsp	vector.type.14	PASS
+arrays/vector.lsp	vector.type.15	PASS
+arrays/vector.lsp	vector.type.16	PASS
+arrays/vector.lsp	vector.type.17	PASS
+arrays/vector.lsp	vector.type.18	PASS
+arrays/vector.lsp	vector.type.19	PASS
+arrays/vector.lsp	vector.type.2	PASS
+arrays/vector.lsp	vector.type.20	PASS
+arrays/vector.lsp	vector.type.21	PASS
+arrays/vector.lsp	vector.type.23	PASS
+arrays/vector.lsp	vector.type.23a	PASS
+arrays/vector.lsp	vector.type.24	PASS
+arrays/vector.lsp	vector.type.25	PASS
+arrays/vector.lsp	vector.type.26	PASS
+arrays/vector.lsp	vector.type.27	PASS
+arrays/vector.lsp	vector.type.28	PASS
+arrays/vector.lsp	vector.type.29	PASS
+arrays/vector.lsp	vector.type.3	PASS
+arrays/vector.lsp	vector.type.30	PASS
+arrays/vector.lsp	vector.type.31	PASS
+arrays/vector.lsp	vector.type.32	PASS
+arrays/vector.lsp	vector.type.33	PASS
+arrays/vector.lsp	vector.type.34	PASS
+arrays/vector.lsp	vector.type.35	PASS
+arrays/vector.lsp	vector.type.36	PASS
+arrays/vector.lsp	vector.type.37	PASS
+arrays/vector.lsp	vector.type.38	PASS
+arrays/vector.lsp	vector.type.39	PASS
+arrays/vector.lsp	vector.type.4	PASS
+arrays/vector.lsp	vector.type.40	PASS
+arrays/vector.lsp	vector.type.41	PASS
+arrays/vector.lsp	vector.type.42	PASS
+arrays/vector.lsp	vector.type.43	PASS
+arrays/vector.lsp	vector.type.44	PASS
+arrays/vector.lsp	vector.type.5	PASS
+arrays/vector.lsp	vector.type.6	PASS
+arrays/vector.lsp	vector.type.7	ERROR lispect: E_NAME: unbound variable #0anil
+arrays/vector.lsp	vector.type.8	ERROR lispect: E_NAME: unbound variable #2a
+arrays/vector.lsp	vector.type.9	ERROR lispect: E_NAME: unsupported common-lisp function subtypep*
+arrays/vectorp.lsp	vectorp.1	PASS
+arrays/vectorp.lsp	vectorp.10	PASS
+arrays/vectorp.lsp	vectorp.11	PASS
+arrays/vectorp.lsp	vectorp.12	PASS
+arrays/vectorp.lsp	vectorp.13	PASS
+arrays/vectorp.lsp	vectorp.14	PASS
+arrays/vectorp.lsp	vectorp.15	PASS
+arrays/vectorp.lsp	vectorp.2	PASS
+arrays/vectorp.lsp	vectorp.3	PASS
+arrays/vectorp.lsp	vectorp.4	PASS
+arrays/vectorp.lsp	vectorp.5	PASS
+arrays/vectorp.lsp	vectorp.6	PASS
+arrays/vectorp.lsp	vectorp.7	ERROR lispect: E_NAME: unbound variable #0at
+arrays/vectorp.lsp	vectorp.8	ERROR lispect: E_NAME: unbound variable #2a
+arrays/vectorp.lsp	vectorp.9	PASS
+arrays/vectorp.lsp	vectorp.error.1	ERROR lispect: E_ARITY: wrong arity for vectorp
+arrays/vectorp.lsp	vectorp.error.2	ERROR lispect: E_ARITY: wrong arity for vectorp
+cons/append.lsp	append.1	PASS
+cons/append.lsp	append.10	PASS
+cons/append.lsp	append.2	PASS
+cons/append.lsp	append.3	ERROR lispect: E_NAME: unsupported common-lisp function make-scaffold-copy
+cons/append.lsp	append.4	PASS
+cons/append.lsp	append.5	PASS
+cons/append.lsp	append.6	ERROR lispect: E_NAME: unsupported common-lisp function append-6-body
+cons/append.lsp	append.7	PASS
+cons/append.lsp	append.8	PASS
+cons/append.lsp	append.9	PASS
+cons/append.lsp	append.error.1	ERROR lispect: E_NAME: unbound variable type-error
+cons/append.lsp	append.error.2	ERROR lispect: E_NAME: unbound variable type-error
+cons/append.lsp	append.order.1	PASS
+cons/append.lsp	append.order.2	PASS
+cons/atom.lsp	atom.1	ERROR lispect: E_NAME: unbound variable *universe*
+cons/atom.lsp	atom.2	PASS
+cons/atom.lsp	atom.error.1	ERROR lispect: E_ARITY: wrong arity for atom
+cons/atom.lsp	atom.error.2	ERROR lispect: E_ARITY: wrong arity for atom
+cons/atom.lsp	atom.order.1	PASS
+cons/cons.lsp	cons-eq-equal	PASS
+cons/cons.lsp	cons-equal-list	PASS
+cons/cons.lsp	cons-of-symbols	PASS
+cons/cons.lsp	cons-with-nil	PASS
+cons/cons.lsp	cons.error.1	ERROR lispect: E_ARITY: wrong arity for cons
+cons/cons.lsp	cons.error.2	ERROR lispect: E_ARITY: wrong arity for cons
+cons/cons.lsp	cons.error.3	ERROR lispect: E_ARITY: wrong arity for cons
+cons/cons.lsp	cons.order.1	PASS
+cons/consp.lsp	consp-cons	PASS
+cons/consp.lsp	consp-cons-universe	ERROR lispect: E_NAME: unsupported common-lisp function check-type-predicate
+cons/consp.lsp	consp-empty-list	PASS
+cons/consp.lsp	consp-list	PASS
+cons/consp.lsp	consp-nil	PASS
+cons/consp.lsp	consp-single-element-list	PASS
+cons/consp.lsp	consp-xor-atom-universe	ERROR lispect: E_NAME: unsupported common-lisp function check-predicate
+cons/consp.lsp	consp.error.1	ERROR lispect: E_ARITY: wrong arity for consp
+cons/consp.lsp	consp.error.2	ERROR lispect: E_ARITY: wrong arity for consp
+cons/consp.lsp	consp.order.1	PASS
+cons/copy-list.lsp	copy-list.1	ERROR lispect: E_NAME: unsupported common-lisp function check-copy-list
+cons/copy-list.lsp	copy-list.2	ERROR lispect: E_NAME: unsupported common-lisp function check-copy-list
+cons/copy-list.lsp	copy-list.3	ERROR lispect: E_NAME: unsupported common-lisp function check-copy-list
+cons/copy-list.lsp	copy-list.4	PASS
+cons/copy-list.lsp	copy-list.error.1	ERROR lispect: E_ARITY: wrong arity for copy-list
+cons/copy-list.lsp	copy-list.error.2	ERROR lispect: E_ARITY: wrong arity for copy-list
+cons/copy-tree.lsp	copy-tree.1	ERROR lispect: E_NAME: unsupported common-lisp function check-cons-copy
+cons/copy-tree.lsp	copy-tree.2	ERROR lispect: E_NAME: unbound variable *universe*
+cons/copy-tree.lsp	copy-tree.error.1	ERROR lispect: E_ARITY: wrong arity for copy-tree
+cons/copy-tree.lsp	copy-tree.error.2	ERROR lispect: E_ARITY: wrong arity for copy-tree
+cons/copy-tree.lsp	copy-tree.order.1	PASS
+cons/endp.lsp	endp-cons	PASS
+cons/endp.lsp	endp-nil	PASS
+cons/endp.lsp	endp-singleton-list	PASS
+cons/endp.lsp	endp.error.1	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+cons/endp.lsp	endp.error.4	ERROR lispect: E_ARITY: wrong arity for endp
+cons/endp.lsp	endp.error.5	ERROR lispect: E_ARITY: wrong arity for endp
+cons/endp.lsp	endp.error.6	ERROR lispect: E_NAME: unbound variable type-error
+cons/endp.lsp	endp.order.1	PASS
+cons/last.lsp	last.1	PASS
+cons/last.lsp	last.10	PASS
+cons/last.lsp	last.11	PASS
+cons/last.lsp	last.12	PASS
+cons/last.lsp	last.13	PASS
+cons/last.lsp	last.14	PASS
+cons/last.lsp	last.2	PASS
+cons/last.lsp	last.3	PASS
+cons/last.lsp	last.4	PASS
+cons/last.lsp	last.5	PASS
+cons/last.lsp	last.6	PASS
+cons/last.lsp	last.7	PASS
+cons/last.lsp	last.8	PASS
+cons/last.lsp	last.9	PASS
+cons/last.lsp	last.error.1	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.error.2	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.error.3	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.error.4	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.error.5	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.error.6	ERROR lispect: E_ARITY: last
+cons/last.lsp	last.error.7	ERROR lispect: E_ARITY: last
+cons/last.lsp	last.error.8	ERROR lispect: E_NAME: unbound variable type-error
+cons/last.lsp	last.order.1	PASS
+cons/last.lsp	last.order.2	PASS
+cons/list.lsp	list*.1	PASS
+cons/list.lsp	list*.2	PASS
+cons/list.lsp	list*.3	PASS
+cons/list.lsp	list*.order.1	PASS
+cons/list.lsp	list*.order.2	PASS
+cons/list.lsp	list-list*.1	PASS
+cons/list.lsp	list.1	PASS
+cons/list.lsp	list.2	PASS
+cons/list.lsp	list.order.1	PASS
+cons/list.lsp	list.order.2	PASS
+cons/list.lsp	list.order.3	PASS
+cons/listp.lsp	listp-circular-list	PASS
+cons/listp.lsp	listp-longer-list	PASS
+cons/listp.lsp	listp-nil	PASS
+cons/listp.lsp	listp-singleton-list	PASS
+cons/listp.lsp	listp-symbol	PASS
+cons/listp.lsp	listp-universe	ERROR lispect: E_NAME: unsupported common-lisp function check-type-predicate
+cons/listp.lsp	listp.error.1	ERROR lispect: E_ARITY: wrong arity for listp
+cons/listp.lsp	listp.error.2	ERROR lispect: E_ARITY: wrong arity for listp
+cons/listp.lsp	listp.order.1	PASS
+cons/nth.lsp	nth.1	ERROR lispect: E_NAME: unsupported common-lisp function nth-1-body
+cons/nth.lsp	nth.2	PASS
+cons/nth.lsp	nth.error.1	ERROR lispect: E_ARITY: wrong arity for nth
+cons/nth.lsp	nth.error.2	ERROR lispect: E_ARITY: wrong arity for nth
+cons/nth.lsp	nth.error.3	ERROR lispect: E_ARITY: wrong arity for nth
+cons/nth.lsp	nth.error.4	ERROR lispect: E_ARITY: wrong arity for nth
+cons/nth.lsp	nth.order.1	PASS
+cons/nth.lsp	nth.order.2	PASS
+cons/nthcdr.lsp	nthcdr.1	PASS
+cons/nthcdr.lsp	nthcdr.2	PASS
+cons/nthcdr.lsp	nthcdr.3	PASS
+cons/nthcdr.lsp	nthcdr.4	PASS
+cons/nthcdr.lsp	nthcdr.5	PASS
+cons/nthcdr.lsp	nthcdr.error.1	ERROR lispect: E_NAME: unsupported common-lisp function typef
+cons/nthcdr.lsp	nthcdr.error.10	ERROR lispect: E_NAME: unbound variable type-error
+cons/nthcdr.lsp	nthcdr.error.11	ERROR lispect: E_NAME: unbound variable type-error
+cons/nthcdr.lsp	nthcdr.error.6	ERROR lispect: E_NAME: unbound variable type-error
+cons/nthcdr.lsp	nthcdr.error.7	ERROR lispect: E_ARITY: wrong arity for nthcdr
+cons/nthcdr.lsp	nthcdr.error.8	ERROR lispect: E_ARITY: wrong arity for nthcdr
+cons/nthcdr.lsp	nthcdr.error.9	ERROR lispect: E_ARITY: wrong arity for nthcdr
+cons/nthcdr.lsp	nthcdr.order.1	PASS
+cons/rest.lsp	rest.1	PASS
+cons/rest.lsp	rest.error.1	ERROR lispect: E_ARITY: wrong arity for rest
+cons/rest.lsp	rest.error.2	ERROR lispect: E_ARITY: wrong arity for rest
+cons/rest.lsp	rest.order.1	PASS
+cons/rplaca.lsp	rplaca.1	PASS
+cons/rplaca.lsp	rplaca.error.1	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+cons/rplaca.lsp	rplaca.error.2	ERROR lispect: E_ARITY: wrong arity for rplaca
+cons/rplaca.lsp	rplaca.error.3	ERROR lispect: E_ARITY: wrong arity for rplaca
+cons/rplaca.lsp	rplaca.error.4	ERROR lispect: E_ARITY: wrong arity for rplaca
+cons/rplaca.lsp	rplaca.error.6	ERROR lispect: E_NAME: unbound variable type-error
+cons/rplaca.lsp	rplaca.order.1	PASS
+cons/rplacd.lsp	rplacd.1	PASS
+cons/rplacd.lsp	rplacd.error.1	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+cons/rplacd.lsp	rplacd.error.2	ERROR lispect: E_ARITY: wrong arity for rplacd
+cons/rplacd.lsp	rplacd.error.3	ERROR lispect: E_ARITY: wrong arity for rplacd
+cons/rplacd.lsp	rplacd.error.4	ERROR lispect: E_ARITY: wrong arity for rplacd
+cons/rplacd.lsp	rplacd.error.6	ERROR lispect: E_NAME: unbound variable type-error
+cons/rplacd.lsp	rplacd.order.1	PASS
+data-and-control-flow/and.lsp	and.1	PASS
+data-and-control-flow/and.lsp	and.10	PASS
+data-and-control-flow/and.lsp	and.2	PASS
+data-and-control-flow/and.lsp	and.3	PASS
+data-and-control-flow/and.lsp	and.4	PASS
+data-and-control-flow/and.lsp	and.5	PASS
+data-and-control-flow/and.lsp	and.6	PASS
+data-and-control-flow/and.lsp	and.7	PASS
+data-and-control-flow/and.lsp	and.8	PASS
+data-and-control-flow/and.lsp	and.9	PASS
+data-and-control-flow/and.lsp	and.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/and.lsp	and.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/and.lsp	and.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/and.lsp	and.order.1	PASS
+data-and-control-flow/and.lsp	and.order.2	PASS
+data-and-control-flow/apply.lsp	apply.1	PASS
+data-and-control-flow/apply.lsp	apply.2	PASS
+data-and-control-flow/apply.lsp	apply.3	PASS
+data-and-control-flow/apply.lsp	apply.4	PASS
+data-and-control-flow/apply.lsp	apply.5	PASS
+data-and-control-flow/apply.lsp	apply.6	PASS
+data-and-control-flow/apply.lsp	apply.7	PASS
+data-and-control-flow/apply.lsp	apply.8	PASS
+data-and-control-flow/apply.lsp	apply.error.1	ERROR lispect: E_ARITY: missing function
+data-and-control-flow/apply.lsp	apply.error.2	ERROR lispect: E_ARITY: apply requires a final argument list
+data-and-control-flow/apply.lsp	apply.error.3	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/apply.lsp	apply.error.4	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/apply.lsp	apply.order.1	PASS
+data-and-control-flow/cond.lsp	cond.1	PASS
+data-and-control-flow/cond.lsp	cond.10	PASS
+data-and-control-flow/cond.lsp	cond.11	PASS
+data-and-control-flow/cond.lsp	cond.12	PASS
+data-and-control-flow/cond.lsp	cond.13	PASS
+data-and-control-flow/cond.lsp	cond.14	PASS
+data-and-control-flow/cond.lsp	cond.15	PASS
+data-and-control-flow/cond.lsp	cond.16	PASS
+data-and-control-flow/cond.lsp	cond.17	PASS
+data-and-control-flow/cond.lsp	cond.2	PASS
+data-and-control-flow/cond.lsp	cond.3	PASS
+data-and-control-flow/cond.lsp	cond.4	PASS
+data-and-control-flow/cond.lsp	cond.5	PASS
+data-and-control-flow/cond.lsp	cond.6	PASS
+data-and-control-flow/cond.lsp	cond.7	PASS
+data-and-control-flow/cond.lsp	cond.8	PASS
+data-and-control-flow/cond.lsp	cond.9	PASS
+data-and-control-flow/cond.lsp	cond.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/cond.lsp	cond.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/cond.lsp	cond.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/defun.lsp	defun.1	ERROR lispect: E_NAME: unsupported common-lisp function defun-test-fun-1
+data-and-control-flow/defun.lsp	defun.2	ERROR lispect: E_NAME: unsupported common-lisp function defun-test-fun-2
+data-and-control-flow/defun.lsp	defun.3	ERROR lispect: E_NAME: unsupported common-lisp function defun-test-fun-3
+data-and-control-flow/defun.lsp	defun.4	ERROR lispect: E_SYNTAX: unsupported place defun-test-fun-4
+data-and-control-flow/defun.lsp	defun.5	ERROR lispect: E_SYNTAX: unsupported common-lisp form defun
+data-and-control-flow/defun.lsp	defun.6	ERROR lispect: E_SYNTAX: unsupported common-lisp form defun
+data-and-control-flow/defun.lsp	defun.7	ERROR lispect: E_SYNTAX: unsupported common-lisp form defun
+data-and-control-flow/defun.lsp	defun.8	ERROR lispect: E_NAME: unsupported common-lisp function gensym
+data-and-control-flow/defun.lsp	defun.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/defun.lsp	defun.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/defun.lsp	defun.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/defun.lsp	defun.error.4	ERROR lispect: E_SYNTAX: unsupported loop clause
+data-and-control-flow/eql.lsp	eq.error.1	ERROR lispect: E_ARITY: wrong arity for eq
+data-and-control-flow/eql.lsp	eq.error.2	ERROR lispect: E_ARITY: wrong arity for eq
+data-and-control-flow/eql.lsp	eq.error.3	ERROR lispect: E_ARITY: wrong arity for eq
+data-and-control-flow/eql.lsp	eql.1	ERROR lispect: E_NAME: unsupported common-lisp function check-predicate
+data-and-control-flow/eql.lsp	eql.10	PASS
+data-and-control-flow/eql.lsp	eql.11	PASS
+data-and-control-flow/eql.lsp	eql.2	PASS
+data-and-control-flow/eql.lsp	eql.3	PASS
+data-and-control-flow/eql.lsp	eql.4	PASS
+data-and-control-flow/eql.lsp	eql.5	PASS
+data-and-control-flow/eql.lsp	eql.7	PASS
+data-and-control-flow/eql.lsp	eql.8	PASS
+data-and-control-flow/eql.lsp	eql.9	PASS
+data-and-control-flow/eql.lsp	eql.error.1	ERROR lispect: E_ARITY: wrong arity for eql
+data-and-control-flow/eql.lsp	eql.error.2	ERROR lispect: E_ARITY: wrong arity for eql
+data-and-control-flow/eql.lsp	eql.error.3	ERROR lispect: E_ARITY: wrong arity for eql
+data-and-control-flow/eql.lsp	eql.order.1	PASS
+data-and-control-flow/equal.lsp	equal.1	ERROR lispect: E_SYNTAX: unsupported loop clause
+data-and-control-flow/equal.lsp	equal.10	PASS
+data-and-control-flow/equal.lsp	equal.11	PASS
+data-and-control-flow/equal.lsp	equal.12	PASS
+data-and-control-flow/equal.lsp	equal.13	PASS
+data-and-control-flow/equal.lsp	equal.14	PASS
+data-and-control-flow/equal.lsp	equal.15	PASS
+data-and-control-flow/equal.lsp	equal.16	PASS
+data-and-control-flow/equal.lsp	equal.17	ERROR lispect: E_SYNTAX: unsupported array keyword :fill-pointer
+data-and-control-flow/equal.lsp	equal.18	ERROR lispect: E_SYNTAX: unsupported array keyword :fill-pointer
+data-and-control-flow/equal.lsp	equal.18b	ERROR lispect: E_SYNTAX: unsupported array keyword :displaced-to
+data-and-control-flow/equal.lsp	equal.19	ERROR lispect: E_SYNTAX: unsupported array keyword :fill-pointer
+data-and-control-flow/equal.lsp	equal.2	PASS
+data-and-control-flow/equal.lsp	equal.3	PASS
+data-and-control-flow/equal.lsp	equal.4	PASS
+data-and-control-flow/equal.lsp	equal.5	ERROR lispect: E_SYNTAX: unsupported loop clause
+data-and-control-flow/equal.lsp	equal.6	ERROR lispect: E_NAME: unsupported common-lisp function make-pathname
+data-and-control-flow/equal.lsp	equal.7	ERROR lispect: E_NAME: unsupported common-lisp function make-pathname
+data-and-control-flow/equal.lsp	equal.8	PASS
+data-and-control-flow/equal.lsp	equal.9	PASS
+data-and-control-flow/equal.lsp	equal.error.1	ERROR lispect: E_ARITY: wrong arity for equal
+data-and-control-flow/equal.lsp	equal.error.2	ERROR lispect: E_ARITY: wrong arity for equal
+data-and-control-flow/equal.lsp	equal.error.3	ERROR lispect: E_ARITY: wrong arity for equal
+data-and-control-flow/equal.lsp	equal.order.1	PASS
+data-and-control-flow/flet.lsp	flet.1	PASS
+data-and-control-flow/flet.lsp	flet.10	PASS
+data-and-control-flow/flet.lsp	flet.11	PASS
+data-and-control-flow/flet.lsp	flet.12	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.13	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.14	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.15	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.16	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.17	ERROR lispect: E_SYNTAX: unsupported binding (setf %f)
+data-and-control-flow/flet.lsp	flet.18	PASS
+data-and-control-flow/flet.lsp	flet.19	PASS
+data-and-control-flow/flet.lsp	flet.2	PASS
+data-and-control-flow/flet.lsp	flet.20	ERROR lispect: E_NAME: unbound variable lambda-parameters-limit
+data-and-control-flow/flet.lsp	flet.21	PASS
+data-and-control-flow/flet.lsp	flet.22	PASS
+data-and-control-flow/flet.lsp	flet.23	PASS
+data-and-control-flow/flet.lsp	flet.24	PASS
+data-and-control-flow/flet.lsp	flet.25	PASS
+data-and-control-flow/flet.lsp	flet.26	PASS
+data-and-control-flow/flet.lsp	flet.27	PASS
+data-and-control-flow/flet.lsp	flet.28	PASS
+data-and-control-flow/flet.lsp	flet.29	PASS
+data-and-control-flow/flet.lsp	flet.3	PASS
+data-and-control-flow/flet.lsp	flet.30	PASS
+data-and-control-flow/flet.lsp	flet.31	PASS
+data-and-control-flow/flet.lsp	flet.32	PASS
+data-and-control-flow/flet.lsp	flet.33	PASS
+data-and-control-flow/flet.lsp	flet.34	PASS
+data-and-control-flow/flet.lsp	flet.35	PASS
+data-and-control-flow/flet.lsp	flet.36	PASS
+data-and-control-flow/flet.lsp	flet.37	PASS
+data-and-control-flow/flet.lsp	flet.38	PASS
+data-and-control-flow/flet.lsp	flet.39	PASS
+data-and-control-flow/flet.lsp	flet.4	PASS
+data-and-control-flow/flet.lsp	flet.40	PASS
+data-and-control-flow/flet.lsp	flet.45	ERROR lispect: E_SYNTAX: unsupported binding nil
+data-and-control-flow/flet.lsp	flet.46	ERROR lispect: E_SYNTAX: unsupported binding t
+data-and-control-flow/flet.lsp	flet.47	ERROR lispect: E_SYNTAX: unsupported binding :foo
+data-and-control-flow/flet.lsp	flet.48	ERROR lispect: E_SYNTAX: unsupported binding :foo
+data-and-control-flow/flet.lsp	flet.49	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/flet.lsp	flet.4a	PASS
+data-and-control-flow/flet.lsp	flet.5	PASS
+data-and-control-flow/flet.lsp	flet.50	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/flet.lsp	flet.51	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/flet.lsp	flet.52	PASS
+data-and-control-flow/flet.lsp	flet.53	PASS
+data-and-control-flow/flet.lsp	flet.54	PASS
+data-and-control-flow/flet.lsp	flet.55	PASS
+data-and-control-flow/flet.lsp	flet.56	PASS
+data-and-control-flow/flet.lsp	flet.57	PASS
+data-and-control-flow/flet.lsp	flet.58	PASS
+data-and-control-flow/flet.lsp	flet.59	PASS
+data-and-control-flow/flet.lsp	flet.6	PASS
+data-and-control-flow/flet.lsp	flet.60	PASS
+data-and-control-flow/flet.lsp	flet.61	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/flet.lsp	flet.62	PASS
+data-and-control-flow/flet.lsp	flet.63	PASS
+data-and-control-flow/flet.lsp	flet.64	PASS
+data-and-control-flow/flet.lsp	flet.65	PASS
+data-and-control-flow/flet.lsp	flet.66	PASS
+data-and-control-flow/flet.lsp	flet.67	PASS
+data-and-control-flow/flet.lsp	flet.68	PASS
+data-and-control-flow/flet.lsp	flet.69	PASS
+data-and-control-flow/flet.lsp	flet.7	PASS
+data-and-control-flow/flet.lsp	flet.70	PASS
+data-and-control-flow/flet.lsp	flet.71	PASS
+data-and-control-flow/flet.lsp	flet.72	PASS
+data-and-control-flow/flet.lsp	flet.73	PASS
+data-and-control-flow/flet.lsp	flet.74	PASS
+data-and-control-flow/flet.lsp	flet.8	PASS
+data-and-control-flow/flet.lsp	flet.9	PASS
+data-and-control-flow/funcall.lsp	funcall.1	PASS
+data-and-control-flow/funcall.lsp	funcall.2	ERROR lispect: E_NAME: unsupported common-lisp function symbol-function
+data-and-control-flow/funcall.lsp	funcall.3	ERROR lispect: E_NAME: unknown function dl-invoke
+data-and-control-flow/funcall.lsp	funcall.4	PASS
+data-and-control-flow/funcall.lsp	funcall.5	PASS
+data-and-control-flow/funcall.lsp	funcall.6	PASS
+data-and-control-flow/funcall.lsp	funcall.7	PASS
+data-and-control-flow/funcall.lsp	funcall.8	PASS
+data-and-control-flow/funcall.lsp	funcall.9	PASS
+data-and-control-flow/funcall.lsp	funcall.error.1	ERROR lispect: E_NAME: unsupported common-lisp function quote
+data-and-control-flow/funcall.lsp	funcall.error.2	ERROR lispect: E_NAME: unsupported common-lisp function progn
+data-and-control-flow/funcall.lsp	funcall.error.3	ERROR lispect: E_NAME: unsupported common-lisp function defconstant
+data-and-control-flow/funcall.lsp	funcall.error.4	ERROR lispect: E_ARITY: missing function
+data-and-control-flow/funcall.lsp	funcall.error.5	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/funcall.lsp	funcall.error.6	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/funcall.lsp	funcall.error.7	ERROR lispect: E_NAME: unbound variable x
+data-and-control-flow/funcall.lsp	funcall.order.1	PASS
+data-and-control-flow/funcall.lsp	funcall.order.2	PASS
+data-and-control-flow/identity.lsp	identity.1	ERROR lispect: E_NAME: unsupported common-lisp function check-values
+data-and-control-flow/identity.lsp	identity.2	ERROR lispect: E_NAME: unsupported common-lisp function check-values
+data-and-control-flow/identity.lsp	identity.3	ERROR lispect: E_NAME: unsupported common-lisp function check-values
+data-and-control-flow/identity.lsp	identity.error.1	ERROR lispect: E_ARITY: wrong arity for identity
+data-and-control-flow/identity.lsp	identity.error.2	ERROR lispect: E_ARITY: wrong arity for identity
+data-and-control-flow/identity.lsp	identity.order.1	PASS
+data-and-control-flow/if.lsp	if.1	PASS
+data-and-control-flow/if.lsp	if.10	PASS
+data-and-control-flow/if.lsp	if.11	PASS
+data-and-control-flow/if.lsp	if.12	PASS
+data-and-control-flow/if.lsp	if.13	PASS
+data-and-control-flow/if.lsp	if.2	PASS
+data-and-control-flow/if.lsp	if.3	PASS
+data-and-control-flow/if.lsp	if.4	PASS
+data-and-control-flow/if.lsp	if.5	PASS
+data-and-control-flow/if.lsp	if.6	PASS
+data-and-control-flow/if.lsp	if.7	PASS
+data-and-control-flow/if.lsp	if.8	PASS
+data-and-control-flow/if.lsp	if.9	PASS
+data-and-control-flow/if.lsp	if.order.1	PASS
+data-and-control-flow/labels.lsp	labels.1	PASS
+data-and-control-flow/labels.lsp	labels.10	PASS
+data-and-control-flow/labels.lsp	labels.11	PASS
+data-and-control-flow/labels.lsp	labels.12	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.13	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.14	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.15	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.16	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.17	ERROR lispect: E_SYNTAX: unsupported binding (setf %f)
+data-and-control-flow/labels.lsp	labels.18	PASS
+data-and-control-flow/labels.lsp	labels.19	PASS
+data-and-control-flow/labels.lsp	labels.2	PASS
+data-and-control-flow/labels.lsp	labels.20	ERROR lispect: E_NAME: unbound variable lambda-parameters-limit
+data-and-control-flow/labels.lsp	labels.21	PASS
+data-and-control-flow/labels.lsp	labels.22	ERROR lispect: E_SYNTAX: unsupported binding :foo
+data-and-control-flow/labels.lsp	labels.23	ERROR lispect: E_SYNTAX: unsupported binding :foo
+data-and-control-flow/labels.lsp	labels.24	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/labels.lsp	labels.25	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/labels.lsp	labels.26	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/labels.lsp	labels.27	PASS
+data-and-control-flow/labels.lsp	labels.28	PASS
+data-and-control-flow/labels.lsp	labels.29	PASS
+data-and-control-flow/labels.lsp	labels.3	PASS
+data-and-control-flow/labels.lsp	labels.30	PASS
+data-and-control-flow/labels.lsp	labels.31	PASS
+data-and-control-flow/labels.lsp	labels.32	PASS
+data-and-control-flow/labels.lsp	labels.33	PASS
+data-and-control-flow/labels.lsp	labels.34	PASS
+data-and-control-flow/labels.lsp	labels.35	PASS
+data-and-control-flow/labels.lsp	labels.36	ERROR lispect: E_NAME: unbound variable program-error
+data-and-control-flow/labels.lsp	labels.37	PASS
+data-and-control-flow/labels.lsp	labels.38	ERROR lispect: E_NAME: unbound variable y
+data-and-control-flow/labels.lsp	labels.39	PASS
+data-and-control-flow/labels.lsp	labels.4	PASS
+data-and-control-flow/labels.lsp	labels.40	PASS
+data-and-control-flow/labels.lsp	labels.41	PASS
+data-and-control-flow/labels.lsp	labels.42	PASS
+data-and-control-flow/labels.lsp	labels.43	PASS
+data-and-control-flow/labels.lsp	labels.44	PASS
+data-and-control-flow/labels.lsp	labels.45	PASS
+data-and-control-flow/labels.lsp	labels.46	PASS
+data-and-control-flow/labels.lsp	labels.47	PASS
+data-and-control-flow/labels.lsp	labels.48	PASS
+data-and-control-flow/labels.lsp	labels.49	PASS
+data-and-control-flow/labels.lsp	labels.4a	PASS
+data-and-control-flow/labels.lsp	labels.5	PASS
+data-and-control-flow/labels.lsp	labels.50	PASS
+data-and-control-flow/labels.lsp	labels.51	PASS
+data-and-control-flow/labels.lsp	labels.52	PASS
+data-and-control-flow/labels.lsp	labels.6	PASS
+data-and-control-flow/labels.lsp	labels.7	PASS
+data-and-control-flow/labels.lsp	labels.7b	PASS
+data-and-control-flow/labels.lsp	labels.7c	PASS
+data-and-control-flow/labels.lsp	labels.7d	PASS
+data-and-control-flow/labels.lsp	labels.8	PASS
+data-and-control-flow/labels.lsp	labels.9	PASS
+data-and-control-flow/let.lsp	let.1	PASS
+data-and-control-flow/let.lsp	let.11	PASS
+data-and-control-flow/let.lsp	let.14	ERROR lispect: E_NAME: unsupported common-lisp function gensym
+data-and-control-flow/let.lsp	let.15	ERROR lispect: E_NAME: unbound variable *cl-non-variable-constant-symbols*
+data-and-control-flow/let.lsp	let.16	PASS
+data-and-control-flow/let.lsp	let.17	PASS
+data-and-control-flow/let.lsp	let.17a	ERROR lispect: E_NAME: unsupported common-lisp function compile
+data-and-control-flow/let.lsp	let.18	PASS
+data-and-control-flow/let.lsp	let.19	ERROR lispect: E_NAME: unbound variable lambda-list-keywords
+data-and-control-flow/let.lsp	let.2	PASS
+data-and-control-flow/let.lsp	let.20	PASS
+data-and-control-flow/let.lsp	let.21	PASS
+data-and-control-flow/let.lsp	let.3	PASS
+data-and-control-flow/let.lsp	let.4	PASS
+data-and-control-flow/let.lsp	let.5	ERROR lispect: E_SYNTAX: unsupported binding #:x
+data-and-control-flow/let.lsp	let.6	PASS
+data-and-control-flow/let.lsp	let.7	PASS
+data-and-control-flow/let.lsp	let.9	PASS
+data-and-control-flow/letstar.lsp	let*.1	PASS
+data-and-control-flow/letstar.lsp	let*.10	PASS
+data-and-control-flow/letstar.lsp	let*.11	PASS
+data-and-control-flow/letstar.lsp	let*.12	PASS
+data-and-control-flow/letstar.lsp	let*.14	ERROR lispect: E_NAME: unsupported common-lisp function gensym
+data-and-control-flow/letstar.lsp	let*.15	ERROR lispect: E_NAME: unbound variable *cl-non-variable-constant-symbols*
+data-and-control-flow/letstar.lsp	let*.16	PASS
+data-and-control-flow/letstar.lsp	let*.17	PASS
+data-and-control-flow/letstar.lsp	let*.17a	ERROR lispect: E_NAME: unsupported common-lisp function compile
+data-and-control-flow/letstar.lsp	let*.18	PASS
+data-and-control-flow/letstar.lsp	let*.19	PASS
+data-and-control-flow/letstar.lsp	let*.2	PASS
+data-and-control-flow/letstar.lsp	let*.20	ERROR lispect: E_NAME: unbound variable lambda-list-keywords
+data-and-control-flow/letstar.lsp	let*.21	PASS
+data-and-control-flow/letstar.lsp	let*.22	PASS
+data-and-control-flow/letstar.lsp	let*.23	PASS
+data-and-control-flow/letstar.lsp	let*.3	PASS
+data-and-control-flow/letstar.lsp	let*.4	PASS
+data-and-control-flow/letstar.lsp	let*.5	ERROR lispect: E_SYNTAX: unsupported binding #:x
+data-and-control-flow/letstar.lsp	let*.6	PASS
+data-and-control-flow/letstar.lsp	let*.7	PASS
+data-and-control-flow/letstar.lsp	let*.8	PASS
+data-and-control-flow/letstar.lsp	let*.9	PASS
+data-and-control-flow/macrolet.lsp	macrolet.1	PASS
+data-and-control-flow/macrolet.lsp	macrolet.10	PASS
+data-and-control-flow/macrolet.lsp	macrolet.11	PASS
+data-and-control-flow/macrolet.lsp	macrolet.12	PASS
+data-and-control-flow/macrolet.lsp	macrolet.13	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/macrolet.lsp	macrolet.14	ERROR lispect: E_SYNTAX: unsupported macro expression (macroexpand-1 x env)
+data-and-control-flow/macrolet.lsp	macrolet.15	PASS
+data-and-control-flow/macrolet.lsp	macrolet.16	ERROR lispect: E_NAME: unbound variable *cl-non-function-macro-special-operator-symbols*
+data-and-control-flow/macrolet.lsp	macrolet.17	PASS
+data-and-control-flow/macrolet.lsp	macrolet.18	ERROR lispect: E_SYNTAX: unsupported macro expression (notnot a-p)
+data-and-control-flow/macrolet.lsp	macrolet.19	PASS
+data-and-control-flow/macrolet.lsp	macrolet.2	PASS
+data-and-control-flow/macrolet.lsp	macrolet.20	PASS
+data-and-control-flow/macrolet.lsp	macrolet.21	PASS
+data-and-control-flow/macrolet.lsp	macrolet.22	PASS
+data-and-control-flow/macrolet.lsp	macrolet.22a	PASS
+data-and-control-flow/macrolet.lsp	macrolet.23	PASS
+data-and-control-flow/macrolet.lsp	macrolet.24	PASS
+data-and-control-flow/macrolet.lsp	macrolet.25	PASS
+data-and-control-flow/macrolet.lsp	macrolet.26	PASS
+data-and-control-flow/macrolet.lsp	macrolet.27	PASS
+data-and-control-flow/macrolet.lsp	macrolet.28	PASS
+data-and-control-flow/macrolet.lsp	macrolet.29	PASS
+data-and-control-flow/macrolet.lsp	macrolet.3	PASS
+data-and-control-flow/macrolet.lsp	macrolet.30	PASS
+data-and-control-flow/macrolet.lsp	macrolet.31	ERROR lispect: E_SYNTAX: unsupported macro expression (notnot a-p)
+data-and-control-flow/macrolet.lsp	macrolet.32	PASS
+data-and-control-flow/macrolet.lsp	macrolet.33	PASS
+data-and-control-flow/macrolet.lsp	macrolet.34	PASS
+data-and-control-flow/macrolet.lsp	macrolet.35	PASS
+data-and-control-flow/macrolet.lsp	macrolet.36	PASS
+data-and-control-flow/macrolet.lsp	macrolet.37	PASS
+data-and-control-flow/macrolet.lsp	macrolet.38	PASS
+data-and-control-flow/macrolet.lsp	macrolet.39	PASS
+data-and-control-flow/macrolet.lsp	macrolet.4	PASS
+data-and-control-flow/macrolet.lsp	macrolet.40	PASS
+data-and-control-flow/macrolet.lsp	macrolet.41	PASS
+data-and-control-flow/macrolet.lsp	macrolet.42	PASS
+data-and-control-flow/macrolet.lsp	macrolet.43	ERROR lispect: E_SYNTAX: unsupported macro expression (funcall *f*)
+data-and-control-flow/macrolet.lsp	macrolet.44	ERROR lispect: E_SYNTAX: unsupported macro expression (funcall *f*)
+data-and-control-flow/macrolet.lsp	macrolet.45	ERROR lispect: E_SYNTAX: unsupported macro expression (funcall *f*)
+data-and-control-flow/macrolet.lsp	macrolet.46	PASS
+data-and-control-flow/macrolet.lsp	macrolet.47	PASS
+data-and-control-flow/macrolet.lsp	macrolet.48	PASS
+data-and-control-flow/macrolet.lsp	macrolet.49	PASS
+data-and-control-flow/macrolet.lsp	macrolet.5	PASS
+data-and-control-flow/macrolet.lsp	macrolet.50	PASS
+data-and-control-flow/macrolet.lsp	macrolet.51	PASS
+data-and-control-flow/macrolet.lsp	macrolet.52	PASS
+data-and-control-flow/macrolet.lsp	macrolet.6	PASS
+data-and-control-flow/macrolet.lsp	macrolet.7	PASS
+data-and-control-flow/macrolet.lsp	macrolet.8	PASS
+data-and-control-flow/macrolet.lsp	macrolet.9	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.1	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.10	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.11	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.12	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.13	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.14	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.2	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.3	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.4	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.5	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.6	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.7	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.8	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.9	PASS
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-bind.lsp	multiple-value-bind.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-call.lsp	multiple-value-call.1	PASS
+data-and-control-flow/multiple-value-call.lsp	multiple-value-call.2	PASS
+data-and-control-flow/multiple-value-call.lsp	multiple-value-call.3	PASS
+data-and-control-flow/multiple-value-call.lsp	multiple-value-call.4	PASS
+data-and-control-flow/multiple-value-call.lsp	multiple-value-call.5	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.1	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.2	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.3	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.4	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.5	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.6	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.7	ERROR lispect: E_SYNTAX: unsupported loop clause
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.8	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.9	PASS
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-list.lsp	multiple-value-list.order.1	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.1	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.10	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.11	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.12	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.2	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.3	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.4	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.5	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.6	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.7	PASS
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.8	ERROR lispect: E_SYNTAX: unsupported loop clause
+data-and-control-flow/multiple-value-prog1.lsp	multiple-value-prog1.9	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.1	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.10	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.11	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.12	ERROR lispect: E_NAME: unsupported common-lisp function gensym
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.13	ERROR lispect: E_SYNTAX: multiple value variables
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.14	ERROR lispect: E_SYNTAX: multiple value variables
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.15	ERROR lispect: E_SYNTAX: multiple value variables
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.16	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.17	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.2	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.3	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.4	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.5	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.6	ERROR lispect: E_NAME: unsupported common-lisp function (
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.7	ERROR lispect: E_NAME: unsupported common-lisp function w
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.8	ERROR lispect: E_NAME: unsupported common-lisp function w
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.9	PASS
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/multiple-value-setq.lsp	multiple-value-setq.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/not-and-null.lsp	not.1	PASS
+data-and-control-flow/not-and-null.lsp	not.2	PASS
+data-and-control-flow/not-and-null.lsp	not.3	ERROR lispect: E_NAME: unbound variable *universe*
+data-and-control-flow/not-and-null.lsp	not.4	ERROR lispect: E_SYNTAX: unsupported common-lisp form quasiquote
+data-and-control-flow/not-and-null.lsp	not.error.1	ERROR lispect: E_ARITY: wrong arity for not
+data-and-control-flow/not-and-null.lsp	not.error.2	ERROR lispect: E_ARITY: wrong arity for not
+data-and-control-flow/not-and-null.lsp	null.1	PASS
+data-and-control-flow/not-and-null.lsp	null.2	PASS
+data-and-control-flow/not-and-null.lsp	null.3	ERROR lispect: E_NAME: unbound variable *universe*
+data-and-control-flow/not-and-null.lsp	null.4	ERROR lispect: E_SYNTAX: unsupported common-lisp form quasiquote
+data-and-control-flow/not-and-null.lsp	null.error.1	ERROR lispect: E_ARITY: wrong arity for null
+data-and-control-flow/not-and-null.lsp	null.error.2	ERROR lispect: E_ARITY: wrong arity for null
+data-and-control-flow/nth-value.lsp	nth-value.1	PASS
+data-and-control-flow/nth-value.lsp	nth-value.2	PASS
+data-and-control-flow/nth-value.lsp	nth-value.3	PASS
+data-and-control-flow/nth-value.lsp	nth-value.4	PASS
+data-and-control-flow/nth-value.lsp	nth-value.5	PASS
+data-and-control-flow/nth-value.lsp	nth-value.6	PASS
+data-and-control-flow/nth-value.lsp	nth-value.7	PASS
+data-and-control-flow/nth-value.lsp	nth-value.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/nth-value.lsp	nth-value.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/nth-value.lsp	nth-value.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/nth-value.lsp	nth-value.order.1	PASS
+data-and-control-flow/or.lsp	or.1	PASS
+data-and-control-flow/or.lsp	or.10	PASS
+data-and-control-flow/or.lsp	or.11	PASS
+data-and-control-flow/or.lsp	or.2	PASS
+data-and-control-flow/or.lsp	or.3	PASS
+data-and-control-flow/or.lsp	or.4	PASS
+data-and-control-flow/or.lsp	or.5	PASS
+data-and-control-flow/or.lsp	or.6	PASS
+data-and-control-flow/or.lsp	or.7	PASS
+data-and-control-flow/or.lsp	or.8	PASS
+data-and-control-flow/or.lsp	or.9	PASS
+data-and-control-flow/or.lsp	or.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/or.lsp	or.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/or.lsp	or.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/prog1.lsp	prog1.1	PASS
+data-and-control-flow/prog1.lsp	prog1.2	PASS
+data-and-control-flow/prog1.lsp	prog1.3	PASS
+data-and-control-flow/prog1.lsp	prog1.4	PASS
+data-and-control-flow/prog1.lsp	prog1.5	PASS
+data-and-control-flow/prog1.lsp	prog1.6	PASS
+data-and-control-flow/prog1.lsp	prog1.7	PASS
+data-and-control-flow/prog1.lsp	prog1.8	PASS
+data-and-control-flow/prog1.lsp	prog1.9	PASS
+data-and-control-flow/prog2.lsp	prog2.1	PASS
+data-and-control-flow/prog2.lsp	prog2.2	PASS
+data-and-control-flow/prog2.lsp	prog2.3	PASS
+data-and-control-flow/prog2.lsp	prog2.4	PASS
+data-and-control-flow/prog2.lsp	prog2.5	PASS
+data-and-control-flow/prog2.lsp	prog2.6	PASS
+data-and-control-flow/prog2.lsp	prog2.7	PASS
+data-and-control-flow/prog2.lsp	prog2.8	PASS
+data-and-control-flow/progn.lsp	progn.1	PASS
+data-and-control-flow/progn.lsp	progn.10	PASS
+data-and-control-flow/progn.lsp	progn.2	PASS
+data-and-control-flow/progn.lsp	progn.3	PASS
+data-and-control-flow/progn.lsp	progn.4	PASS
+data-and-control-flow/progn.lsp	progn.5	PASS
+data-and-control-flow/progn.lsp	progn.6	PASS
+data-and-control-flow/progn.lsp	progn.7	ERROR lispect: E_NAME: unbound variable #go:x
+data-and-control-flow/progn.lsp	progn.8	PASS
+data-and-control-flow/progn.lsp	progn.9	PASS
+data-and-control-flow/unless.lsp	unless.1	PASS
+data-and-control-flow/unless.lsp	unless.10	PASS
+data-and-control-flow/unless.lsp	unless.11	PASS
+data-and-control-flow/unless.lsp	unless.12	PASS
+data-and-control-flow/unless.lsp	unless.13	PASS
+data-and-control-flow/unless.lsp	unless.2	PASS
+data-and-control-flow/unless.lsp	unless.3	PASS
+data-and-control-flow/unless.lsp	unless.4	PASS
+data-and-control-flow/unless.lsp	unless.5	PASS
+data-and-control-flow/unless.lsp	unless.6	PASS
+data-and-control-flow/unless.lsp	unless.7	PASS
+data-and-control-flow/unless.lsp	unless.8	PASS
+data-and-control-flow/unless.lsp	unless.9	PASS
+data-and-control-flow/unless.lsp	unless.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/unless.lsp	unless.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/unless.lsp	unless.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/values-list.lsp	values-list.1	PASS
+data-and-control-flow/values-list.lsp	values-list.2	PASS
+data-and-control-flow/values-list.lsp	values-list.3	PASS
+data-and-control-flow/values-list.lsp	values-list.4	PASS
+data-and-control-flow/values-list.lsp	values-list.5	PASS
+data-and-control-flow/values-list.lsp	values-list.error.1	ERROR lispect: E_ARITY: wrong arity for values-list
+data-and-control-flow/values-list.lsp	values-list.error.2	ERROR lispect: E_ARITY: wrong arity for values-list
+data-and-control-flow/values-list.lsp	values-list.error.3	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+data-and-control-flow/values-list.lsp	values-list.error.4	ERROR lispect: E_NAME: unbound variable type-error
+data-and-control-flow/values.lsp	values.0	PASS
+data-and-control-flow/values.lsp	values.1	PASS
+data-and-control-flow/values.lsp	values.10	PASS
+data-and-control-flow/values.lsp	values.15	PASS
+data-and-control-flow/values.lsp	values.19	PASS
+data-and-control-flow/values.lsp	values.2	PASS
+data-and-control-flow/values.lsp	values.20	ERROR lispect: E_SYNTAX: unsupported place values
+data-and-control-flow/values.lsp	values.21	ERROR lispect: E_SYNTAX: unsupported place values
+data-and-control-flow/values.lsp	values.3	PASS
+data-and-control-flow/values.lsp	values.4	PASS
+data-and-control-flow/values.lsp	values.a	PASS
+data-and-control-flow/values.lsp	values.b	PASS
+data-and-control-flow/values.lsp	values.c	PASS
+data-and-control-flow/values.lsp	values.order.1	PASS
+data-and-control-flow/values.lsp	values.order.2	PASS
+data-and-control-flow/when.lsp	when.1	PASS
+data-and-control-flow/when.lsp	when.10	PASS
+data-and-control-flow/when.lsp	when.11	PASS
+data-and-control-flow/when.lsp	when.2	PASS
+data-and-control-flow/when.lsp	when.3	PASS
+data-and-control-flow/when.lsp	when.4	PASS
+data-and-control-flow/when.lsp	when.5	PASS
+data-and-control-flow/when.lsp	when.6	PASS
+data-and-control-flow/when.lsp	when.7	PASS
+data-and-control-flow/when.lsp	when.8	PASS
+data-and-control-flow/when.lsp	when.9	PASS
+data-and-control-flow/when.lsp	when.error.1	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/when.lsp	when.error.2	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+data-and-control-flow/when.lsp	when.error.3	ERROR lispect: E_NAME: unsupported common-lisp function macro-function
+iteration/dolist.lsp	dolist.1	PASS
+iteration/dolist.lsp	dolist.10	PASS
+iteration/dolist.lsp	dolist.11	PASS
+iteration/dolist.lsp	dolist.12	PASS
+iteration/dolist.lsp	dolist.13	PASS
+iteration/dolist.lsp	dolist.14	PASS
+iteration/dolist.lsp	dolist.15	PASS
+iteration/dolist.lsp	dolist.16	PASS
+iteration/dolist.lsp	dolist.17	PASS
+iteration/dolist.lsp	dolist.18	PASS
+iteration/dolist.lsp	dolist.19	PASS
+iteration/dolist.lsp	dolist.2	PASS
+iteration/dolist.lsp	dolist.3	PASS
+iteration/dolist.lsp	dolist.4	PASS
+iteration/dolist.lsp	dolist.5	ERROR lispect: E_NAME: unsupported common-lisp function evenp
+iteration/dolist.lsp	dolist.6	PASS
+iteration/dolist.lsp	dolist.7	PASS
+iteration/dolist.lsp	dolist.8	PASS
+iteration/dolist.lsp	dolist.9	PASS
+iteration/dotimes.lsp	dotimes.1	PASS
+iteration/dotimes.lsp	dotimes.10	PASS
+iteration/dotimes.lsp	dotimes.11	PASS
+iteration/dotimes.lsp	dotimes.12	ERROR lispect: E_NAME: unsupported common-lisp function evenp
+iteration/dotimes.lsp	dotimes.13	PASS
+iteration/dotimes.lsp	dotimes.14	PASS
+iteration/dotimes.lsp	dotimes.15	PASS
+iteration/dotimes.lsp	dotimes.16	PASS
+iteration/dotimes.lsp	dotimes.17	PASS
+iteration/dotimes.lsp	dotimes.17a	PASS
+iteration/dotimes.lsp	dotimes.18	PASS
+iteration/dotimes.lsp	dotimes.18a	PASS
+iteration/dotimes.lsp	dotimes.19	PASS
+iteration/dotimes.lsp	dotimes.2	PASS
+iteration/dotimes.lsp	dotimes.20	PASS
+iteration/dotimes.lsp	dotimes.21	PASS
+iteration/dotimes.lsp	dotimes.22	PASS
+iteration/dotimes.lsp	dotimes.23	PASS
+iteration/dotimes.lsp	dotimes.23a	PASS
+iteration/dotimes.lsp	dotimes.24	PASS
+iteration/dotimes.lsp	dotimes.25	PASS
+iteration/dotimes.lsp	dotimes.26	PASS
+iteration/dotimes.lsp	dotimes.3	PASS
+iteration/dotimes.lsp	dotimes.3a	PASS
+iteration/dotimes.lsp	dotimes.4	PASS
+iteration/dotimes.lsp	dotimes.5	PASS
+iteration/dotimes.lsp	dotimes.6	PASS
+iteration/dotimes.lsp	dotimes.7	PASS
+iteration/dotimes.lsp	dotimes.8	PASS
+iteration/dotimes.lsp	dotimes.9	PASS
+numbers/divide.lsp	/.1	PASS
+numbers/divide.lsp	/.10	PASS
+numbers/divide.lsp	/.11	PASS
+numbers/divide.lsp	/.12	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/divide.lsp	/.13	PASS
+numbers/divide.lsp	/.2	PASS
+numbers/divide.lsp	/.3	ERROR lispect: E_NAME: unsupported common-lisp function signum
+numbers/divide.lsp	/.4	PASS
+numbers/divide.lsp	/.5	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/divide.lsp	/.6	PASS
+numbers/divide.lsp	/.7	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/divide.lsp	/.8	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/divide.lsp	/.9	PASS
+numbers/divide.lsp	/.error.1	ERROR lispect: E_NAME: unbound variable program-error
+numbers/divide.lsp	/.error.2	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.3	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.4	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.5	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.6	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.7	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/divide.lsp	/.error.8	ERROR lispect: E_NAME: unsupported common-lisp function divide-by-zero-test
+numbers/floor.lsp	floor.1	ERROR lispect: E_NAME: unsupported common-lisp function floor.1-fn
+numbers/floor.lsp	floor.10	ERROR lispect: E_NAME: unbound variable *reals*
+numbers/floor.lsp	floor.11	ERROR lispect: E_NAME: unbound variable *reals*
+numbers/floor.lsp	floor.12	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.13	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.14	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.15	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.16	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.17	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.18	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.19	ERROR lispect: E_NAME: unsupported common-lisp function float-radix
+numbers/floor.lsp	floor.2	ERROR lispect: E_NAME: unsupported common-lisp function floor.2-fn
+numbers/floor.lsp	floor.3	ERROR lispect: E_NAME: unsupported common-lisp function floor.3-fn
+numbers/floor.lsp	floor.4	ERROR lispect: E_NAME: unsupported common-lisp function floor.3-fn
+numbers/floor.lsp	floor.5	ERROR lispect: E_NAME: unsupported common-lisp function floor.3-fn
+numbers/floor.lsp	floor.6	ERROR lispect: E_NAME: unsupported common-lisp function floor.3-fn
+numbers/floor.lsp	floor.7	ERROR lispect: E_NAME: unsupported common-lisp function floor.7-fn
+numbers/floor.lsp	floor.8	ERROR lispect: E_NAME: unsupported common-lisp function floor.8-fn
+numbers/floor.lsp	floor.9	ERROR lispect: E_NAME: unsupported common-lisp function floor.9-fn
+numbers/floor.lsp	floor.error.1	ERROR lispect: E_ARITY: expected one or two arguments
+numbers/floor.lsp	floor.error.2	ERROR lispect: E_ARITY: expected one or two arguments
+numbers/gcd.lsp	gcd.1	PASS
+numbers/gcd.lsp	gcd.2	PASS
+numbers/gcd.lsp	gcd.3	PASS
+numbers/gcd.lsp	gcd.4	PASS
+numbers/gcd.lsp	gcd.5	PASS
+numbers/gcd.lsp	gcd.6	PASS
+numbers/gcd.lsp	gcd.7	PASS
+numbers/gcd.lsp	gcd.8	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/gcd.lsp	gcd.error.1	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+numbers/gcd.lsp	gcd.order.1	PASS
+numbers/gcd.lsp	gcd.order.2	PASS
+numbers/gcd.lsp	gcd.order.3	PASS
+numbers/lcm.lsp	lcm.1	PASS
+numbers/lcm.lsp	lcm.10	PASS
+numbers/lcm.lsp	lcm.11	PASS
+numbers/lcm.lsp	lcm.12	PASS
+numbers/lcm.lsp	lcm.2	PASS
+numbers/lcm.lsp	lcm.3	PASS
+numbers/lcm.lsp	lcm.4	PASS
+numbers/lcm.lsp	lcm.5	PASS
+numbers/lcm.lsp	lcm.6	PASS
+numbers/lcm.lsp	lcm.7	PASS
+numbers/lcm.lsp	lcm.8	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/lcm.lsp	lcm.9	PASS
+numbers/lcm.lsp	lcm.error.1	ERROR lispect: E_NAME: unsupported common-lisp function check-type-error
+numbers/lcm.lsp	lcm.order.1	PASS
+numbers/lcm.lsp	lcm.order.2	PASS
+numbers/lcm.lsp	lcm.order.3	PASS
+numbers/minus.lsp	minus.1	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/minus.lsp	minus.2	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/minus.lsp	minus.3	ERROR lispect: E_NAME: unbound variable *reals*
+numbers/minus.lsp	minus.4	ERROR lispect: E_NAME: unbound variable *reals*
+numbers/minus.lsp	minus.5	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/minus.lsp	minus.6	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/minus.lsp	minus.7	PASS
+numbers/minus.lsp	minus.8	PASS
+numbers/minus.lsp	minus.9	PASS
+numbers/minus.lsp	minus.error.1	ERROR lispect: E_NAME: unbound variable program-error
+numbers/minus.lsp	subtract.1	PASS
+numbers/minus.lsp	subtract.2	PASS
+numbers/minus.lsp	subtract.3	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/minus.lsp	subtract.4	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/minus.lsp	subtract.5	PASS
+numbers/minus.lsp	subtract.6	PASS
+numbers/plus.lsp	plus.1	PASS
+numbers/plus.lsp	plus.10	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/plus.lsp	plus.11	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/plus.lsp	plus.12	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/plus.lsp	plus.13	ERROR lispect: E_NAME: unbound variable most-positive-double-float
+numbers/plus.lsp	plus.14	ERROR lispect: E_NAME: unbound variable most-positive-long-float
+numbers/plus.lsp	plus.15	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/plus.lsp	plus.16	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/plus.lsp	plus.17	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/plus.lsp	plus.18	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/plus.lsp	plus.19	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/plus.lsp	plus.2	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/plus.lsp	plus.20	ERROR lispect: E_NAME: unbound variable most-positive-double-float
+numbers/plus.lsp	plus.21	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.22	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.23	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.24	ERROR lispect: E_NAME: unsupported common-lisp function compile
+numbers/plus.lsp	plus.25	ERROR lispect: E_NAME: unsupported common-lisp function compile
+numbers/plus.lsp	plus.26	ERROR lispect: E_NAME: unsupported common-lisp function compile
+numbers/plus.lsp	plus.27	ERROR lispect: E_NAME: unsupported common-lisp function compile
+numbers/plus.lsp	plus.28	PASS
+numbers/plus.lsp	plus.3	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/plus.lsp	plus.4	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/plus.lsp	plus.5	PASS
+numbers/plus.lsp	plus.6	PASS
+numbers/plus.lsp	plus.7	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/plus.lsp	plus.8	PASS
+numbers/plus.lsp	plus.9	PASS
+numbers/plus.lsp	plus.order.1	PASS
+numbers/plus.lsp	plus.order.2	PASS
+numbers/plus.lsp	plus.reassociation.1	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.reassociation.2	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.reassociation.3	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/plus.lsp	plus.reassociation.4	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/times.lsp	*.1	PASS
+numbers/times.lsp	*.10	ERROR lispect: E_NAME: unsupported common-lisp function rat-times
+numbers/times.lsp	*.11	ERROR lispect: E_NAME: unbound variable always
+numbers/times.lsp	*.12	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/times.lsp	*.13	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/times.lsp	*.14	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/times.lsp	*.15	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/times.lsp	*.16	ERROR lispect: E_NAME: unbound variable most-positive-double-float
+numbers/times.lsp	*.17	ERROR lispect: E_NAME: unbound variable most-positive-long-float
+numbers/times.lsp	*.18	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/times.lsp	*.19	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/times.lsp	*.2	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/times.lsp	*.20	ERROR lispect: E_NAME: unbound variable most-positive-short-float
+numbers/times.lsp	*.21	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/times.lsp	*.22	ERROR lispect: E_NAME: unbound variable most-positive-single-float
+numbers/times.lsp	*.23	ERROR lispect: E_NAME: unbound variable most-positive-double-float
+numbers/times.lsp	*.24	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/times.lsp	*.25	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/times.lsp	*.26	ERROR lispect: E_NAME: unsupported common-lisp function compile
+numbers/times.lsp	*.27	ERROR lispect: E_SYNTAX: parallel loop drivers
+numbers/times.lsp	*.28	PASS
+numbers/times.lsp	*.3	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/times.lsp	*.4	ERROR lispect: E_NAME: unbound variable *numbers*
+numbers/times.lsp	*.5	ERROR lispect: E_SYNTAX: unsupported loop clause
+numbers/times.lsp	*.6	ERROR lispect: E_NAME: unsupported common-lisp function integer-times
+numbers/times.lsp	*.7	ERROR lispect: E_NAME: unsupported common-lisp function rat-times
+numbers/times.lsp	*.8	ERROR lispect: E_NAME: unsupported common-lisp function isqrt
+numbers/times.lsp	*.9	ERROR lispect: E_NAME: unsupported common-lisp function integer-times
+numbers/times.lsp	times.order.1	PASS
+numbers/times.lsp	times.order.2	PASS

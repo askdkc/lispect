@@ -1,0 +1,182 @@
+# SBCL source port on Apple silicon
+
+The [implementation notes](../../docs/sbcl-port.md) list the components
+translated from SBCL 2.6.11 and the remaining bootstrap limitations.
+
+## Execution time
+
+These measurements predate the generational heap and in-process compiler.
+They describe the earlier build. The porting work below measures correctness.
+
+Apple M6, macOS 27.2.1, ARM64. Median microseconds per complete
+workload call, excluding compilation, startup, loading and printing.
+
+| Workload | SBCL 2.6.11 | Lispect AOT | Dynamic lispect-cl |
+|---|---:|---:|---:|
+| Squares | 37.606 | 1.821 | 172,398.667 |
+| Uniform lists | 314.898 | 0.460 | 311,733.875 |
+| GCD | 20.536 | 6.656 | 113,204.541 |
+| Byte fields | 13.471 | 1.673 | 234,760.500 |
+| Fixed alphabet | 46.200 | 7.792 | 631,688.042 |
+| Materialized list spine | 29.860 | 5,810.130 | 164,849.250 |
+
+Lispect AOT was faster on five closed calls. Standard SBCL was about
+195 times faster on the last workload. The image evaluator was slower
+on all six. The AOT compiler specializes at literal call sites, including
+the input alphabet and list lengths. SBCL used its ordinary default
+compilation policy without extra type declarations. The implementations
+may perform substantially different work for the same observable result.
+
+
+Run `make benchmark-sbcl-port` on Apple silicon with SBCL installed.
+[Raw samples](times.tsv) contain elapsed nanoseconds per batch,
+repetition counts and checksums. Recompute the medians with
+`target/arm64/lispect run bench/sbcl/compare.lisp bench/sbcl/times.tsv`.
+
+The test uses the [same source](workloads.cl) and [same calls](calls.cl)
+for all engines. Standard SBCL loads compiled functions and compiles the
+zero-argument thunks before warm-up. The Lispect AOT path compiles the
+program to native ARM64. The dynamic image loads the same functions and
+reads the argument forms before measurement. Each engine runs repeatedly
+in one process. Calibration doubles the batch size until the interval is
+at least 40 ms, followed by another full untimed batch. Nine measured
+rounds rotate the order of the workloads. Median time is calculated from
+elapsed time divided by repetitions for each round. Only the workload calls
+and checksum additions run between the timer reads. Allocation and garbage
+collection during those calls are included. Initialization, compilation,
+loading, warm-up, checksum verification and printing are excluded.
+
+The [SBCL harness](steady.cl) reads `get-internal-real-time`. The
+[Lispect harness](steady.lisp) uses a [private timing service](clock.lisp)
+backed by the macOS monotonic raw clock. The benchmark builds its own
+runtime with that one extra service. The production executable has no
+timing dependency.
+
+### What each call does
+
+* Squares sums the squares of 0 through 4,999.
+* Lists creates and reverses 100 uniform lists of 1,024 integers. The
+  AOT compiler can replace a nonescaping uniform list with its length
+  and repeated value. The time measures that optimization.
+* GCD accumulates 2,000 greatest common divisors. The compiler combines
+  constant factors and emits the Euclidean loop in registers.
+* Byte fields inserts and extracts 2,000 fields at varying bit offsets.
+* Characters processes 5,000 indices into a fixed English and Japanese
+  string. The AOT compiler can specialize classification and case conversion
+  to the finite set of characters in that string.
+* Spine uses 1,000 distinct list tails with `revappend` and `nreverse`.
+  The resulting lists require actual allocation and traversal. The typed
+  Lispect path uses integer lists and copies the unaliased spine for reversal.
+
+All inputs are small closed calls. These results do not establish general
+Common Lisp performance. The [typed differential fixture](../../tests/sbcl-typed.cl)
+also covers boxed overflow, Unicode, wider fields and negative values.
+
+## ANSI tests
+
+### Generational heap and in-process ARM64 compiler
+
+The [new run](heap-compiler.tsv) compares the previous image with the
+current image on the same revision and includes a fresh SBCL run.
+
+| Runtime | Passed | Failed | Pass rate |
+|---|---:|---:|---:|
+| Previous port | 11,232 | 10,719 | 51.2% |
+| Current Lispect image | 12,106 | 9,845 | 55.2% |
+| SBCL 2.6.11 | 21,778 | 173 | 99.2% |
+
+All 874 changed results moved from failure to success. Changes include
+list and set operations, mapping, compiler entry points, object access and
+error handling. The two engines passed 12,057 tests in common and failed
+124 in common. Another 9,721 passed only on SBCL. Large groups of Lispect
+failures by test-name prefix include FORMAT (829), FORMATTER (452),
+PRINT (316), SUBTYPEP (275) and LOOP (265). These counts cover the whole
+image and do not isolate the effect of the collector or compiler.
+
+The inventory contains 21,953 registrations and two upstream removals.
+The verifier checks that RT's printed failure count and ordered list
+match the statuses collected from RT's variables. Two intermediate runs
+ended with output errors and are excluded. Two complete runs of the
+final executable, with direct and gzip-piped logs, gave byte-identical
+status tables. The tested executable's SHA-256
+was `63d5a075460c8dd5e36be978ebd40fd59e2d5bdf270d80fb90133f364b32f807`.
+
+#### Interpreting the SBCL failures
+
+All 49 tests that passed only on Lispect already passed on the previous
+image. All 49 are in the expected list of the pinned
+[SBCL runner](https://github.com/sbcl/sbcl/blob/deb779f4c2a8997a4d7aae4882e95cb90a718215/tests/ansi-tests.sh#L20-L80).
+The runner uses its own checkout and setup. For this comparison both
+engines ran the same upstream `doit.lsp` with no exclusions added.
+The [classification](reference-failures.tsv) applies the runner's rules
+after measurement. It leaves the raw pass and fail counts unchanged.
+
+| Reference failure classification | Count |
+|---|---:|
+| In the expected list for Darwin ARM64, Unicode, without SB-FASTEVAL | 120 |
+| Tagged `:nil-vectors-are-strings` in the upstream test metadata, a note the SBCL runner disables | 47 |
+| Excluded from the runner's difference check (`FORMAT.E.26`) | 1 |
+| Outside these categories and also failing on Lispect | 5 |
+
+A difference alone cannot establish a new SBCL defect. For example,
+`PRINT.ARRAY.LEVEL.8` expects `#2A((#))`, while an isolated SBCL 2.6.11
+run produced `#2A((#2A#))`. This is a difference in where the nested
+array is abbreviated. The interpretation requires considering both
+[printing arrays](https://www.lispworks.com/documentation/HyperSpec/Body/22_ach.htm)
+and [print depth](https://www.lispworks.com/documentation/HyperSpec/Body/v_pr_lev.htm).
+The five unclassified cases remain open.
+
+### Before the generational heap
+
+| Runtime | Passed | Failed | Pass rate |
+|---|---:|---:|---:|
+| Previous Lispect image | 9,438 | 12,513 | 43.0% |
+| Lispect image with SBCL components | 11,232 | 10,719 | 51.2% |
+| SBCL 2.6.11 | 21,778 | 173 | 99.2% |
+
+All 1,794 changes from the previous Lispect image were failures that
+became passes. The two engines in that run agreed on 11,183 passes and
+124 failures. The image passed 49 cases where SBCL failed. That does
+not establish the image's correctness for these cases. It failed 10,595
+cases that passed under SBCL. Examples of outstanding areas by test-name
+prefix are FORMAT (829 failures), FORMATTER (452), PRINT (316), LOOP (278)
+and SUBTYPEP (275).
+
+
+The [per-test results](ansi.tsv) compare the [earlier Lispect image](../compat/image.tsv),
+the first ported image and standard SBCL. The same [upstream suite](https://gitlab.common-lisp.net/ansi-test/ansi-test)
+at revision `941290a6151b1c0e5ede819739fe5f46d4b3d6b6` ran in default EVAL mode.
+The unmodified driver removes two entries when loaded. The other 21,951
+tests run under the upstream RT framework. The individual statuses come
+from that framework. A passing case cannot establish conformance of a
+function beyond the behavior tested. The tests exercise the live image,
+not the subset supported by the closed-program converter.
+
+### Reproduction
+
+Follow the [inventory and run instructions](../compat/README.md) to generate
+`target/compat/full.out` and `target/compat/image.tsv` for the current build.
+For the independent standard SBCL run, use a fresh copy and keep the debugger
+hook available to the tests. Noninteractive debugger suppression aborts the
+run in `INVOKE-DEBUGGER.1`. Use the following commands from the repository
+root. The comparison command validates the RT summary before joining the
+failure names with the inventory.
+
+```sh
+root="$PWD"
+ref=$(mktemp -d "$root/target/compat/ansi-reference.XXXXXXXX")
+git -C target/compat/ansi-test archive HEAD | tar -xf - -C "$ref"
+cd "$ref"
+sbcl --noinform --no-sysinit --no-userinit --load doit.lsp --quit </dev/null \
+  > ../reference.out 2> ../reference.err
+cd "$root"
+cut -f1,3 bench/sbcl/ansi.tsv > target/compat/baseline.tsv
+target/arm64/lispect run bench/sbcl/ansi-report.lisp target/compat/baseline.tsv \
+  target/compat/image.tsv target/compat/reference.out > target/compat/compared.tsv
+```
+
+Both implementations returned failure status. Some results depend on
+implementation choices or on the environment. Treat the raw counts as
+measurements of these builds and this suite. The image still has incomplete
+I/O, conditions, object dispatch, numeric and reader semantics. Its evaluation
+budget can also stop a test before it finishes.

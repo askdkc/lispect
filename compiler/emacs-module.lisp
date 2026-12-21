@@ -684,7 +684,9 @@ static int install(E*e, const Entry*d, int strict, V lexical){
               (em-build src (arg 2) (arg 3) code (if (and (= (argc) 5) (= (arg 4) "-O0")) "-O0" "-O2"))
               (print (cat3 src "\t" (join stats "\t"))))))))
 (defun em-cli () unit
+  (if (and (> (argc) 0) (= (arg 0) "abi"))
+    (print (en-abi-id (en-probe (en-target))))
   (if (and (> (argc) 0) (or (= (arg 0) "eln") (= (arg 0) "eln-strict")
                               (= (arg 0) "emit-eln") (= (arg 0) "report-eln")))
-    (en-main) (em-main)))
+    (en-main) (em-main))))
 (em-cli)

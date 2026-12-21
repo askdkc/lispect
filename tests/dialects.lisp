@@ -126,10 +126,82 @@
                  (consp nil) (string= \"a\" \"b\") (eq 'foo 'foo)
                  (nth 1 (reverse (append '(1 2) '(3 4))))))")
     "(1267650600228229401496703205376 99 -2 3 NIL NIL T 3)")
+  (t-section "shared closures, mutable state and optional arguments")
+  (t-dialect "elisp" "
+    (defun counter (n) (lambda (&optional step) (setq n (+ n (or step 1)))))
+    (let ((f (counter 4))) (prin1 (list (funcall f) (funcall f 2))))
+    (let ((a (vector 1 2))) (aset a 0 8) (prin1 a))
+    (princ (/ 5 2))" "(5 7)[8 2]2")
+  (t-dialect "cl" "
+    (defmacro twice (n) `(+ ,n ,n))
+    (defun f (n &optional (by 1 given) &rest args &key (scale 1))
+      (values (* scale (+ n by)) given args))
+    (prin1 (multiple-value-list (f 3)))
+    (prin1 (multiple-value-list (f 4 2 :scale 7)))
+    (prin1 (loop for i from 1 to 3 collect (twice i)))
+    (prin1 (labels ((rec (n) (if (zerop n) 1 (* n (rec (1- n)))))) (rec 5)))"
+    "(4 NIL NIL)(42 T (:SCALE 7))(2 4 6)120")
+  (t-dialect "cl" "
+    (defpackage :demo (:use :cl) (:export #:twice))
+    (in-package :demo)
+    (defun twice (n) (* 2 n))
+    (in-package :cl-user)
+    (prin1 (demo:twice 21))" "42")
+  (t-dialect "cl" "
+    (defclass shape () ((x :initarg :x :initform 1 :accessor shape-x)))
+    (defclass square (shape) ())
+    (defgeneric area (s))
+    (defmethod area ((s shape)) (shape-x s))
+    (defmethod area ((s square)) (* (shape-x s) (shape-x s)))
+    (let ((a (make-instance 'shape)) (b (make-instance 'square :x 4)))
+      (setf (shape-x a) 3)
+      (prin1 (list (area a) (area b) (typep b 'shape) (class-name (class-of b)))))"
+    "(3 16 T SQUARE)")
+  (t-section "exact arithmetic and large list bounds")
+  (t-dialect "cl" "
+    (prin1 (list (/ 5 2) (+ 1/2 2/3) (* -5/8 4) (expt 3 -2)
+                  (/ 123456789012345678901234567890 30) (last '(a b c) 9223372036854775809)))
+    (prin1 (multiple-value-list (floor -7 3)))
+    (prin1 (multiple-value-list (round 5 2)))"
+    "(5/2 7/6 -5/2 1/9 4115226300411522630041152263 (A B C))(-3 2)(2 1)")
+  (t-section "numeric precision, arrays and nonlocal control")
+  (t-dialect "cl" "
+    (prin1 (list (+ 0.1 0.2) (+ 0.1d0 0.2d0) (* 1.5 2) (rational 0.125)))
+    (prin1 (list (* #C(1 2) #C(3 4)) (/ #C(3 4) 2) (= #C(3 0) 3)))
+    (prin1 (list (ash -25 -2) (ash 1 200) (* -999999999999999999999 999999999999999999999)))
+    (let ((a (make-array '(2 3) :initial-element 0)))
+      (setf (aref a 1 2) 17)
+      (prin1 (list (aref a 1 2) (equal #*101 #*101) (equal #*001 #*101))))"
+    "(0.3 0.30000000000000004d0 3.0 1/8)(#C(-5 10) #C(3/2 2) T)(-7 1606938044258990275541962092341162602522202993782792835301376 -999999999999999999998000000000000000000001)(17 T NIL)")
+  (t-dialect "elisp" "
+    (prin1 (list (/ 5.0 2) (+ 0.1 0.2) (substring \"桜雨\" 1) (aref \"ABC\" 1)))
+    (let ((x 1)) (prin1 (list (catch 'end (unwind-protect (throw 'end 3) (setq x 4))) x)))"
+    "(2.5 0.30000000000000004 \"雨\" 66)(3 4)")
+  (t-dialect "cl" "
+    (prin1 (block b (tagbody (funcall (lambda () (go k))) (return-from b 0) k (return-from b 7))))
+    (prin1 (multiple-value-list (block done (return-from done (values 1 2)) 4)))
+    (prin1 (handler-case (error \"test\") (error (e) (declare (ignore e)) 42)))
+    (let ((x 5)) (catch 'tag (setq x (throw 'tag 42))) (incf x 1/2) (prin1 x))
+    (prin1 (loop for i below 10 do (when (= i 2) (return 12))))
+    (prin1 (loop for x = (random 100) for y = (* x 2) repeat 100 unless (<= 0 y 198) collect y))
+    (let ((x 7) (y 9)) (psetq x y y x) (prin1 (list x y)))
+    (defmacro a (x) (list '1+ x))
+    (prin1 (let ((a 3)) (flet ((a (x) (- x 2))) (a a))))"
+    "7(1 2)4211/212NIL(9 7)1")
+  (let* ((program "(defun sq (n) (loop for i below n sum (* i i))) (princ (sq 50000))")
+         (code (t-cli "translate --lang cl -" program)))
+    (t-has code "(fold ")
+    (assert (not (repl-contains code "dl-")))
+    (t-equal (t-cli "run -" code) "41665416675000"))
+  (t-dialect "elisp" "(prin1 (list [1 2 [abc] ?桜 ?\\n] (aref \"桜\" 0)))"
+    "([1 2 [abc] 26716 10] 26716)")
+  (t-dialect "cl" "(prin1 (list #\\A #\\a #\\Space (char-code #\\Space) (char-code #\\雨)))"
+    "(#\\A #\\a #\\Space 32 38632)")
+  (t-fail (t-run "check --lang elisp -" "(prin1 [1 2)") "expected expression")
   (t-section "dialect failures and diagnostics")
-  (t-fail (t-run "check --lang cl -" "(defun f (x &optional y) x)") "unsupported binding")
+  (t-fail (t-run "check --lang cl -" "(defun f (x &rest) x)") "missing rest parameter")
   (t-fail (t-run "check --lang elisp -" "(defun f (x) x) (f)") "E_ARITY")
-  (t-fail (t-run "run --lang cl -" "(princ (/ 5 2))") "ratios")
+  (t-fail (t-run "run --lang cl -" "(princ (/ 5 0))") "division by zero")
   (t-fail (t-run "run --lang elisp -" "(princ (+ 1 nil))") "expected integer")
   (t-fail (t-run "check --lang cl -" "(read-file \"hidden\")") "unsupported")
   (t-fail (t-run "check --lang cl -" "(defun f (x) x) (defun F (y) y)") "duplicate")
@@ -140,5 +212,5 @@
     (t-equal (get r 0) "")
     (t-has (t-fail r "buffer-string") "\"line\":2"))
   (t-write (t-app) "prior")
-  (t-fail (t-build "build --lang cl -" "(defmacro foo (x) x)" (t-app)) "unsupported")
+  (t-fail (t-build "build --lang cl -" "(defmacro foo (x) (unknown x)) (foo 1)" (t-app)) "unsupported")
   (t-equal (read-file (t-app)) "prior"))

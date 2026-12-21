@@ -76,6 +76,17 @@ target/squares-el
 
 Both print `(36 9223372037000250000)`. Neither executable needs SBCL or Emacs.
 Use `--lang common-lisp` for Common Lisp files ending in `.lisp`.
+Both frontends share a runtime for closures, variable argument lists,
+numeric operations and nonlocal exits. See the [compatibility tests](bench/compat/README.md)
+for coverage and outstanding failures.
+
+The [stateful Common Lisp image](docs/cl-image.md) now uses a
+[partial SBCL source port](docs/sbcl-port.md) with a generational collector
+and an in-process ARM64 compiler. Some forms still use the evaluator.
+Build it with `make cl-image`
+and run `target/arm64/lispect-cl tests/cl-image/start.cl`. For the supported
+ahead-of-time subset, use `make sbcl-program`. See the [ANSI results and
+execution-only comparison](bench/sbcl/README.md) for scope and failures.
 
 The [experimental ELN target](docs/emacs-native.md) supports a specific
 Apple silicon build of Emacs 31.1.90. See [editor measurements](bench/emacs/native/README.md)

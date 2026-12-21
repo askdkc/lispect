@@ -1,0 +1,35 @@
+;;; Standard SBCL timing harness. Each compiled thunk uses the same constant
+;;; argument as the Lispect entry point. No reader, compiler, or printing
+;;; inside the timed interval. Include allocation and GC in elapsed time.
+(in-package #:cl-user)
+(defun batch-ns (thunk n answer)
+  (declare (type function thunk) (type fixnum n answer) (optimize (speed 3)))
+  (let ((total 0))
+    (declare (type fixnum total))
+    (let* ((start (get-internal-real-time))
+           (end (progn
+                  (dotimes (i n)
+                    (incf total (the fixnum (funcall thunk))))
+                  (get-internal-real-time))))
+      (assert (= total (* n answer)))
+      (round (* (- end start) 1000000000) internal-time-units-per-second))))
+(defun steady-state ()
+  (let* ((names #("squares" "lists" "gcd" "byte-fields" "characters" "spine"))
+         (answers #(41654167500 112300 22216 1999000 33991445 507500))
+         (thunks (with-open-file (in "bench/sbcl/calls.cl")
+                   (coerce (loop for form = (read in nil nil) while form
+                                 collect (compile nil (list 'lambda nil form))) 'vector)))
+         (reps (make-array (length thunks) :initial-element 1)))
+    (assert (= (length thunks) (length names)))
+    (dotimes (i (length thunks))
+      (loop while (< (batch-ns (aref thunks i) (aref reps i) (aref answers i)) 40000000)
+            do (setf (aref reps i) (* 2 (aref reps i))))
+      (batch-ns (aref thunks i) (aref reps i) (aref answers i)))
+    (dotimes (trial 9)
+      (dotimes (j (length thunks))
+        (let* ((i (mod (+ trial j) (length thunks)))
+               (n (aref reps i))
+               (elapsed (batch-ns (aref thunks i) n (aref answers i))))
+          (format t "~A~CSBCL~C~D~C~D~C~D~C~D~%"
+                  (aref names i) #\Tab #\Tab (1+ trial) #\Tab n #\Tab elapsed #\Tab (* n (aref answers i))))))))
+(steady-state)

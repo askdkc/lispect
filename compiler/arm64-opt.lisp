@@ -37,6 +37,18 @@
               (same-node? no (ao-arg test 0)) (same-node? yes (ao-arg test 1)))
          (ao-bin c "min" yes no))
         (else (ao-value c "if" "" (add (two "" test yes) no)))))
+; Recognize the total Euclidean recurrence by its entire typed body. Every
+; nonzero divisor strictly reduces the remainder magnitude. No calls, guards
+; or effects can be discarded by this pattern.
+(defun ao-euclid? ((d node)) bool
+  (and (= (size d) 5) (= (get d 3) "i64") (= (size (at d 2)) 2)
+    (let* ((ps (at d 2)) (a (head (at ps 0))) (b (head (at ps 1))) (body (at d 4)))
+      (and (= (get (at ps 0) 1) "i64") (= (get (at ps 1) 1) "i64")
+           (iv-arity body "if" 3) (iv-arity (at body 1) "=" 2)
+           (= (get (at body 1) 1) b) (= (get (at body 1) 2) "0") (= (get body 2) a)
+           (iv-arity (at body 3) (get d 1) 2) (= (get (at body 3) 1) b)
+           (let ((r (at (at body 3) 2)))
+             (and (iv-arity r "rem" 2) (= (get r 1) a) (= (get r 2) b)))))))
 ; Actuals are evaluated in the caller's environment, exactly once. The
 ; callee sees only its formals. No guards, effects, partial operations or
 ; recursively expanding calls may survive speculation.
@@ -44,12 +56,14 @@
   (let* ((b (named-lookup (at (at (at c 1) 0) 7) (head x))))
     (if (or (>= depth 5) (/= (size b) 3)) (ao-stop c)
       (let* ((d (at b 2)) (ps (at d 2)) (bindings (node "")))
+        (if (and (= (get c 2) "scalar") (= (size x) 3) (ao-euclid? d))
+          (ao-bin c "euclid" (ao-expr c env (at x 1) depth) (ao-expr c env (at x 2) depth))
         (if (or (/= (size d) 5) (not (stack-leaf? d 0)) (/= (size x) (+ (size ps) 1)))
           (ao-stop c)
           (progn
             (fold (i 0 (size ps)) (k 0)
               (push! bindings (one (head (at ps i)) (ao-expr c env (at x (+ i 1)) depth))) 0)
-            (ao-expr c bindings (at d 4) (+ depth 1))))))))
+            (ao-expr c bindings (at d 4) (+ depth 1)))))))))
 (defun ao-expr ((c node) (env node) (x node) (depth i64)) node
   (let ((op (head x)) (s (tag x)))
     (when (> (pos c) 0) (move c (- (pos c) 1)))
@@ -79,6 +93,10 @@
           ((and (= op "-") (= (size x) 2)) (ao-bin c "-" (ao-const c 0) (ao-expr c env (at x 1) depth)))
           ((or (= op "not") (and (= op "root20") (= (get c 2) "interval")))
            (ao-value c op "" (one "" (ao-expr c env (at x 1) depth))))
+          ; A literal nonzero divisor is safe even in a speculative branch.
+          ((and (= (get c 2) "scalar") (iv-arity x "rem" 2)
+                (integer? (get x 2)) (/= (integer (get x 2)) 0))
+           (ao-bin c "rem" (ao-expr c env (at x 1) depth) (ao-const c (integer (get x 2)))))
           ((and (scalar-op? op) (= (size x) 3))
            (ao-bin c op (ao-expr c env (at x 1) depth) (ao-expr c env (at x 2) depth)))
           (else (ao-inline c env x depth)))))
@@ -94,15 +112,15 @@
                 (if (and (< k 0) (< (pos (at pool j)) i)) j k))))
     (if (< slot 0) false
       (progn (move (at v 2) (+ 4 slot)) (set-at! pool slot (at v 3)) true))))
-(defun ao-schedule ((root node) (vector bool)) node
+(defun ao-schedule-pass ((root node) (vector bool) (hoist bool)) node
   (let* ((fixed (node "")) (loop (node "")) (pool (node "")))
-    (ao-visit root fixed loop)
+    (ao-visit root (if hoist fixed loop) loop)
     (let* ((n (size fixed)) (seq (copy fixed)) (count (+ n (size loop))))
       (each loop (lambda ((v node)) unit (when (= (ao-deps v) 4) (push! seq v))))
       (each loop (lambda ((v node)) unit (unless (= (ao-deps v) 4) (push! seq v))))
       (fold (i 0 count) (k 0)
         (each (ao-args (at seq i)) (lambda ((a node)) unit
-          (move (at a 3) (if (or (and (>= i n) (= (ao-deps a) 0))
+          (move (at a 3) (if (or (and hoist (>= i n) (= (ao-deps a) 0))
                                (and (= (ao-deps a) 4) (/= (ao-deps (at seq i)) 4))) count i)))) 0)
       (move (at root 3) count)
       ; The generic slot loader reserves x12 to materialize large offsets.
@@ -115,6 +133,17 @@
                     ((= (tag v) "carry") (move (at v 2) 2) ok)
                     (else (and ok (ao-allocate v pool i))))))
         (progn (move seq n) seq) (missing)))))
+; A large set of invariant constants can exhaust the scalar register pool.
+; Retry in dependency order, materializing values inside the loop. The
+; scalar path has no row dependencies and needs no extra spills.
+(defun ao-reset-schedule ((v node)) unit
+  (when (/= (get v 3) "-1")
+    (move (at v 3) -1) (move (at v 2) -1)
+    (each (ao-args v) (lambda ((x node)) unit (ao-reset-schedule x)))))
+(defun ao-schedule ((root node) (vector bool)) node
+  (let ((scheduled (ao-schedule-pass root vector true)))
+    (if (or vector (found scheduled)) scheduled
+      (progn (ao-reset-schedule root) (ao-schedule-pass root false false)))))
 (defun ao-rr ((f node) (base i64) (d i64) (a i64) (b i64)) unit
   (arm-word f (+ base d (shl a 5) (shl b 16))))
 (defun ao-jump ((f node) (pc i64) (target i64) (op i64)) unit
@@ -136,6 +165,21 @@
           (else
             (let* ((a (ao-reg (at args 0))) (b (ao-reg (at args 1))) (ins (ao-op op)))
               (cond ((/= ins 0) (ao-rr f ins d a b))
+                    ((= op "rem")
+                     (ao-rr f 2596277248 16 a b) ; sdiv x16, a, b
+                     (ao-rr f (+ 2600501248 (shl a 10)) d 16 b)) ; msub d, x16, b, a
+                    ((= op "euclid")
+                     ; x16 and x17 are outside the scalar allocation pool.
+                     (ao-rr f 2852126720 16 31 a)
+                     (ao-rr f 2852126720 17 31 b)
+                     (let ((start (arm-pc f)))
+                       (arm-word f 3019899089) ; cbz x17, .+24
+                       (ao-rr f 2596277248 d 16 17)
+                       (ao-rr f (+ 2600501248 (shl 16 10)) d d 17)
+                       (ao-rr f 2852126720 16 31 17)
+                       (ao-rr f 2852126720 17 31 d)
+                       (arm-back f start))
+                     (ao-rr f 2852126720 d 31 16))
                     ((= op "if")
                      (ao-rr f 3942645791 0 a 31)
                      (ao-rr f 2592083968 d b (ao-reg (at args 2))))

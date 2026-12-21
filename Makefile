@@ -8,7 +8,7 @@ ARM_OUT ?= target/arm64
 ARM_HOST ?= $(ARM_OUT)/lispect
 BOOT_HOST ?=
 NATIVE_INPUTS = bootstrap/build.lisp bootstrap/native.lisp $(wildcard runtime/*.lisp) \
-                compiler/dialects.lisp compiler/dialect-types.lisp compiler/dialect-runtime.lisp \
+                $(DIALECT_INPUTS) \
                 $(SOURCE) compiler/arm64.lisp compiler/arm64-opt.lisp compiler/packed.lisp
 APPLE_ARM64 := $(filter Darwin-arm64,$(shell uname -s)-$(shell uname -m))
 
@@ -130,11 +130,14 @@ stress-gc: $(if $(APPLE_ARM64),stress-gc-arm64)
 # Keep the dialect runtime as readable Lispect, embedded as a string so
 # self-hosted compilers can translate files without a source checkout.
 .PHONY: sync-dialects check-dialects
-$(OUT)/proof/dialects.lisp: compiler/dialects.lisp compiler/dialect-types.lisp compiler/dialect-runtime.lisp Makefile
+DIALECT_COMPILER = compiler/dialects.lisp compiler/dialect-types.lisp compiler/dialect-expand.lisp compiler/dialect-calls.lisp compiler/dialect-objects.lisp compiler/dialect-control.lisp
+DIALECT_RUNTIME = compiler/dialect-runtime.lisp compiler/dialect-common.lisp compiler/dialect-numbers.lisp
+DIALECT_INPUTS = $(DIALECT_COMPILER) $(DIALECT_RUNTIME)
+$(OUT)/proof/dialects.lisp: $(DIALECT_INPUTS) Makefile
 	mkdir -p $(OUT)/proof
-	cat compiler/dialects.lisp compiler/dialect-types.lisp > $@
+	cat $(DIALECT_COMPILER) > $@
 	echo '(defun dialect-runtime () str "' >> $@
-	sed 's/\\/\\\\/g;s/"/\\"/g' compiler/dialect-runtime.lisp >> $@
+	sed 's/\\/\\\\/g;s/"/\\"/g' $(DIALECT_RUNTIME) >> $@
 	echo '")' >> $@
 
 sync-dialects: $(OUT)/proof/dialects.lisp
@@ -474,3 +477,156 @@ benchmark-emacs-core: emacs-core
 	cat bench/emacs/core/results.lisp >> "$(CORE_WORK)/results.lisp"
 	$(ARM_OUT)/lispect run "$(CORE_WORK)/results.lisp" "$(CORE_WORK)" > "$(CORE_WORK)/results.tsv"
 	cat "$(CORE_WORK)/results.tsv"
+
+# Run the original driver and the isolated DEFTEST diagnostic separately.
+ANSI_ROOT ?= target/compat/ansi-test
+ANSI_JOBS ?= 6
+COMPAT_OUT ?= target/compat
+.PHONY: test-ansi ansi-report test-ansi-cases test-emacs-compat
+test-ansi: cl-image
+	cd "$(ANSI_ROOT)" && "$(abspath $(ARM_OUT))/lispect-cl" --require-true doit.lsp
+
+$(COMPAT_OUT)/ansi-driver: $(ARM_OUT)/lispect $(SOURCE) tests/ansi.lisp tests/harness.lisp
+	mkdir -p "$(COMPAT_OUT)"
+	sed '$$d' $(SOURCE) > "$@.lisp"
+	cat tests/harness.lisp tests/ansi.lisp >> "$@.lisp"
+	$(ARM_OUT)/lispect build "$@.lisp" -o "$@"
+
+ansi-report: $(COMPAT_OUT)/ansi-driver
+	@set -eu; test -f "$(ANSI_ROOT)/doit.lsp"; \
+	export root="$(abspath $(ANSI_ROOT))" lp="$(abspath $(ARM_OUT))/lispect" driver="$(abspath $<)"; \
+	export run=$$(mktemp -d "$(abspath $(COMPAT_OUT))/cases.XXXXXXXX"); \
+	xargs -n 1 -P "$(ANSI_JOBS)" sh -ec '"$$driver" "$$lp" "$$root" "$$1" > "$$run/$${1##*/}.tsv"' sh < tests/ansi-files.txt; \
+	LC_ALL=C sort "$$run/"*.lsp.tsv > "$$run/results.tsv"; \
+	expected=$$(cd "$$root" && xargs grep -ih '^ *(deftest ' < "$(CURDIR)/tests/ansi-files.txt" | wc -l); \
+	awk -F '\t' -v expected="$$expected" '$$3=="PASS"{p++} $$3~/^MISMATCH/{m++} $$3=="TIMEOUT"{t++} END{print NR,"cases,",p+0,"passed,",m+0,"mismatches,",t+0,"timeouts,",NR-p-m-t,"errors"; if (!NR || NR!=expected) exit 1}' "$$run/results.tsv"; \
+	cp "$$run/results.tsv" "$(COMPAT_OUT)/ansi.tsv"
+test-ansi-cases: ansi-report
+	@awk -F '\t' '$$3!="PASS"{exit 1}' "$(COMPAT_OUT)/ansi.tsv"
+
+EMACS_TARGET ?= emacs
+test-emacs-compat: emacs-module
+	@set -eu; test -f "$(EMACS_SOURCE)/lisp/rot13.el"; mkdir -p "$(COMPAT_OUT)"; \
+	tool="$(abspath $(ARM_OUT))/lispect-emacs"; lp="$(abspath $(ARM_OUT))/lispect"; \
+	id=$$("$$tool" abi "--emacs=$(EMACS_TARGET)"); dir="$(abspath $(COMPAT_OUT))/$$id"; mkdir -p "$$dir"; \
+	"$$lp" run tests/emacs-native.lisp "$$tool" "$$dir/strict.eln" "$(EMACS_TARGET)"; \
+	for path in lisp/calendar/cal-french lisp/calendar/cal-mayan lisp/emacs-lisp/seq lisp/emacs-lisp/range \
+	            lisp/nxml/nxml-util lisp/rot13 lisp/obarray test/src/comp-resources/comp-test-pure; do \
+	  base="$$dir/$${path##*/}"; cp "$(EMACS_SOURCE)/$$path.el" "$$base.el"; \
+	  "$$tool" eln "$$base.el" "$$base.lp.eln" "--emacs=$(EMACS_TARGET)" "--deps=$(EMACS_SOURCE)/lisp/calendar"; \
+	done; \
+	"$$lp" run bench/emacs/verify.lisp "$(EMACS_SOURCE)" "$$dir" eln "$(EMACS_TARGET)" > "$$dir/verified.tsv"; \
+	cat "$$dir/verified.tsv"; \
+	awk -F '\t' 'NR>1{if ($$2!=$$3) exit 1; n+=$$3; t+=$$5} END{if (NR!=9 || !n || !t) exit 1}' "$$dir/verified.tsv"
+
+.PHONY: test-compat-integers
+test-compat-integers: arm64
+	mkdir -p "$(COMPAT_OUT)"
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive --eval '(setq *print-pretty* nil)' --load bench/compat/integers.cl > "$(COMPAT_OUT)/sbcl.out"
+	$(ARM_OUT)/lispect build bench/compat/integers.cl -o "$(COMPAT_OUT)/integers"
+	"$(COMPAT_OUT)/integers" > "$(COMPAT_OUT)/lispect.out"
+	cmp "$(COMPAT_OUT)/sbcl.out" "$(COMPAT_OUT)/lispect.out"
+
+# Stateful Common Lisp evaluation with shared numeric and value operations.
+CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp compiler/sbcl/lists.lisp compiler/sbcl/compiler.lisp \
+           compiler/cl-state.lisp compiler/cl-reader.lisp compiler/cl-eval.lisp \
+           compiler/cl-control.lisp compiler/cl-functions.lisp compiler/cl-data.lisp \
+           compiler/cl-objects.lisp compiler/cl-math.lisp compiler/cl-symbols.lisp \
+           compiler/cl-sequences.lisp compiler/cl-format.lisp compiler/cl-files.lisp
+CL_DRIVER = $(ARM_OUT)/cl-driver
+CL_HEAP = compiler/sbcl/arm64.tags runtime/sbcl/objects.lisp runtime/sbcl/gc.lisp runtime/sbcl/code.lisp runtime/sbcl/layout.lisp
+.PHONY: cl-image test-cl-image test-cl-heap ansi-image-report
+cl-image: $(ARM_OUT)/lispect-cl
+$(CL_DRIVER): $(ARM_OUT)/lispect $(SOURCE) compiler/sbcl/driver.lisp compiler/sbcl/link-runtime.lisp compiler/sbcl/arm-args.lisp bootstrap/native.lisp
+	$(ARM_OUT)/lispect run compiler/sbcl/driver.lisp > "$@.lisp"
+	$(ARM_OUT)/lispect build --arm64 "$@.lisp" -o "$@"
+$(ARM_OUT)/cl-image.lisp: $(ARM_OUT)/lispect $(SOURCE) $(CL_IMAGE) $(DIALECT_RUNTIME) compiler/sbcl/driver.lisp
+	$(ARM_OUT)/lispect run compiler/sbcl/driver.lisp --image $(CL_IMAGE) > "$@.tmp"
+	mv "$@.tmp" "$@"
+$(ARM_OUT)/lispect-cl: $(CL_DRIVER) $(ARM_OUT)/cl-image.lisp $(CL_HEAP) $(wildcard runtime/*.lisp)
+	@set -eu; work=$$(mktemp -d "$(ARM_OUT)/cl-build.XXXXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT; \
+	"$(CL_DRIVER)" build "$$work" "$(ARM_OUT)/cl-image.lisp"; \
+	codesign --verify --strict "$$work/first"; mv "$$work/first" "$@"
+test-cl-heap: $(CL_DRIVER) $(CL_HEAP) tests/cl-heap.lisp
+	@set -eu; work=$$(mktemp -d "$(ARM_OUT)/cl-heap.XXXXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT; \
+	"$(CL_DRIVER)" build "$$work" tests/cl-heap.lisp; \
+	"$$work/first"; LISPECT_GC_STRESS=1 "$$work/first"
+test-cl-image: cl-image test-cl-heap
+	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"
+	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
+ansi-image-report: cl-image
+	cd "$(ANSI_ROOT)" && "$(abspath $(ARM_OUT))/lispect-cl" --continue-load --require-true doit.lsp
+
+# SBCL sources are needed only for regeneration and for the differential
+# tests. A normal image build uses the checked-in Lispect translation.
+SBCL_SOURCE ?= target/sbcl-port/sbcl
+SBCL_WORK ?= target/sbcl-port
+SBCL_TOOL = $(ARM_OUT)/lispect-sbcl
+SBCL_TRANSLATION = compiler/sbcl/generated.lisp
+.PHONY: sbcl-port sync-sbcl-port check-sbcl-port test-sbcl-port benchmark-sbcl-port
+sbcl-port: cl-image $(SBCL_TOOL)
+$(SBCL_TOOL): $(ARM_OUT)/lispect $(SOURCE) compiler/emacs-core.lisp compiler/sbcl/convert.lisp compiler/sbcl/unicode.lisp compiler/sbcl/program.lisp compiler/sbcl/unbox.lisp
+	sed '$$d' $(SOURCE) > $(ARM_OUT)/sbcl-convert.lisp
+	sed '/^(defun cc-rank /,$$d' compiler/emacs-core.lisp >> $(ARM_OUT)/sbcl-convert.lisp
+	cat compiler/sbcl/unicode.lisp compiler/sbcl/program.lisp compiler/sbcl/unbox.lisp compiler/sbcl/convert.lisp >> $(ARM_OUT)/sbcl-convert.lisp
+	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/sbcl-convert.lisp -o $@
+
+# Generate into the build directory and publish only a checked translation.
+.PHONY: generate-sbcl-port
+generate-sbcl-port: $(SBCL_TOOL) $(CL_DRIVER)
+	cd "$(SBCL_SOURCE)" && shasum -a 256 -c "$(CURDIR)/compiler/sbcl/inputs.sha256"
+	mkdir -p "$(SBCL_WORK)"
+	$(SBCL_TOOL) --tags "$(abspath $(SBCL_SOURCE))/src" > "$(SBCL_WORK)/arm64.tags"
+	$(SBCL_TOOL) "$(abspath $(SBCL_SOURCE))/src" > "$(SBCL_WORK)/generated.lisp"
+	$(ARM_OUT)/lispect run compiler/sbcl/driver.lisp --image $(subst $(SBCL_TRANSLATION),$(SBCL_WORK)/generated.lisp,$(CL_IMAGE)) > "$(SBCL_WORK)/validation.lisp"
+	$(CL_DRIVER) words "$(SBCL_WORK)/validation.lisp" > /dev/null
+sync-sbcl-port: generate-sbcl-port
+	cp "$(SBCL_WORK)/arm64.tags" compiler/sbcl/arm64.tags
+	cp "$(SBCL_WORK)/generated.lisp" $(SBCL_TRANSLATION)
+check-sbcl-port: generate-sbcl-port
+	cmp "$(SBCL_WORK)/arm64.tags" compiler/sbcl/arm64.tags
+	cmp "$(SBCL_WORK)/generated.lisp" $(SBCL_TRANSLATION)
+test-sbcl-port: test-cl-image check-sbcl-port
+	sbcl --noinform --no-userinit --no-sysinit --non-interactive --eval '(setq *print-pretty* nil)' --load tests/sbcl-port.cl > "$(SBCL_WORK)/expected.txt"
+	$(ARM_OUT)/lispect-cl tests/sbcl-port.cl > "$(SBCL_WORK)/actual.txt"
+	cmp "$(SBCL_WORK)/expected.txt" "$(SBCL_WORK)/actual.txt"
+	$(ARM_OUT)/lispect run tests/sbcl-port.lisp "$(abspath $(SBCL_TOOL))" "$(abspath $(SBCL_SOURCE))/src" "$(abspath $(ARM_OUT))/lispect-cl"
+.PHONY: sbcl-program
+SBCL_PROGRAM ?= $(SBCL_WORK)/suite.cl
+SBCL_APP ?= $(SBCL_WORK)/suite
+$(SBCL_WORK)/suite.cl: bench/sbcl/workloads.cl bench/sbcl/entry.cl
+	mkdir -p "$(SBCL_WORK)"
+	cat $^ > "$@"
+
+sbcl-program: sbcl-port $(SBCL_PROGRAM)
+	@test "$(abspath $(SBCL_PROGRAM))" != "$(abspath $(SBCL_APP))"
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	work=$$(mktemp -d "$(SBCL_WORK)/compiled.XXXXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT; \
+	$(SBCL_TOOL) --program $(ARM_OUT)/cl-image.lisp "$(SBCL_PROGRAM)" > "$$work/compiled.lisp"; \
+	$(CL_DRIVER) build "$$work" "$$work/compiled.lisp"; \
+	mv "$$work/first" "$(SBCL_APP)"
+
+# A private timing build extends the service table only in the test driver.
+# The timed regions in both runtimes contain only calls and checksum adds.
+benchmark-sbcl-port: sbcl-port
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	work=$$(mktemp -d "$(abspath $(SBCL_WORK))/timer.XXXXXXXX"); \
+	$(ARM_OUT)/lispect run compiler/sbcl/driver.lisp --timer > "$$work/driver.lisp"; \
+	$(ARM_OUT)/lispect build --arm64 "$$work/driver.lisp" -o "$$work/driver"; \
+	cat bench/sbcl/workloads.cl bench/sbcl/calls.cl > "$$work/jobs.cl"; \
+	$(SBCL_TOOL) --library $(ARM_OUT)/cl-image.lisp "$$work/jobs.cl" > "$$work/jobs.lisp"; \
+	cat bench/sbcl/steady.lisp >> "$$work/jobs.lisp"; \
+	"$$work/driver" build "$$work" "$$work/jobs.lisp"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive \
+	  --eval '(multiple-value-bind (file warnings fail) (compile-file "bench/sbcl/workloads.cl" :output-file (second sb-ext:*posix-argv*)) (declare (ignore warnings)) (assert (and file (not fail))))' \
+	  --end-toplevel-options "$$work/suite.fasl" >"$$work/compile.log"; \
+	printf 'workload\tengine\ttrial\trepetitions\telapsed_ns\tchecksum\n' > "$$work/times.tsv"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive \
+	  --load "$$work/suite.fasl" --load bench/sbcl/steady.cl >>"$$work/times.tsv"; \
+	"$$work/first" aot >>"$$work/times.tsv"; \
+	"$$work/first" image >>"$$work/times.tsv"; \
+	$(ARM_OUT)/lispect run bench/sbcl/compare.lisp "$$work/times.tsv"; \
+	cp "$$work/times.tsv" "$(SBCL_WORK)/times.tsv"

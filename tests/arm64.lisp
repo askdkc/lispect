@@ -77,6 +77,21 @@
     (defun series ((v i64)) i64
       (if (< v 3) v (- (series (- v 1)) (series (- v 2)))))
     (print (series -3)) (print (series 18))")
+  (a-differential "
+    (defun recur ((a i64) (b i64)) i64 (if (= b 0) a (recur b (rem a b))))
+    (print (fold (i -160 199) (v 21) (+ v (rem i 13) (rem i -8))))
+    (print (fold (i -93 107) (v -1) (+ v (recur i 0) (recur -9223372036854775808 i))))
+    (print (fold (i 0 2000) (v 0) (+ v (recur (recur (+ i 7200) 1260) 840))))
+    (print (fold (i 2 91) (v -5) (+ (rem v -1) (recur v i))))")
+  ; Many independent constants force scalar register allocation to retry.
+  (a-differential "
+    (print (fold (i 0 1503) (a 0)
+      (let ((j (rem i 13)))
+        (+ a (logand (shr (if (< (shr j 2) 2)
+                            (if (< (shr j 2) 1) 22518354623922252 281835758354501)
+                            (if (< (shr j 2) 3) 7434429119103827969 35486))
+                         (* (logand j 3) 16)) 65535)))))")
+  (a-pair "(print (fold (i 0 4) (a 0) (+ a (if (= i 0) 7 (rem 4 i)))))")
   (t-section "non-total steps and effects stay on the original path")
   (a-pair "(print (fold (i 0 4) (a 0) (+ a (if (= i 0) 7 (/ 4 i)))))")
   (a-pair "(print (fold (i 0 3) (a 0) (progn (print i) (+ a i))))")

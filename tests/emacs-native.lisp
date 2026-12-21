@@ -6,12 +6,13 @@
 (defun nt-build ((source str)) unit
   (let ((cmd (node (arg 0))))
     (push! cmd (node "eln-strict")) (push! cmd (node source)) (push! cmd (node (arg 1)))
+    (when (> (argc) 2) (push! cmd (node (cat "--emacs=" (arg 2)))))
     (nt-run cmd) (assert true)))
 (defun nt-check ((src str) (expr str)) unit
   (nt-build src)
   (let ((outputs (node "")))
     (fold (i 0 2) (unused 0)
-      (let ((cmd (node "emacs")))
+      (let ((cmd (node (if (> (argc) 2) (arg 2) "emacs"))))
         (push! cmd (node "-Q")) (push! cmd (node "--batch")) (push! cmd (node "--eval"))
         (push! cmd (node (cat "(progn (require 'cl-lib) (defvar lp-special 100)
           (let* ((file (expand-file-name (pop command-line-args-left)))
@@ -36,6 +37,13 @@
     (unless (= (tag (at outputs 0)) (tag (at outputs 1)))
       (error (join outputs "\n")))
     (print (cat src " passed"))))
+; Empty output and a failed probe must both fail closed.
+(let ((cmd (node (arg 0))))
+  (push! cmd (node "abi"))
+  (push! cmd (node "--emacs=/usr/bin/true"))
+  (assert (/= (tag (run-process cmd "")) "0"))
+  (set-at! cmd 1 (node "--emacs=/usr/bin/false"))
+  (assert (/= (tag (run-process cmd "")) "0")))
 (nt-check "tests/emacs-native.el"
   "(let* ((hi most-positive-fixnum) (lo most-negative-fixnum)
           (closures (lp-closures 4)) (old (symbol-function 'lp-sub)))
