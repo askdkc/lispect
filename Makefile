@@ -208,6 +208,13 @@ selfhost-arm64: check-kernel
 test-arm64: arm64 check-kernel
 	$(call run_suite,tests/harness.lisp tests/arm64.lisp,$(ARM_OUT)/lispect)
 
+.PHONY: mlx
+mlx: check-kernel target/mlx/lispect
+target/mlx/lispect: compiler/lispect.lisp compiler/lispect.h bootstrap/seed.c
+	mkdir -p target/mlx
+	clang -std=c11 -O1 -Icompiler bootstrap/seed.c -o target/mlx/seed
+	target/mlx/seed build compiler/lispect.lisp -o $@
+
 .PHONY: check-repl-source sync-repl
 check-kernel: check-repl-source
 check-repl-source:

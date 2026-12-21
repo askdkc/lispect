@@ -29,6 +29,10 @@ struct Object {
     size_t bytes, len, capacity, textlen;
     V label, *items;
     Code code;
+#ifdef LISPECT_MLX
+    void *payload;
+    void (*release)(void *);
+#endif
     char data[];
 };
 static V num(int64_t n) { return (V){.n = n}; }
@@ -143,6 +147,9 @@ static V p_gc(void) {
             *p = o->next;
             used -= o->bytes;
             live--;
+#ifdef LISPECT_MLX
+            if (o->release) o->release(o->payload);
+#endif
             free(o->items);
             free(o);
         }
@@ -163,7 +170,7 @@ static Object *alloc_obj(size_t extra) {
     if (extra > SIZE_MAX - sizeof(Object))
         die("object too large");
     size_t n = sizeof(Object) + extra;
-    Object *o = calloc(1, n);
+    Object *o = (Object *)calloc(1, n);
     if (!o)
         die("out of memory");
     o->textlen = extra ? extra - 1 : 0;
@@ -197,7 +204,7 @@ static V p_push(V x, V v) {
         size_t cap = o->capacity ? o->capacity * 2 : 4;
         if (cap <= o->capacity || cap > SIZE_MAX / sizeof(V))
             die("node too large");
-        V *a = realloc(o->items, cap * sizeof(V));
+        V *a = (V *)realloc(o->items, cap * sizeof(V));
         if (!a)
             die("out of memory");
         o->items = a;
@@ -408,7 +415,7 @@ static V p_read(V path) {
     if (!f)
         die("cannot open input");
     size_t n = 0, cap = 4096;
-    char *s = malloc(cap);
+    char *s = (char *)malloc(cap);
     if (!s)
         die("out of memory");
     for (;;) {
@@ -421,7 +428,7 @@ static V p_read(V path) {
         if (cap > SIZE_MAX / 2)
             die("input too large");
         cap *= 2;
-        s = realloc(s, cap);
+        s = (char *)realloc(s, cap);
         if (!s)
             die("out of memory");
     }

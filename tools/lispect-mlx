@@ -1,0 +1,32 @@
+#!/bin/sh
+# Build an Apple-silicon executable with the optional MLX runtime.
+set -eu
+root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
+compiler=${LISPECT_MLX_COMPILER:-$root/target/mlx/lispect}
+export LISPECT_RUNTIME_DIR="$root/compiler"
+if [ "$#" = 2 ] && [ "$1" = check ]; then
+    exec "$compiler" check-mlx "$2"
+fi
+if [ "$#" != 4 ] || [ "$1" != build ] || [ "$3" != -o ] || [ "$2" = "$4" ]; then
+    echo 'usage: lispect-mlx check FILE | build FILE -o EXECUTABLE' >&2
+    exit 2
+fi
+src=$2
+dest=$4
+if [ -d "$dest" ] || [ "$src" -ef "$dest" ]; then
+    echo 'invalid output path' >&2
+    exit 2
+fi
+mlx=${LISPECT_MLX_DIR:-/opt/homebrew/opt/mlx}
+brew=${HOMEBREW_PREFIX:-/opt/homebrew}
+work=$(mktemp -d "$(dirname "$dest")/.lispect-mlx.XXXXXX")
+trap 'rm -f "$work/main.cpp" "$work/jpeg.c" "$work/jpeg.o" "$work/program"; rmdir "$work"' EXIT
+"$compiler" emit-mlx "$src" > "$work/main.cpp"
+"$compiler" emit-c --shared "$root/compiler/jpeg.lisp" > "$work/jpeg.c"
+clang -O3 -flto -arch arm64 -std=c11 -I"$root/compiler" -c "$work/jpeg.c" -o "$work/jpeg.o"
+clang++ -std=c++20 -O3 -flto -arch arm64 -I"$root/compiler" -I"$mlx/include" \
+    -I"$brew/opt/jpeg-turbo/include" -I"$brew/opt/json-c/include" -include lispect-mlx.h \
+    "$work/main.cpp" "$work/jpeg.o" "$brew/opt/jpeg-turbo/lib/libturbojpeg.a" \
+    "$brew/opt/json-c/lib/libjson-c.a" -L"$mlx/lib" -Wl,-rpath,"${LISPECT_MLX_RPATH:-$mlx/lib}" \
+    -lmlx -o "$work/program"
+mv -f "$work/program" "$dest"
