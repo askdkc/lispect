@@ -4,6 +4,62 @@
   (let ((path (t-path name)))
     (t-write path (cat3 "#!/bin/sh\nset -eu\n" body "\n"))
     (t-ok (run-process (t-with (t-args "chmod" "700") path) "")) (progn0)))
+(defun t-agent-input ((args str) (draft str)) node
+  (let ((cmd (two "env" (node (cat "PATH=" (arg 1))) (node (arg 0)))))
+    (each (t-command args) (lambda ((x node)) unit (push! cmd x)))
+    (run-process cmd draft)))
+(defun test-reason-agent () unit
+  ; At this point the isolated PATH contains only timeout and ACL2.
+  (t-section "existing agent receives the draft request and checks without a model")
+  (let ((start (t-ok (t-isolated "--json reasoning 2+2?"))))
+    (t-has start "\"action\":\"draft\"")
+    (t-has start "2+2?")
+    (t-has start "(premise ")
+    (t-has start "lispect --json reasoning --prover acl2 --loops 1 --round 0 -"))
+  (let* ((wrong "(answer \"five\" (= (+ 2 2) 5) (premise \"one plus one\" (= (+ 1 1) 2)))")
+         (fixed "(answer \"four\" (= (+ 2 2) 4)\n (premise \"one plus one\" (= (+ 1 1) 2)))")
+         (r (t-agent-input "--json reasoning -" wrong)) (out (get r 0)))
+    (t-fail r "E_PROOF")
+    (t-has out "\"action\":\"revise\"")
+    (t-has out "\"name\":\"premise 1\",\"status\":\"proved\"")
+    (t-has out "\"name\":\"conclusion\",\"status\":\"unproved\"")
+    (t-has out "lispect --json reasoning --prover acl2 --loops 1 --round 1 -")
+    (let ((final (t-ok (t-agent-input "--json reasoning --prover acl2 --loops 1 --round 1 -" fixed))))
+      (t-has final "\"action\":\"finish\"")
+      (t-has final "\"answer\":\"four\"")
+      (t-has final "\"ok\":true")
+      (assert (not (repl-contains final "next_command"))))
+    (t-has (t-ok (t-agent-input "reasoning" fixed)) "lispect reasoning --prover acl2 --loops 1 --round 1 -")
+    (t-equal (t-ok (t-agent-input "reasoning --round 1 -" fixed)) "four\n")
+    (let ((failed (t-agent-input "--json reasoning --round 1 -" wrong)))
+      (t-fail failed "E_PROOF")
+      (t-has (get failed 0) "\"action\":\"finish\"")
+      (t-has (get failed 0) "\"ok\":false"))
+    (fold (i 0 6) (k 0)
+      (let ((reply (t-ok (t-agent-input (cat3 "--json reasoning --loops 5 --round " (decimal i) " -") fixed))))
+        (if (= i 5) (t-has reply "\"action\":\"finish\"")
+          (t-has reply (cat3 "--loops 5 --round " (decimal (+ i 1)) " -")))) 0)
+    (t-fail (t-agent-input "reasoning --round 2 -" fixed) "E_USAGE")
+    (t-fail (t-agent-input "reasoning --round 0 --round 0 -" fixed) "E_USAGE")
+    (t-fail (t-agent-input "reasoning --round 1 --model m -" fixed) "E_USAGE")
+    (t-fail (t-agent-input "reasoning --loops 0 -" fixed) "E_USAGE")
+    (t-fail (t-agent-input "reasoning --loops 6 -" fixed) "E_USAGE")
+    (t-fail (t-agent-input "reasoning -" "") "E_USAGE")
+    (let ((bad (t-agent-input "--json reasoning -" "(answer")))
+      (t-fail bad "E_RESPONSE")
+      (t-has (get bad 0) "\"action\":\"revise\"")
+      (t-has (get bad 0) "\"status\":\"invalid\"")))
+  (t-section "OpenCode is opt-in and uses the chosen provider")
+  (t-reason-exe "opencode" "
+    test \"$*\" = '--standalone run --agent plan --title Lispect reasoning --model provider/example'
+    case $(/bin/cat) in
+      *'Revision 1'*'conclusion [proved]'*) answer=reviewed ;;
+      *) answer=draft ;;
+    esac
+    echo \"(answer \\\"$answer\\\" (= (+ 2 2) 4) (premise \\\"sum\\\" (= (+ 2 2) 4)))\"")
+  (t-equal (t-ok (t-isolated "reasoning --opencode provider/example q")) "reviewed\n")
+  (t-fail (t-isolated "reasoning --model m --opencode provider/example q") "E_USAGE")
+  (progn0))
 (defun test-reasoning () unit
   (t-section "reasoning checks every premise and rechecks each revision")
   (t-reason-exe "timeout" "shift; exec \"$@\"")
@@ -14,6 +70,7 @@
       *'(equal (+ 2 2) 4)'*|*'(equal (+ 1 1) 2)'*) echo 'Q.E.D.'; echo ' LISPECT-GOAL' ;;
       *) exit 2 ;;
     esac")
+  (test-reason-agent)
   (t-reason-exe "model" "
     input=$(/bin/cat)
     case $input in

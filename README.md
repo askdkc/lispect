@@ -34,23 +34,25 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
-## Revise an AI answer with ACL2 or Lean
+## Revise an answer with your current agent
 
-The source build includes `lispect reasoning`. It checks each listed premise
-and the conclusion, sends the results to the model for revision, and checks
-the revised answer again. The default is one revision. Use `--loops 1`
-through `--loops 5` to choose the count.
+Ask the agent already in your chat to use `$lispect-reasoning`. It writes
+the draft and revisions. Lispect checks each listed premise and conclusion
+locally with ACL2 (default) or Lean 4. The default needs `timeout` and a
+prover. It makes no model calls and needs no API key.
 
-With an Ollama model, `timeout` and either ACL2 (default) or Lean 4 on PATH, try
+An agent can submit its draft directly and follow the returned instruction.
 
 ```sh
-target/arm64/lispect reasoning --model qwen3:1.7b 'Is x + 1 greater than x for every integer x?'
-target/arm64/lispect --json reasoning --model qwen3:1.7b --prover lean --loops 3 'What is 2 + 2?'
+target/arm64/lispect --json reasoning - <<'DRAFT'
+(answer "Four." (= (+ 2 2) 4) (premise "Doubling two gives four." (= (* 2 2) 4)))
+DRAFT
 ```
 
-Proofs cover the submitted integer and propositional formulas. Review the
-text for missing premises and mismatches. Unverified claims in the final
-answer give exit status 1. See the [model protocol and examples](docs/reasoning.md).
+Use `--loops 1` through `--loops 5` to choose the number of revisions.
+The default is one. Proofs cover the listed formulas. The agent must check
+for missing premises and mismatches with the text. See the [agent skill,
+revision protocol and optional Ollama and OpenCode integrations](docs/reasoning.md).
 
 ## Emacs core experiment
 

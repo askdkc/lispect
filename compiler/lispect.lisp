@@ -5498,12 +5498,14 @@
     (require (= (tag r) "0")
       (cat4 "E_MODEL: " (get cmd 1) " failed, exit " (tag r)))
     (require (<= (bytes (get r 0)) 65536) "E_MODEL: response exceeds 64 KiB")
-    ; Small models sometimes repeat the final delimiter. Remove only one
-    ; unmatched trailing close. Never invent missing content or skip a form.
-    (let* ((s (repl-trim (get r 0))) (end (bytes s)) (scan-result (repl-scan s)))
-      (if (and (> end 0) (= (byte-at s (- end 1)) 41) (= (get scan-result 0) "-1")
-               (= (get scan-result 1) ""))
-        (slice s 0 (- end 1)) s))))
+    (reason-response (get r 0))))
+(defun reason-response ((raw str)) str
+  ; Small models sometimes repeat the final delimiter. Remove only one
+  ; unmatched trailing close. Never invent missing content or skip a form.
+  (let* ((s (repl-trim raw)) (end (bytes s)) (scan-result (repl-scan s)))
+    (if (and (> end 0) (= (byte-at s (- end 1)) 41) (= (get scan-result 0) "-1")
+             (= (get scan-result 1) ""))
+      (slice s 0 (- end 1)) s)))
 
 (defun reason-loop ((cmd node) (question str) (loops i64) (prover str) (json bool)) unit
   (let ((draft (node "")) (feedback (node "")) (history (node "")) (last (node "")))
@@ -5525,18 +5527,66 @@
     (require (/= (tag last) "invalid") "E_MODEL: invalid final response")
     (require (= (tag last) "proved") "E_PROOF: final answer has unverified claims")))
 
+; The calling agent owns the conversation. A turn reads one draft, checks
+; it locally and gives the caller the exact command for the next turn.
+; Only validated flags and counters can enter that command.
+(defun reason-next ((prover str) (loops i64) (round i64) (json bool)) str
+  (cat4 (if json "lispect --json" "lispect") " reasoning --prover " prover
+        (cat4 " --loops " (decimal loops) " --round " (cat (decimal round) " -"))))
+(defun reason-agent-request ((question str) (loops i64) (prover str) (json bool)) unit
+  (let ((request (cat (reason-prompt question "" "" 0)
+                      "As the current agent, submit the expression to Lispect via stdin. Follow each revision request, then present the final answer and disclose any unverified claims.\n"))
+        (cmd (reason-next prover loops 0 json)))
+    (if json
+      (print (cat4 "{\"action\":\"draft\",\"request\":" (dialect-literal request)
+                   ",\"next_command\":" (cat (dialect-literal cmd) "}")))
+      (progn (write request) (print (cat "Submit the draft on stdin to " cmd))))))
+(defun reason-agent-turn ((raw str) (round i64) (loops i64) (prover str) (json bool)) unit
+  (require (/= (repl-trim raw) "") "E_USAGE: expected an (answer ...) on stdin")
+  (require (<= (bytes raw) 65536) "E_RESPONSE: response exceeds 64 KiB")
+  (let* ((report (reason-review (reason-response raw) prover))
+         (ok (= (tag report) "proved")) (done (= round loops))
+         (cmd (reason-next prover loops (+ round 1) json))
+         (request (cond
+           ((= (tag report) "invalid") "Repair the response format. Use (answer \"text\" CONCLUSION (premise \"claim\" FORMULA) ...).")
+           (ok "Review the text for missing premises and mismatched formulas. Polish the answer.")
+           (else "Correct the flagged claims and their formulas. Keep unverifiable assumptions explicit as unknown. Review the answer for omissions."))))
+    (if json
+      (let ((parts (node "")))
+        (put parts (cat3 "{\"prover\":\"" prover "\",\"scope\":\"listed_formulas\""))
+        (put parts (cat ",\"ok\":" (if ok "true" "false")))
+        (put parts (cat ",\"loops\":" (decimal loops)))
+        (if done (put parts ",\"action\":\"finish\"")
+          (progn
+            (put parts (cat ",\"action\":\"revise\",\"request\":" (dialect-literal request)))
+            (put parts (cat ",\"next_command\":" (dialect-literal cmd)))))
+        (put parts (cat3 ",\"rounds\":[" (reason-json round report) "]}"))
+        (print (join parts "")))
+      (progn
+        (console "stderr" (cat4 (cat3 prover " round " (decimal round))
+                                 " (listed formulas only)\n" (reason-feedback (at report 1)) "\n"))
+        (if done
+          (when (/= (tag report) "invalid") (print (get report 0)))
+          (progn (print request) (print (cat "Submit the full revision on stdin to " cmd))))))
+    (require (/= (tag report) "invalid") "E_RESPONSE: invalid agent response")
+    (require ok "E_PROOF: this draft has unverified claims")))
+
 (defun reason-help () unit
-  (print "lispect [--json] reasoning (--model NAME | --model-command EXE) [--loops 1..5] [--prover acl2|lean] QUESTION|-")
-  (print "Use Ollama or a stdin/stdout model adapter. Defaults to one revision and ACL2. Requires timeout.")
-  (print "Only the listed formulas are checked. Review coverage and correspondence to the text."))
+  (print "lispect [--json] reasoning [--loops 1..5] [--prover acl2|lean] [--round N] [QUESTION|-]")
+  (print "Default: your current agent writes the answer. A question returns drafting instructions.")
+  (print "Submit (answer \"text\" CONCLUSION (premise \"claim\" FORMULA) ...) on stdin with -.")
+  (print "Round 0 is the draft. Follow the returned command for each revision (default 1).")
+  (print "Only the listed formulas are checked. Requires timeout and ACL2 (default) or Lean.")
+  (print "Optional generation: --model OLLAMA_NAME | --opencode PROVIDER/MODEL | --model-command EXE"))
 (defun reason-command ((start i64) (json bool)) unit
   (let ((index (node (decimal start))) (cmd (one "timeout" (node "300")))
-        (loops (node "")) (prover (node "")) (question (node "")))
+        (loops (node "")) (prover (node "")) (question (node "")) (round (node "")))
     (while (< (pos index) (argc))
       (let ((flag (arg (pos index))))
         (move index (+ (pos index) 1))
         (cond
-          ((or (= flag "--loops") (= flag "--prover") (= flag "--model") (= flag "--model-command"))
+          ((or (= flag "--loops") (= flag "--round") (= flag "--prover")
+               (= flag "--model") (= flag "--opencode") (= flag "--model-command"))
            (require (< (pos index) (argc)) (cat "E_USAGE: missing value for " flag))
            (let ((v (arg (pos index))))
              (move index (+ (pos index) 1))
@@ -5545,23 +5595,43 @@
                 (require (and (not (found loops)) (= (bytes v) 1) (>= (peek v 0) 49) (<= (peek v 0) 53))
                          "E_USAGE: expected one --loops value from 1 to 5")
                 (set-tag! loops v))
+               ((= flag "--round")
+                (require (and (not (found round)) (= (bytes v) 1) (>= (peek v 0) 48) (<= (peek v 0) 53))
+                         "E_USAGE: expected one --round value from 0 to --loops")
+                (set-tag! round v))
                ((= flag "--prover")
                 (require (and (not (found prover)) (or (= v "acl2") (= v "lean")))
                          "E_USAGE: expected one --prover acl2 or lean")
                 (set-tag! prover v))
                (else
                 (require (and (= (size cmd) 1) (/= v "") (not (begins v "-"))) "E_USAGE: expected one model")
-                (when (= flag "--model") (put cmd "ollama") (put cmd "run"))
-                (put cmd v)
-                (when (= flag "--model") (put cmd "--hidethinking"))))))
+                (cond ((= flag "--model")
+                       (put cmd "ollama") (put cmd "run") (put cmd v) (put cmd "--hidethinking"))
+                      ((= flag "--opencode")
+                       (put cmd "opencode") (put cmd "--standalone") (put cmd "run")
+                       (put cmd "--agent") (put cmd "plan") (put cmd "--title") (put cmd "Lispect reasoning")
+                       (put cmd "--model") (put cmd v))
+                      (else (put cmd v)))))))
           (else
            (require (and (not (found question)) (or (= flag "-") (not (begins flag "-"))) (/= flag ""))
                     "E_USAGE: expected one question or -")
            (set-tag! question flag)))))
-    (require (> (size cmd) 1) "E_USAGE: specify --model NAME or --model-command EXE")
-    (let ((s (if (= (tag question) "-") (read-file "-") (tag question))))
-      (require (/= (repl-trim s) "") "E_USAGE: expected a nonempty question or -")
-      (reason-loop cmd s (if (found loops) (pos loops) 1) (if (found prover) (tag prover) "acl2") json))))
+    (let* ((n (if (found loops) (pos loops) 1)) (i (if (found round) (pos round) 0))
+           (backend (if (found prover) (tag prover) "acl2")) (q (tag question)))
+      (require (<= i n) "E_USAGE: --round exceeds --loops")
+      (cond
+        ((> (size cmd) 1)
+         (require (not (found round)) "E_USAGE: --round is for the current agent only")
+         (let ((s (if (= q "-") (read-file "-") q)))
+           (require (/= (repl-trim s) "") "E_USAGE: expected a nonempty question or -")
+           (reason-loop cmd s n backend json)))
+        ((or (= q "-") (and (= q "") (/= (console "tty" "") "yes")))
+         (reason-agent-turn (read-file "-") i n backend json))
+        ((begins (repl-trim q) "(answer") (reason-agent-turn q i n backend json))
+        ((and (= q "") (not (found round))) (reason-help))
+        (else
+         (require (and (not (found round)) (/= (repl-trim q) "")) "E_USAGE: submit the answer with -")
+         (reason-agent-request q n backend json))))))
 ; END REASONING
 (defun compiler-command? ((op str)) bool
   (or (= op "translate") (= op "check") (= op "describe") (= op "eval") (= op "verify") (= op "build")

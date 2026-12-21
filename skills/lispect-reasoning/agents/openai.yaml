@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lispect Reasoning"
+  short_description: "Check premises and revise answers with Lispect"
+  default_prompt: "Use $lispect-reasoning to check the premises and revise my answer."
