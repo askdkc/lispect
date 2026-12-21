@@ -69,6 +69,60 @@ The final turn prints the answer. JSON mode returns one round per submission.
 signals the last turn. A malformed submission produces `E_RESPONSE`.
 Missing executables and usage errors can stop a turn before any report.
 
+## Detect missing information
+
+An agent can mark a public factual claim in place of a formula. The
+subject and field identify what to look up. Include relevant scope such as
+a version, effective date, jurisdiction or time zone. Leave the last value
+as the symbol `unknown` if no candidate value is known.
+
+```lisp
+(answer "Python 3.12.0 was released on October 3, 2023."
+  (fact "Python 3.12.0" "release date" "2023-10-03")
+  (premise "Check the release date." (fact "Python 3.12.0" "release date" unknown)))
+```
+
+Submit the expression on stdin. For each unresolved public fact,
+`rounds[0].signals` supplies a `web_search` suggestion. Both checks above
+produce the same query. A caller can deduplicate it before searching.
+
+```json
+{"kind":"web_search","target":"conclusion","reason":"missing_evidence","query":"Python 3.12.0 release date"}
+```
+
+Lispect never browses by itself in agent mode. The agent reviews the query
+for privacy, finds a primary source, checks its scope, and records the
+observed value separately. For example, the [Python release page](https://www.python.org/downloads/release/python-3120/)
+gives this observation for a file named `sources.lisp`.
+
+```lisp
+(source "Python 3.12.0" "release date" "2023-10-02" "https://www.python.org/downloads/release/python-3120/")
+```
+
+Run `lispect --json reasoning --evidence sources.lisp -` on the **original**
+draft to see the discrepancy. This compares the same round again. After
+revising, pass the file again with `--round 1`. Paths never appear in
+`next_command`. Evidence files apply only to agent submissions. Optional
+model runners can emit signals, but do not read evidence files.
+
+| Check status | Signal and handling |
+| --- | --- |
+| `missing_evidence` | `web_search` for the subject and field, excluding the proposed value |
+| `source_conflict` | `web_search` to resolve disagreeing observations. All observations are retained |
+| `value_available` | Use the observed value to fill the missing field after review |
+| `source_mismatch` | Review the discrepancy against the original source |
+| `source_match` | The supplied strings agree |
+| `unknown` | `needs_context` with no query. Use this for private or underspecified claims |
+
+Proof failures, timeouts and unsupported operators do not trigger searches.
+Each evidence field must be a nonempty single-line string of up to 512
+bytes. Evidence files may contain multiple source forms up to 64 KiB total.
+Lispect compares strings exactly, so use the same units, time zone and
+date format on both sides. It checks the HTTPS prefix and **does not
+authenticate the publisher or verify the page contents**. A source match
+cannot produce `proved`. Drafts containing empirical claims retain
+`ok: false` and exit 1, even when the observations agree.
+
 ## Optional model providers
 
 If you want Lispect to run the whole loop in one command, explicitly

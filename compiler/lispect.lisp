@@ -5418,6 +5418,45 @@
 ; draft can still receive feedback and use the remaining revision budget.
 (defun reason-string? ((x node)) bool
   (and (= (tag x) "\"") (/= (repl-trim (get x 0)) "")))
+; Public facts are scoped by the exact subject and field. The caller
+; supplies observations separately. Neither agreement nor a URL is proof.
+(defun reason-field? ((x node)) bool
+  (and (reason-string? x) (<= (bytes (get x 0)) 512)
+       (fold (i 0 (bytes (get x 0))) (ok true) (and ok (>= (byte-at (get x 0) i) 32)))))
+(defun reason-fields? ((x node)) bool
+  (and (reason-field? (at x 1)) (reason-field? (at x 2))
+       (or (reason-field? (at x 3)) (and (= (head x) "fact") (= (get x 3) "unknown")))))
+(defun reason-field ((x node) (i i64)) str (get (at x i) 0))
+(defun reason-validate-fact ((x node)) unit
+  (when (= (head x) "fact")
+    (require (and (= (size x) 4) (reason-fields? x))
+             "expected (fact \"public subject\" \"field\" \"value\")")))
+(defun reason-evidence ((path str)) node
+  (let ((s (read-file path)))
+    (require (<= (bytes s) 65536) "E_EVIDENCE: evidence exceeds 64 KiB")
+    (let ((rows (read-all s)))
+      (each rows (lambda ((row node)) unit
+        (require (and (= (head row) "source") (= (size row) 5) (reason-fields? row)
+                      (reason-field? (at row 4)) (begins (reason-field row 4) "https://")
+                      (> (bytes (reason-field row 4)) 8))
+                 "E_EVIDENCE: expected (source \"subject\" \"field\" \"value\" \"https://...\")")))
+      rows)))
+(defun reason-compare ((fact node) (rows node) (matches node)) str
+  (let ((subject (reason-field fact 1)) (field (reason-field fact 2)))
+    (each rows (lambda ((row node)) unit
+      (when (and (= (reason-field row 1) subject) (= (reason-field row 2) field))
+        (push! matches row))))
+    (let ((status
+      (cond ((= (size matches) 0) "missing_evidence")
+            ((fold (i 1 (size matches)) (conflict false)
+               (or conflict (/= (reason-field (at matches 0) 3) (reason-field (at matches i) 3)))) "source_conflict")
+            ((= (get fact 3) "unknown") "value_available")
+            ((= (reason-field fact 3) (reason-field (at matches 0) 3)) "source_match")
+            (else "source_mismatch"))))
+      ; Omit the proposed value from the query to avoid leading the search.
+      (when (or (= status "missing_evidence") (= status "source_conflict"))
+        (set-tag! matches (cat3 subject " " field)))
+      status)))
 (defun reason-parse () unit
   (let* ((raw (read-file "-")) (forms (read-all raw)))
     (require (fold (i 0 (bytes raw)) (ok true)
@@ -5427,45 +5466,71 @@
     (let ((draft (at forms 0)))
       (require (and (= (head draft) "answer") (>= (size draft) 4) (<= (size draft) 35)
                     (reason-string? (at draft 1))) "expected answer, conclusion and 1 to 32 premises")
+      (reason-validate-fact (at draft 2))
       (fold (i 3 (size draft)) (k 0)
         (let ((p (at draft i)))
           (require (and (= (head p) "premise") (= (size p) 3) (reason-string? (at p 1)))
-                   "expected (premise \"description\" FORMULA)")) 0)
+                   "expected (premise \"description\" FORMULA)")
+          (reason-validate-fact (at p 2))) 0)
       (progn0))))
 
-; A report holds the answer and an ordered list of checks. The same checks
-; drive the next prompt, the human-readable transcript and JSON output.
-(defun reason-check ((report node) (name str) (claim node) (prover str)) unit
-  (let* ((formula (at claim 2)) (status (reason-prove formula prover)))
+; Each check stores status, claim, printed formula and matching observations.
+; The observations' tag holds the search query when public evidence is missing.
+(defun reason-check ((report node) (name str) (claim node) (prover str) (rows node)) unit
+  (let* ((formula (at claim 2)) (matches (node ""))
+         (status (if (= (head formula) "fact") (reason-compare formula rows matches)
+                   (reason-prove formula prover)))
+         (check (two name (node status) (at (at claim 1) 0))))
     (unless (= status "proved") (set-tag! report "unverified"))
-    (push! (at report 1) (add (two name (node status) (at (at claim 1) 0)) (node (repl-text formula))))))
-(defun reason-review ((draft str) (prover str)) node
+    (put check (repl-text formula))
+    (push! check matches)
+    (push! (at report 1) check)))
+(defun reason-review ((draft str) (prover str) (rows node)) node
   (let ((parsed (run-process (one "" (node "--reasoning-parse")) draft)))
     (if (/= (tag parsed) "0")
       (two "invalid" (node "") (node (cat "Invalid response. " (repl-trim (get parsed 1)))))
       (let* ((answer (at (read-all draft) 0))
              (report (two "proved" (at (at answer 1) 0) (node ""))))
         (fold (i 3 (size answer)) (k 0)
-          (reason-check report (cat "premise " (decimal (- i 2))) (at answer i) prover) 0)
-        (reason-check report "conclusion" answer prover)
+          (reason-check report (cat "premise " (decimal (- i 2))) (at answer i) prover rows) 0)
+        (reason-check report "conclusion" answer prover rows)
         report))))
 (defun reason-feedback ((checks node)) str
   (let ((lines (node "")))
     (each checks (lambda ((c node)) unit
-      (put lines (cat4 (tag c) " [" (get c 0) (cat4 "] " (dialect-literal (get c 1)) " " (get c 2))))))
+      (put lines (cat4 (tag c) " [" (get c 0) (cat4 "] " (dialect-literal (get c 1)) " " (get c 2))))
+      (when (found (at c 3)) (put lines (cat "  web_search " (dialect-literal (get c 3)))))
+      (when (= (get c 0) "unknown") (put lines "  needs_context"))
+      (each (at c 3) (lambda ((row node)) unit
+        (put lines (cat4 "  source " (dialect-literal (reason-field row 3)) " " (reason-field row 4)))))))
     (if (found checks) (tag checks) (join lines "\n"))))
+(defun reason-sources-json ((rows node)) str
+  (let ((items (node "")))
+    (each rows (lambda ((row node)) unit
+      (put items (cat4 "{\"value\":" (dialect-literal (reason-field row 3))
+                       ",\"url\":" (cat (dialect-literal (reason-field row 4)) "}")))))
+    (cat3 ",\"sources\":[" (join items ",") "]")))
 (defun reason-json ((round i64) (report node)) str
-  (let ((parts (node "")) (checks (at report 1)) (items (node "")))
+  (let ((parts (node "")) (checks (at report 1)) (items (node "")) (signals (node "")))
     (put parts (cat3 "{\"round\":" (decimal round) ",\"answer\":"))
     (put parts (dialect-literal (get report 0)))
     (put parts (cat3 ",\"status\":\"" (tag report) "\""))
     (when (found checks) (put parts (cat ",\"error\":" (dialect-literal (tag checks)))))
     (each checks (lambda ((c node)) unit
-      (put items (cat4 (cat3 "{\"name\":\"" (tag c) "\",\"status\":")
-                       (dialect-literal (get c 0))
-                       (cat ",\"claim\":" (dialect-literal (get c 1)))
-                       (cat3 ",\"formula\":" (dialect-literal (get c 2)) "}")))))
-    (put parts (cat3 ",\"checks\":[" (join items ",") "]}"))
+      (let ((rows (at c 3)))
+        (put items (cat4 (cat3 "{\"name\":\"" (tag c) "\",\"status\":")
+                         (dialect-literal (get c 0))
+                         (cat ",\"claim\":" (dialect-literal (get c 1)))
+                         (cat4 ",\"formula\":" (dialect-literal (get c 2))
+                               (if (> (size rows) 0) (reason-sources-json rows) "") "}")))
+        (when (found rows)
+          (put signals (cat4 "{\"kind\":\"web_search\",\"target\":\"" (tag c)
+                             (cat3 "\",\"reason\":\"" (get c 0) "\",\"query\":")
+                             (cat (dialect-literal (tag rows)) "}"))))
+        (when (= (get c 0) "unknown")
+          (put signals (cat3 "{\"kind\":\"needs_context\",\"target\":\"" (tag c) "\"}"))))))
+    (put parts (cat3 ",\"checks\":[" (join items ",") "]"))
+    (put parts (cat3 ",\"signals\":[" (join signals ",") "]}"))
     (join parts "")))
 
 (defun reason-prompt ((question str) (draft str) (feedback str) (round i64)) str
@@ -5478,7 +5543,8 @@
     (put parts "Write comparisons as (= A B), (< A B), (> A B), (<= A B), (>= A B) and integer membership as (integer A). Variables are universal.")
     (put parts "Use (> A 0) for positivity. (integer A) only states that A is an integer.")
     (put parts "Combine formulas using (not P), (and P Q), (or P Q), (implies P Q). Atomic propositions are p q r.")
-    (put parts "For facts or assumptions outside this language use the symbol unknown and explain the uncertainty. Never substitute unrelated tautologies.")
+    (put parts "For a public fact use (fact \"subject with version or date\" \"field\" \"value\"). Use only public search terms. Replace the value with the bare symbol unknown if missing.")
+    (put parts "Use unknown for private details, missing context or claims you cannot express. Never substitute unrelated tautologies.")
     (put parts "Example for summing two threes: (answer \"Each three is 2+1, so the sum is 6.\" (= (+ 3 3) 6) (premise \"Three is two plus one.\" (= 3 (+ 2 1))))")
     (put parts "Example for adding one to a number: (answer \"The result is larger.\" (> (+ x 1) x) (premise \"One is positive.\" (> 1 0)))")
     (when (> round 0)
@@ -5512,7 +5578,7 @@
     (unless json (console "stderr" "Checking listed formulas only. Review the text for omissions and mismatches.\n"))
     (fold (i 0 (+ loops 1)) (k 0)
       (set-tag! draft (reason-generate cmd (reason-prompt question (tag draft) (tag feedback) i)))
-      (let ((report (reason-review (tag draft) prover)))
+      (let ((report (reason-review (tag draft) prover (node ""))))
         (set-tag! feedback (reason-feedback (at report 1)))
         (set-tag! last (tag report))
         (if json
@@ -5541,14 +5607,20 @@
       (print (cat4 "{\"action\":\"draft\",\"request\":" (dialect-literal request)
                    ",\"next_command\":" (cat (dialect-literal cmd) "}")))
       (progn (write request) (print (cat "Submit the draft on stdin to " cmd))))))
-(defun reason-agent-turn ((raw str) (round i64) (loops i64) (prover str) (json bool)) unit
+(defun reason-agent-turn ((raw str) (round i64) (loops i64) (prover str) (json bool) (rows node)) unit
   (require (/= (repl-trim raw) "") "E_USAGE: expected an (answer ...) on stdin")
   (require (<= (bytes raw) 65536) "E_RESPONSE: response exceeds 64 KiB")
-  (let* ((report (reason-review (reason-response raw) prover))
-         (ok (= (tag report) "proved")) (done (= round loops))
+  (let* ((report (reason-review (reason-response raw) prover rows))
+         (checks (at report 1)) (ok (= (tag report) "proved")) (done (= round loops))
          (cmd (reason-next prover loops (+ round 1) json))
          (request (cond
            ((= (tag report) "invalid") "Repair the response format. Use (answer \"text\" CONCLUSION (premise \"claim\" FORMULA) ...).")
+           ((fold (i 0 (size checks)) (search false)
+              (or search (found (at (at checks i) 3))))
+            "Check public search suggestions against primary sources. Resolve conflicts, correct errors and resubmit with --evidence FILE. Keep unsupported claims explicit.")
+           ((fold (i 0 (size checks)) (sources false)
+              (or sources (> (size (at (at checks i) 3)) 0)))
+            "Review source values and scope. Fix discrepancies and resubmit with --evidence FILE. Source agreement is not a formal proof.")
            (ok "Review the text for missing premises and mismatched formulas. Polish the answer.")
            (else "Correct the flagged claims and their formulas. Keep unverifiable assumptions explicit as unknown. Review the answer for omissions."))))
     (if json
@@ -5572,20 +5644,21 @@
     (require ok "E_PROOF: this draft has unverified claims")))
 
 (defun reason-help () unit
-  (print "lispect [--json] reasoning [--loops 1..5] [--prover acl2|lean] [--round N] [QUESTION|-]")
+  (print "lispect [--json] reasoning [--evidence FILE] [--loops 1..5] [--prover acl2|lean] [--round N] [QUESTION|-]")
   (print "Default: your current agent writes the answer. A question returns drafting instructions.")
   (print "Submit (answer \"text\" CONCLUSION (premise \"claim\" FORMULA) ...) on stdin with -.")
+  (print "Use (fact \"public subject\" \"field\" \"value\") for search suggestions. Compare with --evidence FILE.")
   (print "Round 0 is the draft. Follow the returned command for each revision (default 1).")
   (print "Only the listed formulas are checked. Requires timeout and ACL2 (default) or Lean.")
   (print "Optional generation: --model OLLAMA_NAME | --opencode PROVIDER/MODEL | --model-command EXE"))
 (defun reason-command ((start i64) (json bool)) unit
   (let ((index (node (decimal start))) (cmd (one "timeout" (node "300")))
-        (loops (node "")) (prover (node "")) (question (node "")) (round (node "")))
+        (loops (node "")) (prover (node "")) (question (node "")) (round (node "")) (evidence (node "")))
     (while (< (pos index) (argc))
       (let ((flag (arg (pos index))))
         (move index (+ (pos index) 1))
         (cond
-          ((or (= flag "--loops") (= flag "--round") (= flag "--prover")
+          ((or (= flag "--evidence") (= flag "--loops") (= flag "--round") (= flag "--prover")
                (= flag "--model") (= flag "--opencode") (= flag "--model-command"))
            (require (< (pos index) (argc)) (cat "E_USAGE: missing value for " flag))
            (let ((v (arg (pos index))))
@@ -5595,6 +5668,10 @@
                 (require (and (not (found loops)) (= (bytes v) 1) (>= (peek v 0) 49) (<= (peek v 0) 53))
                          "E_USAGE: expected one --loops value from 1 to 5")
                 (set-tag! loops v))
+               ((= flag "--evidence")
+                (require (and (not (found evidence)) (/= v "") (not (begins v "-")))
+                         "E_USAGE: expected one --evidence FILE")
+                (set-tag! evidence v))
                ((= flag "--round")
                 (require (and (not (found round)) (= (bytes v) 1) (>= (peek v 0) 48) (<= (peek v 0) 53))
                          "E_USAGE: expected one --round value from 0 to --loops")
@@ -5619,16 +5696,19 @@
     (let* ((n (if (found loops) (pos loops) 1)) (i (if (found round) (pos round) 0))
            (backend (if (found prover) (tag prover) "acl2")) (q (tag question)))
       (require (<= i n) "E_USAGE: --round exceeds --loops")
+      (when (found evidence)
+        (require (and (= (size cmd) 1) (or (= q "-") (= q "") (begins (repl-trim q) "(answer")))
+                 "E_USAGE: --evidence requires an agent submission"))
       (cond
         ((> (size cmd) 1)
          (require (not (found round)) "E_USAGE: --round is for the current agent only")
          (let ((s (if (= q "-") (read-file "-") q)))
            (require (/= (repl-trim s) "") "E_USAGE: expected a nonempty question or -")
            (reason-loop cmd s n backend json)))
-        ((or (= q "-") (and (= q "") (/= (console "tty" "") "yes")))
-         (reason-agent-turn (read-file "-") i n backend json))
-        ((begins (repl-trim q) "(answer") (reason-agent-turn q i n backend json))
-        ((and (= q "") (not (found round))) (reason-help))
+        ((or (= q "-") (and (= q "") (/= (console "tty" "") "yes")) (begins (repl-trim q) "(answer"))
+         (reason-agent-turn (if (or (= q "-") (= q "")) (read-file "-") q) i n backend json
+                            (if (found evidence) (reason-evidence (tag evidence)) (node ""))))
+        ((and (= q "") (not (found round)) (not (found evidence))) (reason-help))
         (else
          (require (and (not (found round)) (/= (repl-trim q) "")) "E_USAGE: submit the answer with -")
          (reason-agent-request q n backend json))))))
