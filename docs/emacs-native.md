@@ -1,0 +1,92 @@
+# Direct Emacs compilation units
+
+This experimental compiler targets the local Apple silicon build of
+GNU Emacs 31.1.90 with native ABI `329cd220`. It requires that ABI,
+the matching object layout and the exported Emacs runtime symbols. Do not
+install these units in another Emacs build's native cache. The existing
+[dynamic module](../bench/emacs/README.md) target remains available.
+
+## Try the editor commands
+
+```sh
+export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+emacs -Q --batch --eval '(progn (require (quote comp)) (princ comp-abi-hash))'
+make test-emacs-editor
+emacs -Q -l "$PWD/target/emacs/editor/commands.eln"
+```
+
+This last command starts a separate session with nine replacement
+definitions. It leaves user startup files and the installed Emacs
+unchanged. Exit that session to discard the changes. The command set
+covers navigation, horizontal whitespace deletion, counting, and
+replacement. See the [Cocoa measurements](../bench/emacs/native/README.md)
+for which operations actually benefited.
+
+## Compile a library
+
+```sh
+make emacs-module
+target/arm64/lispect-emacs eln-strict "$EMACS_SOURCE/lisp/emacs-lisp/range.el" target/range.eln
+emacs -Q --batch --eval '(progn (load (expand-file-name "target/range.eln") nil t t) (prin1 (range-length (quote ((2 . 5) 9 (11 . 13))))))'
+```
+
+The result is 8. Use only trusted sources. Loading a compilation unit runs
+its initialization code and can replace existing commands. For a source
+that uses simple template macros from a required library, pass
+`--deps=DIR` after the output path. The compiler reads direct sibling
+dependencies from that directory and does not execute their macros during
+compilation. Keep the dependencies consistent with the loaded libraries.
+
+* `eln` writes a mixed native unit. Unsupported top-level forms are
+  evaluated by the host on load. Functions can retain their original
+  definitions when a run-time guard fails.
+* `eln-strict` rejects any form that would require that fallback and
+  signals on failed load guards. Native code can still call Lisp
+  functions, Emacs primitives and the host's exception machinery.
+* `emit-eln` prints the C intermediate representation. `report-eln`
+  prints rejected direct defuns and the same summary as `eln`.
+  Use the manifest to distinguish a generated file from native coverage.
+  An empty or host-only unit has no native functions.
+
+## Implementation
+
+[emacs-native.lisp](../compiler/emacs-native.lisp) and the shared
+[frontend](../compiler/emacs-module.lisp) are written in Lispect. Apple
+Clang compiles the generated C translation unit and links the ARM64
+Mach-O file. The Lispect path does not invoke GCC's native Lisp compiler.
+Both benchmarking paths use Emacs as the host.
+
+The generated entry points receive tagged Lisp objects. The Emacs ELN
+loader checks the ABI, provides its primitive relocation table and roots
+the constant vector and lambda references. Compiled calls use arity-specific
+entries. Direct reads of cons cells, strings and plain vectors check the
+tags first. Allocation, most mutation, errors, dynamic bindings, GC and
+quit handling stay with Emacs. Large numbers, markers, and type errors
+go through the original numeric primitives when fast-path guards fail.
+
+The [dialect inference engine](../compiler/dialect-types.lisp) propagates
+bounds through pure scalar expressions under explicit input guards. A
+fast result must fit the signed Emacs fixnum range. Other optimizations
+include guarded self-tail calls, comparison of ASCII prefixes without an
+intermediate substring, and specialization of simple generic forwarding
+methods when dispatch and method table identities still match.
+
+Counter-only traversals can consume 32 matches at a time before finishing
+in the original loop. Regex batching requires a nonempty first literal,
+conservative syntax checks, ordinary lexical bindings and normal match
+data. The strict word traversal checks field motion and the preloaded
+implementation. A short word batch restores point before the scalar tail.
+[Editor tests](../tests/emacs-editor.el) compare boundaries, positions,
+counts, match data and a redefined word primitive to the preloaded code.
+
+## Limits
+
+The ABI is private and version-specific. This is an experimental backend,
+not a general Emacs distribution. The source reader, dynamic scope,
+complex macro expansion, generalized places, pattern matching, full
+Common Lisp loop syntax, nonlocal exits and declaration metadata remain
+incomplete. Mixed units use Emacs evaluation for residual forms. Building
+a file does not validate its complete behavior. The test suites cover a
+small fraction of the source tree. The measurements do not establish
+end-to-end keyboard latency, stability under arbitrary extensions, or
+performance across other editor configurations.

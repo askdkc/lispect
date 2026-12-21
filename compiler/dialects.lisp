@@ -225,6 +225,14 @@
       (if map (dialect-binary "dl-map" (cat4 "(lambda ((" item " node)) node " (cat body ")"))
                 (dialect-expr ctx env (at x 2))) body))))
 (defun dialect-expr ((ctx node) (env node) (x node)) str
+  ; In a mixed expression (e.g. a format argument) cross back into the
+  ; boxed representation only at the boundary of a closed numeric call.
+  (let ((v (if (and (> (size ctx) 3) (found (lookup (at ctx 1) (head x))))
+             (dt-infer (at ctx 3) (node "") x) (missing))))
+    (cond ((= (tag v) "i64") (dialect-call "node" (dialect-call "decimal" (repl-text (at v 0)))))
+          ((= (tag v) "bool") (dialect-call "dl-bool" (repl-text (at v 0))))
+          (else (dialect-boxed ctx env x)))))
+(defun dialect-boxed ((ctx node) (env node) (x node)) str
   (let ((op (head x)) (cl (dialect-cl? ctx)))
     (cond
       ((or (not (group? x)) (= (size x) 0)) (dialect-data ctx env x false))
@@ -276,11 +284,27 @@
     (each x (lambda ((child node)) unit (dialect-mark child helpers used)))))
 (defun dialect-global? ((ctx node) (op str)) bool
   (or (= op "defvar") (and (dialect-cl? ctx) (= op "defparameter"))))
+(defun dialect-link ((output node) (generated node) (script node) (boxes node)) str
+  (let ((helpers (node "")) (used (node "")) (prelude (node ""))
+        (body (cond ((= (size script) 0) (join output "\n"))
+                    ((= (size boxes) 0) (join script "\n"))
+                    (else (dialect-binary "let" (cat3 "(" (join boxes " ") ")") (join script "\n"))))))
+    ; A function can have typed and dynamic callers in the same program.
+    ; Link just the reachable versions. Keep declaration-only files intact.
+    (unless (= (tag script) "typed")
+      (when (> (size script) 0)
+        (each (read-all (join output "\n")) (lambda ((f node)) unit (push! helpers (one (get f 1) f)))))
+      (each (read-all (dialect-runtime)) (lambda ((f node)) unit (push! helpers (one (get f 1) f)))))
+    (each generated (lambda ((f node)) unit (push! helpers (one (get f 1) f))))
+    (dialect-mark (read-all body) helpers used)
+    (each helpers (lambda ((h node)) unit
+      (when (found (lookup used (tag h))) (put prelude (repl-text (at h 0))))))
+    (cat3 (join prelude "\n") "\n" body)))
 (defun dialect-translate ((src str) (lang str) (json bool)) str
   (let* ((p (one "0" (node lang))) (defs (node "")) (globals (node ""))
          (ctx (add (two lang (node "0") defs) globals)) (script (node "")) (boxes (node ""))
          (lines (node "")) (output (node "")) (previous (node "0")) (line (node "1"))
-         (helpers (node "")) (used (node "")) (prelude (node "")))
+         (roots (node "")) (generated (node "")))
     (when (begins src "#!") (move p (scan src 0 true)))
     (while (< (skip src (pos p)) (bytes src))
       (let ((i (skip src (pos p))))
@@ -296,8 +320,8 @@
             (require (and (>= (size x) 4) (group? (at x 2))) "E_SYNTAX: malformed defun")
             (let ((name (dialect-name (at x 1))))
               (require (not (found (lookup defs name))) (cat "E_NAME: duplicate function " name))
-              (push! defs (two name (node (cat4 "user-" (decimal (size defs)) "-" (lower name)))
-                            (node (decimal (size (at x 2))))))))
+              (push! defs (add (two name (node (cat4 "user-" (decimal (size defs)) "-" (lower name)))
+                            (node (decimal (size (at x 2))))) x))))
           (push! lines (one (tag line) x)))))
     (each lines (lambda ((entry node)) unit
       (diagnostic-at "" (pos entry) json)
@@ -306,16 +330,22 @@
               ((dialect-global? ctx (head x))
                (put script (dialect-binary "dl-store" (dialect-binding globals (get x 1))
                              (dialect-expr ctx globals (at x 2)))))
-              (else (put script (dialect-expr ctx globals x)))))))
-    (when (> (size script) 0)
-      (put output (if (= (size globals) 0) (join script "\n")
-                    (dialect-binary "let" (cat3 "(" (join boxes " ") ")") (join script "\n")))))
-    (each (read-all (dialect-runtime)) (lambda ((f node)) unit (push! helpers (one (get f 1) f))))
-    (let ((body (join output "\n")))
-      (dialect-mark (read-all body) helpers used)
-      (each helpers (lambda ((h node)) unit
-        (when (found (lookup used (tag h))) (put prelude (repl-text (at h 0))))))
-      (cat3 (join prelude "\n") "\n" body))))
+              (else (push! roots entry) (put script (dialect-expr ctx globals x)))))))
+    ; All forms, including forward references, have been validated. Dynamic
+    ; special bindings need their original hidden arguments and boxes.
+    (when (and (= (size globals) 0) (> (size roots) 0))
+      (let ((types (dt-context defs generated lang)))
+        (set-tag! script "typed")
+        (push! ctx types)
+        (fold (i 0 (size roots)) (n 0)
+          (let* ((entry (at roots i)) (x (at entry 0)))
+            (diagnostic-at "" (pos entry) json)
+            (let ((v (dt-statement types (node "") x)))
+              (if (found v) (set-at! script i (node (repl-text (at v 0))))
+                (progn
+                  (set-tag! script "mixed")
+                  (when (> (size defs) 0) (set-at! script i (node (dialect-expr ctx globals x))))))) 0))))
+    (dialect-link output generated script boxes)))
 (defun dialect-suffix ((s str) (ext str)) bool
   (and (>= (bytes s) (bytes ext)) (= (slice s (- (bytes s) (bytes ext)) (bytes s)) ext)))
 (defun dialect-select ((flag str) (path str)) str

@@ -1,0 +1,9 @@
+unit	defun	native-functions	other-functions	ert-passed
+cal-french	13	13	nil	1
+cal-mayan	26	26	nil	-
+nxml-util	4	4	nil	-
+seq	14	14	nil	52
+rot13	5	5	nil	3
+comp-test-pure	4	4	nil	-
+range	14	14	nil	1
+obarray	5	5	nil	7

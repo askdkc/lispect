@@ -1,0 +1,86 @@
+;;; -*- lexical-binding: t; -*-
+;; This script exits the dedicated Emacs process after the last trial.
+(require 'cl-lib)
+(defconst lc-out (getenv "LP_CORE_RESULT"))
+(defconst lc-seed
+  (with-temp-buffer
+    (dotimes (i 5000) (insert (format "    TODO %04d  日本語と English: review this entry.\n" i)))
+    (buffer-string)))
+(defun lc-ms (t0)
+  (/ (float (car (time-convert (time-subtract (current-time) t0) 1000000000))) 1000000))
+(defun lc-sample (task)
+  (buffer-disable-undo)
+  (erase-buffer)
+  (insert lc-seed)
+  (goto-char (point-min))
+  (set-window-start (selected-window) (point-min))
+  (set-buffer-modified-p nil)
+  (buffer-enable-undo)
+  (redisplay t)
+  (garbage-collect)
+  (let* ((delays nil) (start (current-time))
+         (answer
+          (pcase task
+            ('key-redraw
+             (dotimes (_ 100)
+               (let ((t0 (current-time)))
+                 (call-interactively #'back-to-indentation)
+                 (call-interactively #'move-end-of-line)
+                 (let ((last-command-event ?x)) (self-insert-command 1))
+                 (undo-boundary)
+                 (redisplay t)
+                 (push (lc-ms t0) delays))
+               (forward-line 1)))
+            ('scroll
+             (dotimes (_ 100)
+               (forward-line 5)
+               (set-window-start (selected-window) (point))
+               (redisplay t)))
+            ('redraw
+             (dotimes (_ 30)
+               (redraw-frame (selected-frame))
+               (redisplay t)))
+            ('edit
+             (dotimes (_ 5000)
+               (back-to-indentation)
+               (delete-horizontal-space)
+               (forward-line 1)))
+            ('search (how-many "TODO [0-9]+" (point-min) (point-max)))
+            ('replace (replace-string-in-region "TODO" "DONE" (point-min) (point-max)))
+            ('words (count-words (point-min) (point-max)))))
+         (elapsed (lc-ms start)))
+    (list elapsed (list (point) (buffer-size) answer (sxhash-equal (buffer-string))) delays)))
+(defun lc-gui ()
+  (unless (eq window-system 'ns) (error "Cocoa required"))
+  (set-frame-size (selected-frame) 96 36)
+  (let ((b (generate-new-buffer "*Core editor benchmark*"))
+        rows)
+    (unwind-protect
+        (progn
+          (switch-to-buffer b)
+          (fundamental-mode)
+          (setq-local truncate-lines t)
+          (push (format "frame\t%d\t%d\t%S" (frame-pixel-width) (frame-pixel-height)
+                        (list window-system (frame-char-width) (frame-char-height) comp-abi-hash)) rows)
+          (dolist (task '(key-redraw scroll redraw edit search replace words))
+            (let (expected values latency)
+              (dotimes (i 11)
+                (pcase-let ((`(,ms ,check ,measurements) (lc-sample task)))
+                  (when (and expected (not (equal expected check))) (error "Different result for %s" task))
+                  (setq expected check)
+                  (when (>= i 2)
+                    (push ms values)
+                    (setq latency (append measurements latency)))))
+              (push (format "%s\t%.6f\t%S\t%S" task (nth 4 (sort (copy-sequence values) #'<))
+                            expected (nreverse values)) rows)
+              (when latency
+                (let ((v (sort latency #'<)))
+                  (push (format "latency\t%.6f\t%d\t%.6f\t%.6f\t%.6f"
+                                (nth 449 v) (length v) (nth 854 v) (nth 890 v) (car (last v))) rows))))))
+      (kill-buffer b))
+    (with-temp-file lc-out (dolist (row (nreverse rows)) (insert row "\n")))))
+(add-hook 'emacs-startup-hook
+  (lambda ()
+    (condition-case err
+        (progn (lc-gui) (kill-emacs 0))
+      (error (with-temp-file lc-out (prin1 err (current-buffer))) (kill-emacs 1)))))

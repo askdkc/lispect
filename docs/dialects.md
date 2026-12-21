@@ -69,7 +69,57 @@ Emacs Lisp additionally supports `while`, `%`, string `concat`,
 `number-to-string`, `format` and `message`. The last writes to stderr.
 Directives include `%s`, `%S`, `%d` and `%%`.
 
+## Static inference and native compilation
+
+Both frontends use the same [specialization pass](../compiler/dialect-types.lisp).
+For example, inspect two calls to the same unannotated function.
+
+```sh
+target/arm64/lispect translate --lang common-lisp - <<'EOF'
+(defun square (x) (* x x))
+(princ (square 6))
+(terpri)
+(princ (square 3037000500))
+EOF
+```
+
+The first call uses an `i64` function. The second retains the dynamic
+implementation because its result exceeds the signed 64-bit maximum.
+The compiler checks intermediate operations as well as the final result.
+Generated specializations are internal to the closed program. Their
+inferred argument bounds are **not enforced at runtime**. Recompile from
+the original source when changing call arguments.
+
+* The pass propagates integer intervals, booleans, integer list lengths
+  and element ranges from callers through lexical bindings. It reuses a
+  specialization when the abstract argument types and bounds match.
+* A single local carry updated with addition, subtraction or list
+  construction in a counted loop can become a typed `fold`. The pass
+  bounds all partial sums, including the empty prefix. For an integer
+  list, a pure unary `mapcar` can feed a `dolist` sum directly. When a
+  counted loop builds a temporary list from nil for just one such
+  reduction, a single fold can replace both traversals. Addition and
+  subtraction of independent terms admit this change of order because
+  the range check covers every prefix in either order.
+* For a guarded recursive function of one nonnegative integer, the pass
+  establishes result ranges for increasing input prefixes up to 128.
+  Recursive calls must stay inside previously checked prefixes. The
+  emitted code preserves the recursive function and lets the ARM64
+  backend optimize eligible recurrences.
+* The pass is conservative. Dynamic globals, unsupported side effects,
+  unknown types, potential overflow or an exhausted analysis budget
+  retain dynamic code. A program can contain both typed calls and
+  [dynamic value operations](../compiler/dialect-runtime.lisp).
+  This inference is separate from Lispect's theorem verifier.
+
+See the [native comparison](../bench/dialects/README.md) for inputs,
+timing boundaries and measurements on Apple silicon.
+
 ## Boundaries and implementation
+
+For a separate experimental backend targeting the Emacs module API, see
+[hosted Emacs Lisp](../bench/emacs/README.md). The following limits apply
+to the standalone compiler.
 
 This is a standalone script compiler. It does not load Emacs packages,
 implement editor primitives, produce .eln modules or provide a Common Lisp
@@ -82,7 +132,7 @@ Benchmark a workload before drawing speed conclusions.
 
 The [frontends](../compiler/dialects.lisp) lower source expressions into
 Lispect functions, branches and loops. The [helpers](../compiler/dialect-runtime.lisp)
-implement dynamic values and operations. Both files are Lispect. Run
+implement dynamic values and operations. All three files are Lispect. Run
 `make sync-dialects` after editing them to embed the changes in
 `compiler/lispect.lisp`. Run `make bootstrap`, `make test-arm64` and `make test`
 to check the compiler and its standalone executables. The translation

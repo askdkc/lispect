@@ -1,0 +1,609 @@
+; Scalar C / Objective-C frontend for the Emacs core experiment.
+; Parse only an extracted routine. Reject every unrecognized token or
+; statement. All ABI bindings are explicit; no inferred pointer offsets.
+(defun cc-find ((s str) (needle str) (start i64)) i64
+  (let ((p (iv-num start)) (limit (- (bytes s) (bytes needle))))
+    (while (and (<= (pos p) limit)
+                (or (/= (byte-at s (pos p)) (byte-at needle 0))
+                    (/= (slice s (pos p) (+ (pos p) (bytes needle))) needle)))
+      (move p (+ (pos p) 1)))
+    (require (<= (pos p) limit) (cat "core: missing source pattern: " needle))
+    (pos p)))
+(defun cc-between ((s str) (left str) (right str)) str
+  (let ((a (+ (cc-find s left 0) (bytes left)))) (slice s a (cc-find s right a))))
+(defun cc-replace ((s str) (from str) (to str)) str
+  (let ((a (cc-find s from 0))) (cat3 (slice s 0 a) to (slice s (+ a (bytes from)) (bytes s)))))
+(defun cc-word ((b i64)) bool
+  (or (= b 95) (and (>= b 48) (<= b 57)) (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))))
+(defun cc-pair ((s str)) bool
+  (or (= s "<<") (= s ">>") (= s "&&") (= s "||") (= s "==") (= s "!=")
+      (= s "<=") (= s ">=") (= s "&=") (= s "|=") (= s "+=") (= s "-=")))
+(defun cc-tokens ((s str)) node
+  (let ((out (node "0")) (p (node "0")))
+    (while (< (pos p) (bytes s))
+      (let* ((i (pos p)) (b (peek s i)) (pair (if (< (+ i 1) (bytes s)) (slice s i (+ i 2)) "")))
+        (cond ((<= b 32) (move p (+ i 1)))
+              ((= pair "/*") (move p (+ 2 (cc-find s "*/" (+ i 2)))))
+              ((= pair "//") (move p (scan s i true)))
+              ((cc-word b)
+               (while (cc-word (peek s (pos p))) (move p (+ 1 (pos p))))
+               (put out (slice s i (pos p))))
+              ((= b 39)
+               (require (and (= (peek s (+ i 2)) 39) (/= (peek s (+ i 1)) 92)) "core: character literal")
+               (put out (decimal (byte-at s (+ i 1)))) (move p (+ i 3)))
+              ((cc-pair pair) (put out pair) (move p (+ i 2)))
+              (else (put out (slice s i (+ i 1))) (move p (+ i 1)))))) out))
+(defun cc-look ((p node)) str (if (< (pos p) (size p)) (get p (pos p)) ""))
+(defun cc-take ((p node)) str
+  (let ((s (cc-look p))) (require (/= s "") "core: unexpected end") (move p (+ 1 (pos p))) s))
+(defun cc-eat ((p node) (s str)) bool
+  (if (= (cc-look p) s) (progn (cc-take p) true) false))
+(defun cc-expect ((p node) (s str)) unit
+  (require (cc-eat p s) (cat4 "core: expected " s " near " (cc-look p))))
+(defun cc-number ((s str)) i64
+  (let* ((t (lower s)) (hex (begins t "0x")) (base (if hex 16 (if (begins t "0") 8 10))))
+    (fold (i (if hex 2 0) (bytes s)) (v 0)
+      (let* ((b (byte-at t i)) (digit (if (and (>= b 48) (<= b 57)) (- b 48)
+                    (if (and (>= b 97) (<= b 102)) (- b 87) -1))))
+        (require (and (>= digit 0) (< digit base) (<= v (/ (- 9223372036854775807 digit) base))) "core: invalid integer")
+        (+ (* v base) digit)))))
+(defun cc-rank ((op str)) i64
+  (cond ((= op "||") 1) ((= op "&&") 2) ((= op "|") 3) ((= op "^") 4) ((= op "&") 5)
+        ((or (= op "==") (= op "!=")) 6) ((iv-compare? op) 7)
+        ((or (= op "<<") (= op ">>")) 8) ((or (= op "+") (= op "-")) 9)
+        ((= op "*") 10) (else 0)))
+(defun cc-op ((op str)) str
+  (cond ((= op "|") "logior") ((= op "&") "logand") ((= op "^") "logxor")
+        ((= op "<<") "shl") ((= op ">>") "shr") ((= op "==") "=")
+        ((= op "!=") "/=") (else op)))
+(defun cc-truth ((x node)) node (iv-bin "/=" x (iv-num 0)))
+(defun cc-int ((test node)) node (iv-if test (iv-num 1) (iv-num 0)))
+(defun cc-bin ((op str) (x node) (y node)) node
+  (cond ((= op "&&") (cc-int (iv-bin "and" (cc-truth x) (cc-truth y))))
+        ((= op "||") (cc-int (iv-bin "or" (cc-truth x) (cc-truth y))))
+        ((or (iv-compare? op) (= op "==") (= op "!=")) (cc-int (iv-bin (cc-op op) x y)))
+        (else (iv-bin (cc-op op) x y))))
+(defun cc-primary ((p node) (env node)) node
+  (let* ((s (cc-take p)) (b (peek s 0)))
+    (cond
+      ((= s "(") (let ((v (cc-expr p env 1))) (cc-expect p ")") v))
+      ((= s "~") (iv-bin "logxor" (cc-primary p env) (iv-num -1)))
+      ((= s "!") (cc-int (iv-bin "=" (cc-primary p env) (iv-num 0))))
+      ((= s "-") (iv-bin "-" (iv-num 0) (cc-primary p env)))
+      ((and (>= b 48) (<= b 57)) (iv-num (cc-number s)))
+      ((or (= s "nil") (= s "NO") (= s "false")) (iv-num 0))
+      ((or (= s "YES") (= s "true")) (iv-num 1))
+      ((and (= s "ASCII_CHAR_P") (cc-eat p "("))
+       (let ((a (cc-expr p env 1))) (cc-expect p ")") (iv-binding "lp_ascii" a)))
+      ((= s "[")
+       (let* ((receiver (cc-primary p env)) (selector (cc-take p))
+              (binding (lookup env (cat3 (tag receiver) "." selector))))
+         (cc-expect p "]")
+         (require (found binding) (cat "core: unsupported selector " selector)) (at binding 0)))
+      (else
+       (let ((ref (lookup env s)))
+         (require (found ref) (cat "core: unknown identifier " s))
+         (at ref 0))))))
+(defun cc-expr ((p node) (env node) (level i64)) node
+  (let ((v (one "" (cc-primary p env))))
+    (while (>= (cc-rank (cc-look p)) level)
+      (let* ((op (cc-take p)) (rhs (cc-expr p env (+ (cc-rank op) 1))))
+        (set-at! v 0 (cc-bin op (at v 0) rhs))))
+    (if (and (= level 1) (cc-eat p "?"))
+      (let ((yes (cc-expr p env 1)))
+        (cc-expect p ":") (iv-if (cc-truth (at v 0)) yes (cc-expr p env 1))) (at v 0))))
+(defun cc-rhs ((p node) (env node) (name str)) node
+  (let ((op (cc-take p)) (v (cc-expr p env 1)))
+    (cc-expect p ";")
+    (if (= op "=") v
+      (let ((prev (lookup env name)))
+        (require (and (found prev) (or (= op "|=") (= op "&=") (= op "+=") (= op "-="))) "core: assignment")
+        (cc-bin (slice op 0 1) (at prev 0) v)))))
+; A statement sequence is a continuation. Each branch gets its own
+; immutable environment so a write in one branch cannot affect the other.
+(defun cc-stmt ((p node)) node
+  (cond
+    ((cc-eat p "{")
+     (let ((body (node "block")))
+       (while (not (cc-eat p "}")) (push! body (cc-stmt p))) body))
+    ((cc-eat p "if")
+     (cc-expect p "(")
+     (let ((test (node "0")) (depth (node "1")))
+       (while (> (pos depth) 0)
+         (let ((s (cc-take p)))
+           (when (= s "(") (move depth (+ 1 (pos depth))))
+           (when (= s ")") (move depth (- (pos depth) 1)))
+           (when (> (pos depth) 0) (put test s))))
+       (let ((yes (cc-stmt p)))
+         (add (two "branch" test yes) (if (cc-eat p "else") (cc-stmt p) (node "block"))))))
+    (else (let ((line-tokens (node "line")))
+            (while (/= (cc-look p) ";") (put line-tokens (cc-take p)))
+            (put line-tokens (cc-take p)) line-tokens))))
+(defun cc-block ((env node) (body node) (i i64) (after node) (depth i64)) node
+  (require (< depth 100) "core: statement nesting")
+  (if (>= i (size body))
+    (progn (require (> (size after) 0) "core: missing return")
+      (cc-block env (at after 0) (pos after) (at after 1) (+ depth 1)))
+    (let* ((x (at body i)) (next (two (decimal (+ 1 i)) body after)))
+      (cond
+        ((= (tag x) "block") (cc-block env x 0 next (+ depth 1)))
+        ((= (tag x) "branch")
+         (let* ((test (copy (at x 0))) (v (cc-expr test env 1)))
+           (require (= (cc-look test) "") "core: trailing condition")
+           (iv-if (cc-truth v)
+             (cc-block (copy env) (one "block" (at x 1)) 0 next (+ depth 1))
+             (cc-block (copy env) (one "block" (at x 2)) 0 next (+ depth 1)))))
+        (else
+          (let* ((p (copy x)) (reset (move p 0)) (ret (cc-eat p "return"))
+                 (decl (and (not ret) (or (cc-eat p "int") (cc-eat p "unsigned") (cc-eat p "BOOL")))))
+            (if ret
+              (let ((v (if (and (>= (size p) 3) (or (= (get p 2) "|=") (= (get p 2) "&=")))
+                           (cc-rhs p env (cc-take p))
+                           (let ((val (cc-expr p env 1))) (cc-expect p ";") val))))
+                (require (= (cc-look p) "") "core: trailing expression") v)
+              (let* ((name (cc-take p)) (v (cc-rhs p env name)))
+                (require (if decl (not (found (lookup env name))) (found (lookup env name)))
+                         (cat "core: invalid local " name))
+                (cc-block (add (copy env) (one name v)) body (+ 1 i) after (+ depth 1))))))))))
+(defun cc-env ((names str)) node
+  (let ((out (node "")) (p (cc-tokens names)))
+    (each p (lambda ((s node)) unit (push! out (one (tag s) (node (lower (tag s))))))) out))
+(defun cc-def ((name str) (env node) (body node)) node
+  (let ((ps (node "(")))
+    (each env (lambda ((b node)) unit
+      (when (and (not (repl-contains (tag b) ".")) (not (integer? (get b 0))))
+        (push! ps (two "(" (at b 0) (node "i64"))))))
+    (add (add (add (two "(" (node "defun") (node name)) ps) (node "i64")) body)))
+(defun cc-body ((name str) (env node) (code str)) node
+  (let* ((p (cc-tokens (cat3 "{" code "}"))) (body (cc-stmt p)))
+    (require (= (cc-look p) "") "core: trailing statements")
+    (cc-def name env (cc-block env body 0 (node "") 0))))
+
+; For independent scalar translation units the signature supplies all
+; inputs. In an Objective-C method only the explicit parameters enter
+; this ABI. Runtime dispatch stays in the caller.
+(defun cc-type ((p node)) unit
+  (let ((ty (cc-take p)))
+    (require (or (= ty "int") (= ty "long") (= ty "int64_t") (= ty "ptrdiff_t")
+                 (= ty "NSInteger") (= ty "BOOL") (= ty "bool"))
+             (cat "core: unsupported scalar type " ty))))
+(defun cc-ident ((name str)) str
+  (require (and (symbol? (lower name))
+                (fold (i 0 (bytes name)) (ok true) (and ok (cc-word (byte-at name i)))))
+           (cat "core: invalid scalar identifier " name))
+  name)
+(defun cc-param ((env node) (p node)) unit
+  (let ((s (cc-ident (cc-take p))))
+    (push! env (one s (node (lower s))))))
+(defun cc-declaration ((p node)) node
+  (let* ((env (node "")) (selector (node ""))
+         (objc (or (cc-eat p "-") (cc-eat p "+"))))
+    (if objc
+      (progn
+        (cc-expect p "(") (cc-type p) (cc-expect p ")")
+        (while (/= (cc-look p) "{")
+          (put selector (cc-ident (cc-take p)))
+          (when (cc-eat p ":")
+            (cc-expect p "(") (cc-type p) (cc-expect p ")") (cc-param env p))))
+      (progn
+        (cc-eat p "static") (cc-eat p "inline") (cc-type p)
+        (put selector (cc-ident (cc-take p)))
+        (cc-expect p "(")
+        (unless (or (cc-eat p "void") (= (cc-look p) ")"))
+          (cc-type p) (cc-param env p)
+          (while (cc-eat p ",") (cc-type p) (cc-param env p)))
+        (cc-expect p ")")))
+    (require (and (= (cc-look p) "{") (> (size selector) 0)) "core: expected function body")
+    (cc-def (cat "lp_" (lower (join selector "_"))) env (cc-block env (cc-stmt p) 0 (node "") 0))))
+(defun cc-convert ((src str)) str
+  (let ((p (cc-tokens src)) (defs (node "(")))
+    (while (< (pos p) (size p)) (push! defs (cc-declaration p)))
+    (require (> (size defs) 0) "core: no definitions")
+    (let ((text (repl-source defs)))
+      (compile-file text defs "check" (compiler-options false)) text)))
+
+(defun cc-source ((dir str) (file str)) str (read-file (cat3 dir "/" file)))
+(defun cc-routine ((src str) (signature str)) str
+  (let* ((a (cc-find src signature 0)) (b (+ 1 (cc-find src "\n{" a))))
+    (slice src (+ b 1) (cc-find src "\n}" b))))
+(defun cc-field ((def node) (expr str)) node
+  (let* ((p (cc-tokens expr)) (v (cc-expr p def 1)))
+    (require (= (cc-look p) "") (cat "core: trailing token " (cc-look p))) v))
+(defun cc-glyph ((src str)) node
+  (let* ((s (cc-between (cc-routine src "\nrow_hash (struct glyph_row *row)") "hashval = ((" ";"))
+         (a (cc-replace (cat "((" s) "row->glyphs[area][k].u.val" "code"))
+         (b (cc-replace a "row->glyphs[area][k].face_id" "face"))
+         (c (cc-replace b "row->glyphs[area][k].padding_p" "pad"))
+         (d (cc-replace c "row->glyphs[area][k].type" "kind"))
+         (env (cc-env "hashval code face pad kind")))
+    (cc-def "lp_glyph_step" env (iv-bin "logand" (cc-field env d) (iv-num 4294967295)))))
+(defun cc-sdk-constant ((headers str) (key str)) i64
+  (let* ((start (cc-find headers (cat3 "\n    " key " ") 0))
+         (eq (+ 1 (cc-find headers "=" start)))
+         (v (cc-field (node "") (slice headers eq (cc-find headers "," eq)))))
+    (cond ((integer? (tag v)) (pos v))
+          ((iv-arity v "shl" 2) (shl (pos (at v 1)) (pos (at v 2))))
+          (else (error (cat "unsupported SDK constant " key)) 0))))
+(defun cc-keymap ((src str) (sdk str)) node
+  (let* ((table (cc-tokens (cc-between src "static unsigned convert_ns_to_X_keysym[] =" "};")))
+         (cases (one "(" (node "cond"))) (keys (node ""))
+         (headers (cat (cc-source sdk "NSEvent.h") (cc-source sdk "NSText.h")))
+         (mask (cc-sdk-constant headers "NSEventModifierFlagNumericPad"))
+         (loop-src (cc-routine src "\nns_convert_key (unsigned code)")))
+    (require (and (repl-contains loop-src "code == convert_ns_to_X_keysym[keysym]")
+                  (repl-contains loop-src "return 0xFF00 | convert_ns_to_X_keysym[keysym+1];")
+                  (repl-contains loop-src "keysym += 2")) "unexpected keysym search")
+    (cc-expect table "{")
+    (while (found (node (cc-look table)))
+      (let* ((s (cc-take table))
+             (base (if (begins s "NS") (cc-sdk-constant headers s) (cc-number s)))
+             (key (if (cc-eat table "|") (progn (cc-expect table "NSEventModifierFlagNumericPad") (logior base mask)) base)))
+        (cc-expect table ",")
+        (require (not (found (lookup keys (decimal key)))) "duplicate Cocoa key")
+        (put keys (decimal key))
+        (push! cases (two "(" (iv-bin "=" (node "code") (iv-num key))
+                          (iv-num (logior 65280 (cc-number (cc-take table))))))
+        (when (/= (cc-look table) "") (cc-expect table ","))))
+    (push! cases (two "(" (node "else") (iv-num 0)))
+    (cc-def "lp_ns_key" (cc-env "code") cases)))
+(defun cc-screen ((ns str)) node
+  (let* ((s (cc-routine ns "- (BOOL)isFullscreen\n"))
+         (env (cc-env "fs_is_native nonfs_window style NSWindowStyleMaskFullScreen"))
+         (p (cc-tokens (cat4 "{" (cc-between s "BOOL res;" "#if MAC_OS_X_VERSION_MAX_ALLOWED >= 1070")
+                          (cc-between s "MAC_OS_X_VERSION_MAX_ALLOWED >= 1070" "#else") "} return res;}")))
+         (bindings (copy env)))
+    (push! bindings (one "self" (node "self")))
+    (push! bindings (one "self.window" (node "window")))
+    (push! bindings (one "window.styleMask" (node "style")))
+    (push! bindings (one "res" (iv-num 0)))
+    (cc-def "lp_fullscreen" env (cc-block bindings (cc-stmt p) 0 (node "") 0))))
+(defun cc-program ((dir str) (sdk str)) str
+  (let* ((defs (node "")) (lh (cc-source dir "lisp.h")) (ns (cc-source dir "nsterm.m"))
+         (keys (cc-source dir "keyboard.c")) (ctrl (cc-env "c"))
+         (marker (cc-routine ns "- (BOOL)hasMarkedText\n"))
+         (scroller (cc-routine ns "- (int) checkSamePosition: (int) position portion: (int) portion")))
+    (push! ctrl (one "ctrl_modifier" (iv-num (cc-number (cc-take (cc-tokens (cc-between lh "CHAR_CTL =" ",")))))))
+    (push! ctrl (one "shift_modifier" (iv-num (cc-number (cc-take (cc-tokens (cc-between lh "CHAR_SHIFT =" ",")))))))
+    (push! defs (cc-body "lp_ascii" (cc-env "c") (cc-routine lh "\nASCII_CHAR_P (intmax_t c)")))
+    (push! defs (cc-body "lp_ctrl" ctrl (cc-routine keys "\nmake_ctrl_char (int c)")))
+    (push! defs (cc-body "lp_scroller" (cc-env "em_position em_portion em_whole position portion whole") scroller))
+    (push! defs (cc-body "lp_marked" (cc-env "workingText") (slice marker (cc-find marker "return " 0) (bytes marker))))
+    (push! defs (cc-screen ns))
+    (push! defs (cc-keymap ns sdk))
+    (push! defs (cc-glyph (cc-source dir "xdisp.c")))
+    (let ((parts (node "")))
+      (each defs (lambda ((d node)) unit (put parts (iv-text d))))
+      (join parts "\n"))))
+
+; For the inline target, arithmetic is modulo 2^64 and comparisons
+; are signed, matching Lispect. Darwin's right shift is arithmetic.
+(defun cc-sign ((v str)) str (cat3 "((int64_t)(" v "))"))
+(defun cc-cop ((op str)) str
+  (cond ((= op "logand") "&") ((= op "logior") "|") ((= op "logxor") "^")
+        ((= op "and") "&&") ((= op "or") "||") ((= op "/=") "!=") ((= op "=") "==")
+        ((or (iv-compare? op) (iv-math? op)) op)
+        (else (error (cat "core: unsupported operation " op)) "")))
+(defun cc-inline ((x node)) str
+  (let ((op (head x)))
+    (cond
+      ((integer? (tag x)) (cat3 "((uint64_t)(" (tag x) "LL))"))
+      ((not (group? x)) (tag x))
+      ((= op "if") (cat4 "(" (cc-inline (at x 1)) " ? "
+                     (cat4 (cc-inline (at x 2)) " : " (cc-inline (at x 3)) ")")))
+      ((begins op "lp_")
+       (let ((args (node "")))
+         (fold (i 1 (size x)) (k 0) (put args (cc-inline (at x i))) 0)
+         (cat4 op "(" (join args ",") ")")))
+      ((or (= op "and") (= op "or"))
+       (let ((args (node "")))
+         (fold (i 1 (size x)) (k 0) (put args (cc-inline (at x i))) 0)
+         (cat3 "(" (join args (if (= op "and") " && " " || ")) ")")))
+      (else
+        (let ((a (cc-inline (at x 1))) (b (cc-inline (at x 2))))
+          (arity x 2)
+          (cond ((or (= op "shr") (= op "shl"))
+                 (cat4 "((uint64_t)(" (if (= op "shr") (cc-sign a) a)
+                      (if (= op "shr") " >> " " << ") (cat3 "((" b ") & 63)))")))
+                ((iv-compare? op) (cat4 "(" (cc-sign a) op (cat (cc-sign b) ")")))
+                (else (cat4 "(" a (cat3 " " (cc-cop op) " ") (cat b ")")))))))))
+(defun cc-checked ((src str)) node
+  (let ((defs (read-all src)))
+    (compile-file src defs "check" (compiler-options false))
+    (each defs (lambda ((d node)) unit
+      (require (and (iv-arity d "defun" 4) (= (get d 3) "i64") (<= (size (at d 2)) 8))
+               "core: expected scalar defun with up to eight arguments")
+      (cc-ident (get d 1))
+      (each (at d 2) (lambda ((a node)) unit
+        (cc-ident (head a)) (require (= (get a 1) "i64") "core: expected i64 argument")))))
+    defs))
+(defun cc-header ((src str)) unit
+  (let ((defs (cc-checked src)))
+    (print "#pragma once\n#include <stdint.h>")
+    (each defs (lambda ((d node)) unit
+      (let ((name (get d 1)) (args (node "")) (body (at d 4)))
+        (each (at d 2) (lambda ((p node)) unit (put args (cat "uint64_t " (head p)))))
+        (print (cat4 "static inline __attribute__((unused)) uint64_t " name "(" (cat (join args ",") ") {")))
+        (if (and (= name "lp_ns_key") (= (head body) "cond"))
+          (progn
+            (print "switch (code) {")
+            (fold (i 1 (size body)) (k 0)
+              (let ((arm (at body i)))
+                (print (cat4 (if (= (head arm) "else") "default" (cat "case " (get (at arm 0) 2)))
+                             ": return " (get arm 1) ";")) 0))
+            (print "}"))
+          (print (cat3 "return " (cc-inline body) ";")))
+        (print "}"))))))
+; A sparse integer dispatch with small nonnegative results becomes a
+; directory of 256-entry pages. Unassigned entries and pages return 0.
+(defun cc-key-assembly ((d node)) unit
+  (let* ((cases (at d 4)) (pages (node "")))
+    (require (and (= (head cases) "cond") (= (size (at d 2)) 1)
+                  (= (get (at cases (- (size cases) 1)) 1) "0")) "core: expected zero default")
+    (fold (i 1 (- (size cases) 1)) (k 0)
+      (let* ((arm (at cases i)) (test (at arm 0)) (key (pos (at test 2)))
+             (page (decimal (shr key 8))) (existing (lookup pages page)))
+        (require (and (iv-arity test "=" 2) (= (get test 1) "code") (>= key 0) (< key 16777216)
+                      (>= (pos (at arm 1)) 0) (< (pos (at arm 1)) 65536)) "core: invalid table entry")
+        (unless (found existing)
+          (push! pages (fold (j 0 256) (row (node page)) (add row (iv-num 0)))))
+        (set-at! (lookup pages page) (logand key 255) (at arm 1)) 0))
+    (print "_rt_lp_ns_key:\nlsr x1,x0,#8\nand x2,x0,#255")
+    (each pages (lambda ((p node)) unit
+      (print (cat4 "movz x3,#" (tag p) "\ncmp x1,x3\nb.eq Llp_hit_" (tag p)))))
+    (print "mov x0,#0\nret")
+    (each pages (lambda ((p node)) unit
+      (print (cat4 "Llp_hit_" (tag p) ":\nadr x3,Llp_data_" (tag p)))
+      (print "ldrh w0,[x3,x2,lsl #1]\nret")))
+    (each pages (lambda ((p node)) unit
+      (print (cat4 "Llp_data_" (tag p) ":\n.short " (join p ",")))))))
+; Also export the same typed definitions as freestanding Darwin ARM64
+; assembly using the existing Lispect runtime compiler.
+(defun cc-assembly ((src str)) unit
+  (let ((defs (cc-checked src)) (table (node "")))
+    (rt-bindings table (node "") (rt-math) "math")
+    (each defs (lambda ((d node)) unit
+      (push! table (two (get d 1) (iv-num (size (at d 2))) (node (cat "bl _rt_" (get d 1)))))))
+    (let ((c (add (two "0" (node "") (name-index table)) (iv-num 0))))
+      (print ".text\n.p2align 2")
+      (each defs (lambda ((d node)) unit
+        (print (cat ".globl _rt_" (get d 1)))
+        (if (and (= (get d 1) "lp_ns_key") (= (head (at d 4)) "cond"))
+          (cc-key-assembly d) (rt-function c d)))))))
+(defun cc-extra () str
+  "(defun lp_short_run ((length0 i64)) i64 (if (and (> length0 0) (<= length0 64)) 1 0))
+   (defun lp_dimensions ((w i64) (h i64) (actual_w i64) (actual_h i64)) i64
+     (if (and (= actual_w w) (= actual_h h)) 1 0))
+   (defun lp_valid_bits ((n i64)) i64 (if (>= n 64) -1 (- (shl 1 n) 1)))
+   (defun lp_dead ((marks i64) (n i64)) i64
+     (logand (logxor marks -1) (lp_valid_bits n)))
+   (defun lp_mask_tail ((bits i64) (skip i64)) i64 (logand bits (shl -1 skip)))
+   (defun lp_fd_active ((rd i64) (wr i64) (n i64)) i64
+     (logand (logior rd wr) (lp_valid_bits n)))
+   (defun lp_fixnums ((a i64) (b i64) (c i64) (d i64)) i64
+     (if (= 0 (logand 3 (logior (logior (logxor a 2) (logxor b 2))
+                                 (logior (logxor c 2) (logxor d 2))))) 1 0))")
+(defun cc-with-header ((s str)) str
+  (cc-replace s "#include <config.h>" "#include <config.h>\n#include \"lispect-core.h\""))
+(defun cc-edit-body ((s str) (signature str) (replacement str)) str
+  (let* ((a (cc-find s signature 0)) (left (+ 2 (cc-find s "\n{" a))) (right (cc-find s "\n}" left)))
+    (cat4 (slice s 0 left) "\n" replacement (slice s right (bytes s)))))
+(defun cc-edit ((s str) (left str) (right str) (replacement str)) str
+  (let* ((a (cc-find s left 0)) (b (cc-find s right (+ a (bytes left)))))
+    (cat3 (slice s 0 a) replacement (slice s b (bytes s)))))
+(defun cc-ns ((s str)) str
+  (let* ((s (cc-edit-body s "\nns_convert_key (unsigned code)"
+             "  extern uint64_t rt_lp_ns_key (uint64_t);
+  return (unsigned) rt_lp_ns_key (code);"))
+         (s (cc-replace s "static unsigned convert_ns_to_X_keysym[]" "static unsigned __attribute__((unused)) convert_ns_to_X_keysym[]"))
+         (s (cc-edit-body s "- (int) checkSamePosition: (int) position portion: (int) portion"
+             "  return lp_scroller (em_position, em_portion, em_whole, position, portion, whole);"))
+         (s (cc-replace s "return workingText != nil;" "return lp_marked ((uintptr_t) workingText);"))
+         (s (cc-edit s "  BOOL res;\n\n  if (! fs_is_native)" "  NSTRACE (\"[EmacsView isFullscreen]"
+             "  extern uint64_t rt_lp_fullscreen (uint64_t, uint64_t, uint64_t, uint64_t);
+  BOOL res = rt_lp_fullscreen (fs_is_native, (uintptr_t) nonfs_window,
+                             fs_is_native ? [[self window] styleMask] : 0,
+                             NSWindowStyleMaskFullScreen);\n"))
+         (s (cc-edit s "  int width = NSWidth ([self bounds]) * [self contentsScale];" "\n}\n\n\n/* Return a CGContextRef"
+             "  IOSurfaceRef s = currentSurface ? currentSurface : (IOSurfaceRef)[cache firstObject];
+  if (!s) return YES;
+  CGRect bounds = [self bounds];
+  CGFloat scale = [self contentsScale];
+  return lp_dimensions ((int)(NSWidth (bounds)*scale), (int)(NSHeight (bounds)*scale),
+                        IOSurfaceGetWidth (s), IOSurfaceGetHeight (s));"))
+         (s (cc-edit s "      code = ([[theEvent charactersIgnoringModifiers] length]" "      /* Is it a \"function key\"?"
+            "      NSString *lp_chars = [theEvent charactersIgnoringModifiers];
+      code = [lp_chars length] ? [lp_chars characterAtIndex:0] : 0;\n\n"))
+         (s (cc-replace s "  int t, k, nr = 0;" "  int t, nr = 0;"))
+         (s (cc-edit s "  for (k = 0; k < nfds; k++)" "  if (NSApp == nil" ""))
+         (s (cc-replace s "  send_appdefined = YES;\n  if (nr > 0)"
+             "  /* nr is observed solely as a boolean. Skip the scan on poll-only calls. */
+  _Static_assert (sizeof readfds->fds_bits[0] == 4, \"unexpected Darwin fd_set\");
+  for (int i = 0; i < nfds; i += 32)
+    if (lp_fd_active (readfds ? (uint32_t)readfds->fds_bits[i/32] : 0,
+                      writefds ? (uint32_t)writefds->fds_bits[i/32] : 0,
+                      nfds - i))
+      { nr = 1; break; }
+  send_appdefined = YES;
+  if (nr > 0)")))
+    s))
+(defun cc-font ((s str)) str
+  (let* ((s (cc-replace s "  glyphs = xmalloc (sizeof (CGGlyph) * len);"
+             "  CGGlyph lp_glyphs[64];
+  CGPoint lp_positions[64];
+  bool local_run = lp_short_run (len);
+  glyphs = local_run ? lp_glyphs : xmalloc (sizeof (CGGlyph) * len);"))
+         (s (cc-replace s "    positions = xmalloc (sizeof (CGPoint) * len);"
+             "    positions = local_run ? lp_positions : xmalloc (sizeof (CGPoint) * len);")))
+    (cc-replace s "  xfree (glyphs);\n  xfree (positions);"
+      "  if (!local_run) { xfree (glyphs); xfree (positions); }")))
+(defun cc-display ((s str)) str
+  (cc-edit s "      hashval = ((((hashval << 4)" "\n\n  return hashval;"
+     "      {
+        struct glyph const *g = &row->glyphs[area][k];
+        hashval = lp_glyph_step (hashval, g->u.val, g->face_id, g->padding_p, g->type);
+      }"))
+
+(defun cc-sweep-limit ((s str)) node
+  (let ((v (cc-between (cc-routine s "\nsweep_conses (void)") "start = i * BITS_PER_BITS_WORD;" "for (pos = start;")))
+    (cc-body "lp_sweep_end" (cc-env "lim start BITS_PER_BITS_WORD")
+      (cat3 "int stop = 0;" v "return stop;"))))
+(defun cc-async-test ((s str)) str
+  (cc-between (cc-routine s "\ncompute_non_keyboard_wait_mask (fd_set *mask)")
+              "waiting_thread != current_thread)\n\tcontinue;\n      if (" ")\n\t{"))
+(defun cc-async-predicate ((s str)) node
+  (let* ((env (cc-env "flags FOR_READ KEYBOARD_FD"))
+         (a (cc-replace (cc-async-test s) "fd_callback_info[fd].flags" "flags"))
+         (b (cc-replace a "fd_callback_info[fd].flags" "flags")))
+    (cc-def "lp_process_readable" env (cc-field env b))))
+(defun cc-process ((s str)) str
+  (let* ((s (cc-replace s (cc-async-test s)
+          "lp_process_readable (fd_callback_info[fd].flags, FOR_READ, KEYBOARD_FD)"))
+         (s (cc-replace s "static Lisp_Object chan_process[FD_SETSIZE];"
+          "static Lisp_Object chan_process[FD_SETSIZE];
+
+#ifdef HAVE_GNUTLS
+/* Darwin stores the lowest descriptor in bit zero of the first word.
+   Advance monotonically, rereading each word to preserve mask updates. */
+static inline int
+lp_next_ready (const fd_set *set, int start)
+{
+  _Static_assert (sizeof set->fds_bits[0] == 4, \"unexpected Darwin fd_set\");
+  for (int i = start; i < FD_SETSIZE; i = (i | 31) + 1)
+    {
+      uint32_t word = lp_mask_tail ((uint32_t)set->fds_bits[i/32], i & 31);
+      if (word)
+        {
+          int fd = (i & ~31) + __builtin_ctz (word);
+          return fd < FD_SETSIZE ? fd : FD_SETSIZE;
+        }
+    }
+  return FD_SETSIZE;
+}
+#endif"))
+         (s (cc-edit s "for (channel = 0; channel < FD_SETSIZE; ++channel)" "struct Lisp_Process *p = XPROCESS (chan_process[channel]);"
+          "for (channel = lp_next_ready (&Available, 0); channel < FD_SETSIZE;
+               channel = lp_next_ready (&Available, channel + 1))
+            if (! NILP (chan_process[channel]))
+              {
+                ")))
+    s))
+(defun cc-gc ((s str)) str
+  (let* ((free-start (cc-find s "ASAN_UNPOISON_CONS (&cblk->conses[pos]);" 0))
+         (free-end (+ (cc-find s "ASAN_POISON_CONS (&cblk->conses[pos]);" free-start)
+                      (bytes "ASAN_POISON_CONS (&cblk->conses[pos]);")))
+         (release (slice s free-start free-end))
+         (s (cc-edit s "              /* Some cons cells for this int" "\n            }\n        }\n\n      lim = CONS_BLOCK_SIZE;"
+           (cat3 "              /* Retain ascending release order and the original poison hooks. */
+              _Static_assert (BITS_PER_BITS_WORD == 64, \"expected 64-bit marking bitmap\");
+              int start = i * BITS_PER_BITS_WORD;
+              int count = lp_sweep_end (lim, start, BITS_PER_BITS_WORD) - start;
+              uint64_t dead = lp_dead (cblk->gcmarkbits[i], count);
+              num_used += count - __builtin_popcountll (dead);
+              cblk->gcmarkbits[i] &= ~lp_valid_bits (count);
+              while (dead)
+                {
+                  int pos = start + __builtin_ctzll (dead);
+                  dead &= dead - 1;
+                  " release "
+                }")))
+         (s (cc-replace s "    /* Avoid growing the stack if the cdr is nil."
+           "    /* Immediate cars have no edges. Follow the tail without a push/pop. */
+#if !GC_CDR_COUNT
+            if (FIXNUMP (ptr->u.s.car))
+              {
+#if GC_REMEMBER_LAST_MARKED
+                last_marked[last_marked_index++] = ptr->u.s.car;
+                last_marked_index &= LAST_MARKED_SIZE - 1;
+#endif
+                obj = ptr->u.s.u.cdr;
+                if (NILP (obj)) break;
+                goto mark_obj;
+              }
+#endif
+            /* Avoid growing the stack if the cdr is nil."))
+         (s (cc-replace s "/* Pop and return a value from the mark stack"
+           "#if USE_LSB_TAG
+NO_INLINE static void
+lp_skip_immediates (struct mark_entry *lp_entry)
+{
+      _Static_assert (Lisp_Int0 == 2 && Lisp_Int1 == 6 && GCTYPEBITS == 3, \"unexpected tag layout\");
+          const Lisp_Object *p = lp_entry->u.values;
+          ptrdiff_t count = 0;
+          /* Leave at least one value to the ordinary pop. */
+          while (lp_entry->n - count > 4
+                 && lp_fixnums (XLI (p[count]), XLI (p[count+1]),
+                                XLI (p[count+2]), XLI (p[count+3])))
+            count += 4;
+          if (count)
+            {
+#if GC_REMEMBER_LAST_MARKED
+              /* Keep exactly the final ring contents of scalar marking. */
+              int keep = count < LAST_MARKED_SIZE ? count : LAST_MARKED_SIZE;
+              int end = (last_marked_index + (count & (LAST_MARKED_SIZE-1))) & (LAST_MARKED_SIZE-1);
+              int first = (end + LAST_MARKED_SIZE - keep) & (LAST_MARKED_SIZE-1);
+              int part = keep < LAST_MARKED_SIZE-first ? keep : LAST_MARKED_SIZE-first;
+              memcpy (last_marked + first, p + count - keep, part * sizeof *p);
+              if (part < keep)
+                memcpy (last_marked, p + count - keep + part, (keep - part) * sizeof *p);
+              last_marked_index = end;
+#endif
+              lp_entry->u.values += count;
+              lp_entry->n -= count;
+            }
+}
+#endif
+
+/* Pop and return a value from the mark stack"))
+         (s (cc-replace s "  /* Array of values: pop them left to right,"
+          "#if USE_LSB_TAG
+  if (e->n >= 64 && (e->n & 15) == 0)
+    lp_skip_immediates (e);
+#endif
+  /* Array of values: pop them left to right,")))
+    s))
+(defun cc-adapt ((dir str) (file str)) str
+  (let ((s (cc-source dir file)))
+    (cc-with-header
+      (cond ((= file "keyboard.c")
+             (cc-edit-body s "\nmake_ctrl_char (int c)"
+               "  _Static_assert (ctrl_modifier == 67108864 && shift_modifier == 33554432, \"unexpected key modifiers\");
+  return (int) lp_ctrl (c);"))
+            ((= file "xdisp.c") (cc-display s))
+            ((= file "nsterm.m") (cc-ns s))
+            ((= file "macfont.m") (cc-font s))
+            ((= file "process.c") (cc-process s))
+            ((= file "alloc.c") (cc-gc s))
+            (else (error "unsupported translation unit") "")))))
+(defun cc-build-object ((source str) (dest str)) unit
+  (require (and (/= source dest) (dialect-suffix dest ".o")) "core: expected a distinct .o path")
+  (let* ((text (cc-convert (read-file source)))
+         (ir (run-process (two "" (node "assembly") (node "-")) text))
+         (assembler (two "as" (node "-arch") (node "arm64"))))
+    (require (= (tag ir) "0") (get ir 1))
+    (put assembler "-o") (put assembler dest) (put assembler "-")
+    (let ((r (run-process assembler (get ir 0))))
+      (require (= (tag r) "0") (get r 1)))))
+(defun cc-main () unit
+  (require (>= (argc) 2)
+           "lispect-core convert FILE | build FILE -o OBJ | function FILE SIGNATURE NAME INPUTS | assembly LISPECT")
+  (let ((op (arg 0)) (file (arg 1)))
+    (cond
+      ((= op "convert") (print (cc-convert (read-file file))))
+      ((= op "build")
+       (require (and (= (argc) 4) (= (arg 2) "-o")) "core: build FILE -o OUTPUT.o")
+       (cc-build-object file (arg 3)))
+      ((= op "translate")
+       (print (cc-program file (arg 2)))
+       (print (iv-text (cc-sweep-limit (cc-source file "alloc.c"))))
+       (print (iv-text (cc-async-predicate (cc-source file "process.c"))))
+       (print (cc-extra)))
+      ((= op "function")
+       (let* ((src (read-file file)) (sig (arg 2)) (env (cc-env (arg 4)))
+              (def (cc-body (arg 3) env (cc-routine src sig))) (text (iv-text def)))
+         (compile-file text (read-all text) "check" (compiler-options false))
+         (print text)))
+      ((= op "header") (cc-header (read-file file)))
+      ((= op "assembly") (cc-assembly (read-file file)))
+      ((= op "adapt") (write (cc-adapt file (arg 2))))
+      (else (error "expected convert, build, translate, function, header, assembly or adapt")))))
+(cc-main)

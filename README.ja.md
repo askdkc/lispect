@@ -34,6 +34,16 @@ target/checksum 100000000
 [ブートストラップ](docs/self-hosting.md)ではランタイムとコンパイラを2世代分ビルドし、
 バイナリが1バイト単位で一致することを確認します。証明と区間の自動最適化には Z3 が必要です。
 
+## Emacs 本体の C と Objective-C を変換する実験
+
+`make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
+関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
+Emacs 31.1.90 の描画、入力、GC、非同期処理のうち選んだ箇所を変換し、
+残りは元の C と Objective-C のままビルドしました。
+[標準版との実測比較と再現方法](bench/emacs/core/README.md)を掲載しています。
+200万個の整数を格納したベクターの GC 時間は約44%短縮しました。
+文字入力と再描画を合わせた時間はほぼ同じでした。
+
 ## Common Lisp と Emacs Lisp をネイティブコンパイルする
 
 このソースツリーからビルドした Lispect では、Common Lisp と Emacs Lisp の
@@ -52,6 +62,22 @@ target/squares-el
 `.lisp` は従来どおり Lispect として読みます。Common Lisp の場合は
 `target/arm64/lispect run --lang common-lisp program.lisp` と指定します。
 Emacs のバッファ操作、ユーザー定義マクロ、CLOS などは未対応です。
+
+Emacs 31.1.90 の特定の Apple シリコン版では、[実験的な ELN バックエンド](docs/emacs-native.md)で
+Emacs 内部の値を直接扱えます。[macOS 版 Emacs での測定](bench/emacs/native/README.md)では、
+10万行の単語数集計にかかる時間が 47.93 ms から 25.87 ms に短縮しました。
+カーソル移動、1文字入力、再描画を合わせた時間の中央値は、両方とも 0.385 ms でした。
+
+Emacs 内で動かす場合は、実験的な[モジュール用コンパイラ](bench/emacs/README.md)もあります。
+`make emacs-module` でビルドできます。バッファ操作やマクロの一部を扱い、
+混在モードでは未対応の式を Emacs が評価します。リンク先に Emacs 31.1.90 の
+ソース全件の処理結果と、標準のネイティブコンパイラとの速度比較を掲載しています。
+
+コンパイラは呼び出し元から引数の型と値の範囲を推論します。途中の計算もすべて
+符号付き64ビット整数に収まると分かれば、型付き Lispect と同じ整数演算を使います。
+範囲を超える可能性がある場合は、多倍長整数を扱える処理を残します。
+[SBCL・Emacs・型付き Lispect との比較](bench/dialects/README.md)では、
+二乗和、再帰、リスト処理を計測しています。
 
 ## 配布版 v0.10.0 を使ってみる
 

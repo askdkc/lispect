@@ -8,7 +8,7 @@ ARM_OUT ?= target/arm64
 ARM_HOST ?= $(ARM_OUT)/lispect
 BOOT_HOST ?=
 NATIVE_INPUTS = bootstrap/build.lisp bootstrap/native.lisp $(wildcard runtime/*.lisp) \
-                compiler/dialects.lisp compiler/dialect-runtime.lisp \
+                compiler/dialects.lisp compiler/dialect-types.lisp compiler/dialect-runtime.lisp \
                 $(SOURCE) compiler/arm64.lisp compiler/arm64-opt.lisp compiler/packed.lisp
 APPLE_ARM64 := $(filter Darwin-arm64,$(shell uname -s)-$(shell uname -m))
 
@@ -130,9 +130,9 @@ stress-gc: $(if $(APPLE_ARM64),stress-gc-arm64)
 # Keep the dialect runtime as readable Lispect, embedded as a string so
 # self-hosted compilers can translate files without a source checkout.
 .PHONY: sync-dialects check-dialects
-$(OUT)/proof/dialects.lisp: compiler/dialects.lisp compiler/dialect-runtime.lisp Makefile
+$(OUT)/proof/dialects.lisp: compiler/dialects.lisp compiler/dialect-types.lisp compiler/dialect-runtime.lisp Makefile
 	mkdir -p $(OUT)/proof
-	cat compiler/dialects.lisp > $@
+	cat compiler/dialects.lisp compiler/dialect-types.lisp > $@
 	echo '(defun dialect-runtime () str "' >> $@
 	sed 's/\\/\\\\/g;s/"/\\"/g' compiler/dialect-runtime.lisp >> $@
 	echo '")' >> $@
@@ -316,3 +316,161 @@ sync-repl:
 	cat compiler/repl.lisp >> $(OUT)/proof/with-repl.lisp
 	sed -n '/^; END REPL$$/,$$p' $(SOURCE) >> $(OUT)/proof/with-repl.lisp
 	cp $(OUT)/proof/with-repl.lisp $(SOURCE)
+
+# Optional hosted compiler. Its executable reuses the Lispect reader utilities.
+.PHONY: emacs-module
+emacs-module: $(ARM_OUT)/lispect-emacs
+$(ARM_OUT)/lispect-emacs: $(ARM_OUT)/lispect compiler/emacs-module.lisp compiler/emacs-native.lisp $(SOURCE)
+	mkdir -p $(ARM_OUT)
+	sed '$$d' $(SOURCE) > $(ARM_OUT)/emacs-module.lisp
+	cat compiler/emacs-native.lisp compiler/emacs-module.lisp >> $(ARM_OUT)/emacs-module.lisp
+	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/emacs-module.lisp -o $@
+
+EMACS_INCLUDE ?= $(HOME)/Applications/Emacs.app/Contents/Resources/include
+EMACS_OUT ?= target/emacs/tree
+EMACS_JOBS ?= 6
+EMACS_FORMAT ?= module
+.PHONY: emacs-tree
+# Build every textual input, including test resources. Never load the tree.
+emacs-tree: emacs-module
+	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/lisp"
+	@test "$(EMACS_FORMAT)" = eln || { test "$(EMACS_FORMAT)" = module && test -f "$(EMACS_INCLUDE)/emacs-module.h"; }
+	@mkdir -p "$(EMACS_OUT)"
+	@set -eu; export out="$(abspath $(EMACS_OUT))" tool="$(abspath $(ARM_OUT))/lispect-emacs" inc="$(EMACS_INCLUDE)" format="$(EMACS_FORMAT)"; \
+	cd "$(EMACS_SOURCE)"; \
+	find . -type f -name '*.el' -print0 | xargs -0 -P $(EMACS_JOBS) -n 8 sh -c '\
+	  for file do \
+	    dest="$$out/$${file%.el}"; mkdir -p "$${dest%/*}" || exit 1; \
+	    if test "$$(head -c 4 "$$file")" = ";ELC"; then printf "BYTECODE\t%s\n" "$$file"; \
+	    elif test "$$format" = eln; then "$$tool" eln "$$file" "$$dest.eln" -O0 "--deps=$${file%/*}" 2>"$$dest.eln.log" || printf "FAILED\t%s\n" "$$file"; \
+	    elif ! "$$tool" mixed "$$file" "$$dest.dylib" "$$inc" -O0 2>"$$dest.dylib.log"; then printf "FAILED\t%s\n" "$$file"; fi; \
+	  done' sh > "$$out/unsorted.tsv"; \
+	LC_ALL=C sort "$$out/unsorted.tsv" > "$$out/manifest.tsv"; \
+	awk -F '\t' '$$1=="FAILED"{bad++;next} $$1=="BYTECODE"{skip++;next} {ok++; defs+=$$3; candidates+=$$4} END{printf "%d modules, %d errors, %d binary files, %d/%d direct defun candidates\n",ok,bad,skip,candidates,defs; exit bad!=0}' "$$out/manifest.tsv"
+
+.PHONY: test-emacs-module benchmark-emacs
+test-emacs-module: emacs-module
+	$(ARM_OUT)/lispect run tests/emacs-module.lisp $(ARM_OUT)/lispect-emacs $(ARM_OUT)/emacs-test.dylib "$(EMACS_INCLUDE)"
+
+benchmark-emacs: emacs-module
+	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/lisp"
+	@mkdir -p target/emacs/timing
+	$(ARM_OUT)/lispect run bench/emacs/compare.lisp "$(EMACS_SOURCE)" "$(CURDIR)/target/emacs/timing" "$(abspath $(ARM_OUT))/lispect-emacs" "$(EMACS_INCLUDE)" > target/emacs/results.tsv
+	@cut -f1-3,5-6 target/emacs/results.tsv
+
+.PHONY: test-emacs-native benchmark-emacs-native
+test-emacs-native: emacs-module
+	$(ARM_OUT)/lispect run tests/emacs-native.lisp $(ARM_OUT)/lispect-emacs $(ARM_OUT)/emacs-native-test.eln
+
+benchmark-emacs-native: emacs-module
+	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/lisp"
+	@mkdir -p target/emacs/eln-bench
+	$(ARM_OUT)/lispect run bench/emacs/compare.lisp "$(EMACS_SOURCE)" "$(CURDIR)/target/emacs/eln-bench" "$(abspath $(ARM_OUT))/lispect-emacs" eln > target/emacs/eln-times.tsv
+	@cut -f1-3,5-6 target/emacs/eln-times.tsv
+	$(ARM_OUT)/lispect run bench/emacs/build.lisp "$(CURDIR)/target/emacs/eln-bench" "$(abspath $(ARM_OUT))/lispect-emacs" eln "$(EMACS_SOURCE)" > target/emacs/eln-build.tsv
+	@cut -f1-3 target/emacs/eln-build.tsv
+	cp "$(EMACS_SOURCE)/lisp/obarray.el" target/emacs/eln-bench/
+	$(ARM_OUT)/lispect-emacs eln target/emacs/eln-bench/obarray.el target/emacs/eln-bench/obarray.lp.eln
+	$(ARM_OUT)/lispect run bench/emacs/verify.lisp "$(EMACS_SOURCE)" "$(CURDIR)/target/emacs/eln-bench" eln > target/emacs/eln-verified.tsv
+	@cat target/emacs/eln-verified.tsv
+
+.PHONY: emacs-editor test-emacs-editor
+emacs-editor: emacs-module
+	@test -f "$(EMACS_SOURCE)/lisp/simple.el"
+	mkdir -p target/emacs/editor
+	sed '$$d' $(ARM_OUT)/emacs-module.lisp > target/emacs/editor/pick.lisp
+	cat bench/emacs/editor.lisp >> target/emacs/editor/pick.lisp
+	$(ARM_OUT)/lispect run target/emacs/editor/pick.lisp "$(EMACS_SOURCE)" > target/emacs/editor/commands.el
+	$(ARM_OUT)/lispect-emacs eln-strict target/emacs/editor/commands.el target/emacs/editor/commands.eln
+
+test-emacs-editor: emacs-editor
+	emacs -Q --batch -l tests/emacs-editor.el
+	emacs -Q --batch -l bench/emacs/editor-driver.el
+
+.PHONY: emacs-core
+emacs-core: $(ARM_OUT)/lispect-core
+$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp bootstrap/native.lisp $(SOURCE)
+	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
+	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
+	cat compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
+	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
+
+# Regenerate the six optimized translation units in an isolated directory.
+# Only the Emacs copy in a fresh CORE_WORK is ever rebuilt.
+CORE_WORK ?= $(CURDIR)/target/emacs-core
+CORE_GEN = $(CORE_WORK)/generated
+CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
+CORE_JOBS ?= 7
+CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c
+.PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
+prepare-emacs-core: emacs-core
+	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
+	cd "$(EMACS_SOURCE)/src" && shasum -a 256 -c "$(CURDIR)/bench/emacs/core/source.sha256"
+	mkdir -p "$(CORE_GEN)"
+	"$(CORE_TOOL)" translate "$(EMACS_SOURCE)/src" "$$(xcrun --show-sdk-path)/System/Library/Frameworks/AppKit.framework/Headers" > "$(CORE_GEN)/core.lisp"
+	"$(CORE_TOOL)" header "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/lispect-core.h"
+	"$(CORE_TOOL)" assembly "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/core.s"
+	as -arch arm64 -o "$(CORE_GEN)/core.o" "$(CORE_GEN)/core.s"
+	@set -e; for f in $(CORE_FILES); do \
+	  "$(CORE_TOOL)" adapt "$(EMACS_SOURCE)/src" "$$f" > "$(CORE_GEN)/$$f"; \
+	done
+
+test-emacs-core: prepare-emacs-core
+	sed '$$d' $(ARM_OUT)/core-tool.lisp > "$(CORE_WORK)/check.lisp"
+	cat bench/emacs/core/check.lisp >> "$(CORE_WORK)/check.lisp"
+	$(ARM_OUT)/lispect run "$(CORE_WORK)/check.lisp" "$(EMACS_SOURCE)/src" "$(CORE_GEN)" > "$(CORE_GEN)/check.m"
+	cd "$(CORE_GEN)" && clang -arch arm64 -O2 check.m core.o -o check && ./check
+	printf '%s\n' 'long span(long a, long b) { if (a>b) return a-b; return b-a; }' \
+	  '- (NSInteger)sum:(NSInteger)x with:(NSInteger)y {return x+y;}' | "$(CORE_TOOL)" convert - > "$(CORE_WORK)/example.lisp"
+	@test "$$({ cat "$(CORE_WORK)/example.lisp"; echo '(print (+ (lp_span -2 9) (lp_sum_with 10 21)))'; } | $(ARM_OUT)/lispect run -)" = 42
+	@! printf 'int unsupported(int x){return unknown(x);}\n' | "$(CORE_TOOL)" convert - > /dev/null 2>&1
+
+build-emacs-core: test-emacs-core
+	@set -eu; work="$(abspath $(CORE_WORK))"; \
+	test ! -e "$$work/src" && test ! -e "$$work/Standard.app" && test ! -e "$$work/Lispect.app" || \
+	  { echo 'Choose a fresh CORE_WORK for a new build' >&2; exit 1; }; \
+	export PATH="/opt/homebrew/opt/texinfo/bin:/opt/homebrew/bin:$$PATH"; \
+	export SDKROOT="$$(xcrun --show-sdk-path)" HOMEBREW_NO_AUTO_UPDATE=1; \
+	export CPPFLAGS="-I/opt/homebrew/include" LDFLAGS="-L/opt/homebrew/lib"; \
+	cp -R "$(EMACS_SOURCE)" "$$work/src"; cd "$$work/src"; \
+	./autogen.sh > ../autogen.log 2>&1; \
+	./configure --with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls \
+	  --prefix="$$work/prefix" CFLAGS=-O2 > ../configure.log 2>&1; \
+	$(MAKE) -j$(CORE_JOBS) > ../build.log 2>&1; $(MAKE) install > ../install.log 2>&1; \
+	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
+	for f in $(CORE_FILES) lispect-core.h; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
+	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \
+	cp src/emacs "$$work/Lispect.app/Contents/MacOS/Emacs"; \
+	cp src/emacs.pdmp "$$work/Lispect.app/Contents/MacOS/libexec/Emacs.pdmp"; \
+	for v in Standard Lispect; do \
+	  codesign --force --deep --sign - "$$work/$$v.app"; \
+	  codesign --verify --deep --strict "$$work/$$v.app"; \
+	done
+
+check-emacs-apps:
+	@set -eu; export EMACS_SOURCE="$(EMACS_SOURCE)"; test -d "$$EMACS_SOURCE/test/src"; \
+	for app in Standard Lispect; do \
+	  exe="$(CORE_WORK)/$$app.app/Contents/MacOS/Emacs"; \
+	  "$$exe" -Q --batch -l bench/emacs/core/stress.el; \
+	  "$$exe" -Q --batch -l bench/emacs/core/ert.el > "$(CORE_WORK)/$$app.ert" 2>&1; \
+	  tail -3 "$(CORE_WORK)/$$app.ert"; \
+	done
+
+benchmark-emacs-core: emacs-core
+	@set -eu; work="$(abspath $(CORE_WORK))"; \
+	for mode in run gui; do \
+	  for pair in Standard.1 Lispect.1 Lispect.2 Standard.2; do \
+	    app=$${pair%.*}; i=$${pair#*.}; exe="$$work/$$app.app/Contents/MacOS/Emacs"; \
+	    if test "$$mode" = run; then \
+	      "$$exe" -Q --batch -l bench/emacs/core/runtime.el > "$$work/$$app.run$$i.tsv" 2>"$$work/$$app.run$$i.err"; \
+	    else \
+	      export LP_CORE_RESULT="$$work/$$pair.gui.tsv"; \
+	      "$$exe" -Q --no-splash --no-desktop -T "Lispect Core $$pair" -l "$(CURDIR)/bench/emacs/core/gui.el"; \
+	    fi; \
+	  done; \
+	done
+	sed '$$d' $(ARM_OUT)/core-tool.lisp > "$(CORE_WORK)/results.lisp"
+	cat bench/emacs/core/results.lisp >> "$(CORE_WORK)/results.lisp"
+	$(ARM_OUT)/lispect run "$(CORE_WORK)/results.lisp" "$(CORE_WORK)" > "$(CORE_WORK)/results.tsv"
+	cat "$(CORE_WORK)/results.tsv"

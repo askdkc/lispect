@@ -34,6 +34,13 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
+## Emacs core experiment
+
+`make emacs-core` builds an experimental scalar C and Objective-C translator
+for Apple silicon. The [core comparison](bench/emacs/core/README.md) describes
+the selected Emacs 31.1.90 kernels, build steps, and measurements of
+rendering, input, garbage collection and local subprocess I/O.
+
 ## Compile Common Lisp and Emacs Lisp scripts
 
 The source build accepts a [subset of both languages](docs/dialects.md)
@@ -49,6 +56,19 @@ target/squares-el
 
 Both print `(36 9223372037000250000)`. Neither executable needs SBCL or Emacs.
 Use `--lang common-lisp` for Common Lisp files ending in `.lisp`.
+
+The [experimental ELN target](docs/emacs-native.md) supports a specific
+Apple silicon build of Emacs 31.1.90. See [editor measurements](bench/emacs/native/README.md)
+for command timings in a running Cocoa window and the native function comparison.
+
+For code that needs a running Emacs, `make emacs-module` builds an
+[experimental dynamic module compiler](bench/emacs/README.md). The report
+details mixed-mode coverage and compares selected functions with native-comp.
+
+Both frontends infer types and integer bounds at call sites. Operations
+that fit signed 64-bit arithmetic can use the typed Lispect backend
+directly. Calls that may need larger integers keep the dynamic helpers.
+See the [comparison with SBCL, Emacs and typed Lispect](bench/dialects/README.md).
 
 ## Quick start with v0.10.0
 
