@@ -1,233 +1,153 @@
 # Lispect
 
-Lispect is a small, statically typed Lisp for coding agents and the people reviewing their changes. Write a function and its contract together, try it in a REPL, get a counterexample when a claim fails, then build a standalone native executable from the same file.
+English · [日本語](README.ja.md)
 
-[Self-hosting guide](docs/self-hosting.md) · [Language specification](docs/language.md) · [Proof system](docs/verification.md) · [Performance measurements](docs/performance.md)
+**Turn an AI coding mistake into a rule the next build enforces.**
 
-## Direct ARM64 self-hosting
+Lispect is a statically typed Lisp for coding agents and their reviewers.
+When an agent fixes a bug, write down what must stay true alongside the fix.
+If a later edit breaks that rule, Lispect rejects the verified build and can
+show the agent an input that explains why. The rule survives a new session,
+a new model, or a change of maintainer.
 
-The [Apple silicon compiler](docs/arm64.md) can rebuild itself from one Lisp
-file without Clang or an external signer. In the macOS binary
-archive, run the following from the extracted folder.
+Lispect also aims to make both compilation and execution as fast as possible
+on Apple silicon. The [Mac release](https://github.com/askdkc/lispect/releases/tag/v0.9.0)
+can compile its own source directly to ARM64 machine code.
+[See how it compares with Python, Common Lisp and C++](#benchmarks).
+
+## Quick start
+
+The native release requires an Apple silicon Mac running macOS 13 or later.
+Download the binary and evaluate an expression.
 
 ```sh
-PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
-PATH=/nonexistent ./second build compiler/lispect.lisp -o third
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.9.0/lispect-0.9.0-macos-arm64.tar.gz
+tar -xzf lispect-0.9.0-macos-arm64.tar.gz
+cd lispect-0.9.0-macos-arm64
+./lispect eval '(+ 20 22)'
+```
+
+This prints `42`. You can also rebuild the compiler from the included source
+without installing a compiler toolchain.
+
+```sh
+./lispect build compiler/lispect.lisp -o second
+./second build compiler/lispect.lisp -o third
 cmp second third
 ```
 
-With only a source checkout, use `make arm64` for the initial bootstrap.
-It uses Clang once to build the seed and runtime. The native compiler then
-lives at `target/arm64/lispect`.
+A silent `cmp` means the two generations are byte-for-byte identical.
 
-[Six paired, uncached rebuilds](bench/arm64-results.json) took 7.16 ms
-through ARM64 and 7,528 ms through C and Clang at the median on one Mac.
-The 1,051× ratio applies to full compiler rebuilds. The packed path uses
-direct type checks and binary emission. Use `--arm64-reference` for the
-general frontend with an independent C translation check.
+### Make a regression fail the build
 
-## Python shared libraries
-
-The self-hosted compiler automatically places bounded numeric leaves on the stack.
-Use [the shared ABI](docs/shared.md) to call them from Python with ctypes or pass
-strided input buffers to native sum and early-exit scans.
-
-```sh
-make bootstrap
-target/selfhost/lispect build --shared --batch '(sum add-one (i64 1 0))' examples/shared.lisp -o target/math.dylib
-```
-
-The [Astrally benchmark](bench/astrally/README.md) compares generated libraries
-with the previous C++ pixel counter and measures a three-frame EXR finish.
-The [Apple silicon comparison](bench/astrally/README.md#apple-silicon-and-metal)
-covers GPU EXR checks, contour distances and parallel CPU controls.
-
-## Automatic interval reductions
-
-Compile the [ordinary solid-modeling loop](bench/solid/volume.lisp) directly. No GPU syntax, geometry hint or problem-specific theorem is required. The [optimizer](compiler/interval.lisp) discovers eligible 2D and 3D counts and asks Z3 to check the proposed rewrite before using it.
-
-```sh
-make bootstrap
-target/selfhost/lispect optimize bench/solid/volume.lisp
-target/selfhost/lispect emit-proof bench/solid/volume.lisp > target/volume.smt2
-target/selfhost/lispect build --jobs 4 bench/solid/volume.lisp -o target/solid-volume
-./target/solid-volume 9 224 56
-target/selfhost/lispect emit-kernel bench/solid/volume.lisp > target/auto.lisp
-```
-
-The program prints `36046920`. For a different geometry see [the 2D ring](examples/ring.lisp). [Discovery rules and proof scope](docs/intervals.md) describes the supported language fragment and the guarded fallback.
-
-## Native Metal compute
-
-```sh
-make bootstrap
-target/selfhost/lispect verify bench/solid/voxel.lisp
-target/selfhost/lispect emit-metal bench/solid/voxel.lisp
-target/selfhost/lispect build --verified bench/solid/voxel.lisp -o target/volume
-./target/volume 9 224 56
-```
-
-On a Mac with Metal access the last command prints `36046920`. [Kernel language and runtime](docs/metal.md) covers typed vectors, matrices, buffer files, proof rules and batch dispatch. See [the vertex transform](examples/transform.metal.lisp) for a matrix example. Run `make benchmark-metal` for the hardware comparison.
-
-## Checking the compiler
-
-Run `make self-verify` from the project root with Clang, Make and Z3. It checks two generations of the compiler's sequential C translation, proves nine theorems about selected compiler code and verifies programs using mutable graphs, general loops and I/O.
-
-[Self-verification scope](docs/self-verification.md) · [Translation checker](proof/translation.lisp) · [Compiler theorems](proof/laws.lisp)
-
-The standalone compiler checks each CPU C translation against its source before publishing or executing the output. The [semantic checks](docs/preservation.md) include 56 obligations for frames, control, reductions, collector graphs, streams and selected runtime primitives. The solver checks 222 obligations over 29 source helpers with [explicit input conditions](proof/domains.sexp). A general proof of correctness for the whole compiler remains open.
-
-## Standalone compiler
-
-[Lispect 0.9](compiler/lispect.lisp) implements its own reader, type checker, macro expander, closure conversion, verifier, parallel reduction optimizer and C generator. A clean bootstrap uses Make, Clang and the checked-in C seed. Proofs use the `z3` executable.
-
-```sh
-make bootstrap
-target/selfhost/lispect verify examples/higher-order.lisp
-target/selfhost/lispect build --verified --jobs 4 bench/mix.lisp -o target/mix
-target/mix 10000000
-make selfhost
-make test-hosted
-```
-
-The higher-order example proves 23 obligations. The checksum is `21474829453926644`. Run from the project root so the compiler can find [its runtime header](compiler/lispect.h). For other working directories set `LISPECT_RUNTIME_DIR` to the absolute path of `compiler/`.
-
-Here is one property the verifier can prove without knowing what `f` computes.
+Suppose an agent fixes a percentage clamp that used to turn valid inputs
+into zero. Save this as `percent.lisp` in the extracted directory.
 
 ```lisp
-(defun apply-twice ((f (fn (i64) i64)) (x i64)) i64
-  (ensures (= result (funcall f (funcall f x))))
-  (funcall f (funcall f x)))
-
-(defthm repeat ((x i64) (f (fn (i64) i64)))
-  (= (apply-twice f x) (funcall f (funcall f x))))
-```
-
-The claim holds for every pure, total callback of this type. The [full example](examples/higher-order.lisp) also applies a closure that captures an offset. The [deliberately false example](examples/rejected/callback.lisp) produces a counterexample with a callback input and output.
-
-## Command line
-
-The [REPL](compiler/repl.lisp) ships inside both compiler builds. Start it with `lispect` or `lispect repl`. On Apple silicon you can use `make arm64` and add `target/arm64` to PATH. For the portable build, use the following commands.
-
-```sh
-make bootstrap
-export PATH="$PWD/target/selfhost:$PATH"
-
-lispect eval '(+ 20 22)'
-lispect examples/clamp.lisp 140
-lispect verify examples/clamp.lisp
-lispect build --verified examples/clamp.lisp -o target/clamp
-./target/clamp -20
-```
-
-The first two commands after setup print `42` and `100`. The executable prints `0`. It runs without the Lispect compiler, source file or Z3. The default native target is the build host's CPU.
-
-Here is [clamp.lisp](examples/clamp.lisp) in full.
-
-```lisp
-(defun clamp ((x i64) (lo i64) (hi i64)) i64
-  (requires (<= lo hi))
-  (ensures (and (<= lo result) (<= result hi)))
-  (cond ((< x lo) lo)
-        ((> x hi) hi)
+(defun percent ((x i64)) i64
+  (ensures (and (<= 0 result) (<= result 100)))
+  (cond ((< x 0) 0)
+        ((> x 100) 100)
         (else x)))
 
-(defthm already-in-range ((x i64))
-  (requires (and (>= x 0) (<= x 100)))
-  (= (clamp x 0 100) x))
+(defthm keep-valid-percentages ((x i64))
+  (requires (and (<= 0 x) (<= x 100)))
+  (= (percent x) x))
 
-(print (clamp (arg-int-or 0 42) 0 100))
+(print (percent (arg-int-or 0 42)))
 ```
 
-The postcondition alone would allow a function that always returns the lower bound. The theorem rules that implementation out by requiring every in-range value between 0 and 100 to stay unchanged. Writing independent claims helps a reviewer see what the code actually promises.
-
-## Using it with an agent
-
-1. Read the existing signatures with `lispect --json describe FILE`. Each function produces a JSON line with its source line, signature and contract flags.
-2. Run `lispect --json check FILE` for a quick static pass over the whole file. Untyped arguments, wrong return types, missing names and impure contracts fail before any script expression runs.
-3. Run `lispect --json verify FILE` to check domains, safety, termination measures, invariants, postconditions and theorems. Inspect the witness before editing the implementation or the contract.
-4. Build with `lispect build --verified FILE -o EXE`. A failed verification or Clang invocation preserves the previous output. Check the exit status before running it.
+Install Z3 for proofs if needed (`brew install z3` with Homebrew), then build
+and run the standalone executable.
 
 ```sh
-lispect --json verify examples/rejected/overflow.lisp
+./lispect build --verified percent.lisp -o percent
+./percent 140
+./percent 37
 ```
 
-This intentionally fails. A signed integer cannot increase past its maximum.
+The outputs are `100` and `37`. Now change `(else x)` to `(else 0)` and run
+`./lispect verify percent.lisp`. You may see a counterexample like this one.
 
-```json
-{"ok":false,"file":"examples/rejected/overflow.lisp","line":2,"column":1,"code":"E_PROOF","message":"strictly-larger: theorem (counterexample to obligation: x=9223372036854775807)"}
+```text
+lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation: x=37)
 ```
 
-Compiler errors go to stderr. JSON diagnostics identify the containing top-level form by line and use column 1. Tool errors without a source position use zeros. Successful `check` and `verify` summaries go to stdout. The `obligations` field is `null` for typechecking alone. Script stdout belongs to the program. File commands exit with 0 on success or 1 on error.
+Zero still satisfies the range check in `ensures`. The theorem catches the
+regression because **every valid percentage must pass through unchanged**.
+A verified build now fails. Restore `(else x)` to pass again.
 
 ### Interactive work
 
-```sh
-lispect repl
-```
+Run `./lispect repl` to try expressions. The REPL can infer types for
+`(defun square (x) (* x x))`. Enter `(square 6)` to get `36`, then `:quit`
+to exit. Source files require explicit signatures.
 
-Press **Tab** to complete built-ins, names defined in this session and commands such as `:describe`. Press Tab twice to list alternatives. Use **↑** and **↓** to recall entries, **Ctrl-R** to search history and **Ctrl-C** to cancel the current input. A multiline form is one editable entry.
+## How Lispect works
 
-The REPL can infer parameter and return types for `defun`. Try these forms one at a time.
+1. **Check the code.** `./lispect --json check percent.lisp` checks names,
+   types and function calls without running the program.
+2. **Prove the rules.** Lispect follows branches symbolically and asks Z3
+   whether any allowed input can violate a contract, loop invariant or
+   theorem. `./lispect --json verify percent.lisp` gives an agent the error
+   location and, when available, a counterexample.
+3. **Build a native executable.** `build --verified` requires the proof to
+   succeed. The Mac compiler emits ARM64 directly by default. Use `--c` for
+   Clang optimization. Programs built with `--jobs 4` use that route too.
+   The finished program runs without Lispect or Z3.
 
-```lisp
-(defun square (x) (* x x))
-(square 6)                       ; 36
-(defun identity (x) x)
-(identity 42)                    ; 42
-(identity "hello")               ; hello
-:describe
-```
+## Design philosophy
 
-Multiplication fixes the type of `x` and the result of `square` to `i64`. For `identity`, `:describe` shows `(defun identity ((x ?1)) ?1)`. The two occurrences of `?1` mean that each call returns the same type it receives. Each call is checked before execution. Source files and `lispect eval` still require explicit signatures.
+**Keep the reason for a fix in the repository.** A test for `37` records
+one failure. A theorem about every integer from 0 to 100 records what the
+reviewer meant. Put verified builds in CI so each agent has to meet the
+same requirement.
 
-Use `:verify` to check stored definitions. Give any remaining generic functions concrete types first. A failed redefinition leaves the previous definitions available. Use `:reset` to clear definitions and `:quit` or **Ctrl-D** to exit.
+**Review the rule as carefully as the fix.** The example still allows
+`(percent 140)` to return `0`. If inputs above 100 must return 100, make
+that a separate claim. Proofs cover the stated properties and modeled safety
+checks. Weakening a claim changes what the build guarantees.
 
-The terminal saves up to 1,000 entries in `~/.lispect_history` on exit. Start a submission with a space to keep it out of history. Recalling a definition requires submitting it again. Piped input never reads or writes history. The REPL recovers from individual errors. For a pass/fail process in CI, use a file command.
+[Language](docs/language.md) · [Proofs and limits](docs/verification.md) · [Native compiler](docs/arm64.md) · [Examples](examples/)
 
-### More examples
+## Benchmarks
 
-| Goal | Command |
-| --- | --- |
-| Check cyclic graph updates | `lispect verify examples/graphs.lisp` |
-| Prove a general loop terminates | `lispect verify examples/while.lisp` |
-| Check symbolic I/O requests | `lispect verify examples/compiler-io.lisp` |
-| Run a shebang script | `./examples/script.lisp 3` |
-| Check the safety of list reversal | `lispect verify examples/lists.lisp` |
-| Prove the odd-number sum by induction | `lispect verify examples/invariant.lisp` |
-| Expand a macro with a fresh binding | `lispect examples/macros.lisp` |
-| See a contradiction rejected | `lispect verify examples/rejected/contradiction.lisp` |
-| Inspect optimized assembly | `lispect asm bench/mix.lisp` |
-| Build the parallel checksum | `lispect build --verified --jobs 4 bench/mix.lisp -o target/mix` |
+### Execution time across languages
 
-Use `-` for standard input. With `run`, all tokens after the file name become program arguments. A plain script enforces runtime contracts. A `defthm` automatically requires a whole-file proof before execution or compilation. Use `--verified` before the file to enforce that requirement even when a file has no theorems.
+The [checksum benchmark](bench/bench.py) mixes 100 million integers and
+prints their sum. Every implementation returned `214747980183327845`.
+We ran the comparison twice, changing only how Lispect compiled the loop.
+The single-threaded build used direct ARM64 in the first run and Clang
+in the second. The four-thread build used Clang in both runs.
 
-[Direct tail recursion](docs/language.md#direct-tail-recursion) reuses one frame in both the C and ARM64 backends when the function has no `ensures` clause. Each iteration checks `requires` against the new arguments.
+| Implementation | Threads | Run 1 · default | Run 2 · `--c` |
+| --- | ---: | ---: | ---: |
+| Lispect 0.9.0 | 1 | 811.146 ms | 16.500 ms |
+| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 43.224 ms | 41.089 ms |
+| Python (CPython 3.9.6) | 1 | 7,475.764 ms | 7,055.964 ms |
+| Lispect 0.9.0 `--jobs 4` | Up to 4 | 6.871 ms | 7.548 ms |
 
-## Implementation and boundaries
+For this loop, **use `--c` for single-threaded speed**. SBCL beat the default
+ARM64 build. With Clang, Lispect ran the loop in about 40% of SBCL's time.
 
-In [the compiler](compiler/lispect.lisp), `verify-all` checks functions, claims and script expressions. `symbolic` interprets expressions under path conditions. `apply-symbolic` handles concrete and unknown callbacks. `reduction` and `parallel-fold` select eligible loops and generate their worker, partition and merge code. The [C runtime](compiler/lispect.h) provides the tracing collector, Z3 process transport, primitive operations and thread launch/join.
+Apple M6, macOS 27.2.1, Apple Clang 21. Each median covers seven fresh
+processes after one warmup, including startup and output. Compilation and
+proof time are excluded.
 
-Proofs trust the translation and Z3, with no independently checked Lean proof term. Verification covers explicit claims and modeled safety properties. List proofs track lengths and treat elements read with `car` as arbitrary. Mutual recursion and strict `arg-int` are outside the proof fragment. See the [verification guide](docs/verification.md) for the full limits.
+### Native compiler rebuild
 
-## 3D modeling benchmark
+The [rebuild benchmark](bench/arm64.py) used the same v0.9.0 binary and
+compiler source for six paired builds on the same Mac. Median time was
+**8.708 ms** for direct ARM64 and **7,940.565 ms** for C via Clang.
+The 912× difference covers everything from compiler launch to the finished
+executable, including the different checks each pipeline performs.
 
-The [Apple M6 results](bench/solid/README.md) show a 515× single-thread speedup at 512³ for identical Lispect source with interval projection on versus off. Tuned four-thread C++ had a 0.0867 ms median for one model, followed by automatically optimized four-thread Lispect at 0.0947 ms. In batches of 16, automatically generated Metal reached 0.0356 ms per model, with substantial timing overlap with handwritten Metal.
+### 3D volume calculation
 
-## Historical checksum benchmark
+In the [Lispect 0.7 benchmark](bench/solid/README.md), Lispect automatically
+converted a 512³ voxel scan into column counts. It took **0.0947 ms** per
+model with up to four CPU threads. Hand-tuned four-thread C++ using the
+same method took **0.0867 ms**. These are medians of 15 interleaved trials
+on an Apple M6, excluding process startup.
 
-On the 0.1 optimized first-order path on an Apple M6, the verified 100-million-item checksum took 14.213 ms on one thread and 5.931 ms with `--jobs 4`. The four-thread run was 1,112× faster than a CPython loop and 6.86× faster than typed SBCL, including process startup. These historical ratios apply to that workload and compiler version. Version 0.6 uses different code generation. [See the measurements and reproduce them](docs/performance.md).
-
-## Development checks
-
-```sh
-make test
-make test-arm64  # Apple silicon
-make self-verify
-```
-
-`make test` builds the compiler and runs the [Lispect suite](tests/suite.lisp). It requires Make, Clang, Z3 and Python 3 for the [ctypes client](tests/shared.py). On macOS, the Metal host tests also use the system frameworks. The suite exercises the REPL, CLI, compiler rebuilds, proofs, translation checker, Metal, interval optimizations and shared libraries. Run `make test-hosted` after `make bootstrap` for a quick check of the portable compiler.
-
-## License
-
-[MIT](LICENSE) © 2026 dkc
+[MIT License](LICENSE) © 2026 dkc
