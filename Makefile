@@ -50,7 +50,7 @@ test-hosted:
 # Link the compiler definitions into the suite for reader and editor tests.
 # The last line is the CLI's (main) invocation.
 TEST_SOURCES = tests/harness.lisp tests/repl.lisp tests/proofs.lisp tests/cli.lisp tests/dialects.lisp tests/tail.lisp \
-               tests/translation.lisp tests/backends.lisp tests/suite.lisp
+               tests/translation.lisp tests/reasoning.lisp tests/backends.lisp tests/suite.lisp
 ifneq ($(APPLE_ARM64),)
 test: arm64
 TEST_HOST = $(ARM_OUT)/lispect

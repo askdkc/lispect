@@ -34,6 +34,24 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
+## Revise an AI answer with ACL2 or Lean
+
+The source build includes `lispect reasoning`. It checks each listed premise
+and the conclusion, sends the results to the model for revision, and checks
+the revised answer again. The default is one revision. Use `--loops 1`
+through `--loops 5` to choose the count.
+
+With an Ollama model, `timeout` and either ACL2 (default) or Lean 4 on PATH, try
+
+```sh
+target/arm64/lispect reasoning --model qwen3:1.7b 'Is x + 1 greater than x for every integer x?'
+target/arm64/lispect --json reasoning --model qwen3:1.7b --prover lean --loops 3 'What is 2 + 2?'
+```
+
+Proofs cover the submitted integer and propositional formulas. Review the
+text for missing premises and mismatches. Unverified claims in the final
+answer give exit status 1. See the [model protocol and examples](docs/reasoning.md).
+
 ## Emacs core experiment
 
 `make emacs-core` builds an experimental scalar C and Objective-C translator

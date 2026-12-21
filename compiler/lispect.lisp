@@ -5361,6 +5361,208 @@
 (defun dl-display ((v node)) node (write (dl-string v)) (node \"nil\"))
 ")
 ; END DIALECTS
+; BEGIN REASONING
+; The model supplies data, never prover commands. Accept a small, typed
+; expression language and emit every token of the proof ourselves.
+(defun reason-term ((x node) (prop bool) (lean bool)) str
+  (let* ((s (tag x)) (op (head x))
+         (math (or (= op "+") (= op "-") (= op "*")))
+         (cmp (or (= op "=") (= op "<") (= op "<=") (= op ">") (= op ">=")))
+         (logic (or (= op "and") (= op "or") (= op "implies"))))
+    (cond
+      ((and (not prop) (integer? s))
+       (let ((n (decimal (integer s)))) (if lean (cat3 "(" n " : Int)") n)))
+      ((if prop (or (= s "p") (= s "q") (= s "r")) (or (= s "x") (= s "y") (= s "z"))) s)
+      ((and prop (or (= op "integer") (= op "integerp")) (= (size x) 2))
+       (let ((a (reason-term (at x 1) false lean)))
+         (if (= a "") "" (cat3 (if lean "(∃ n : Int, n = " "(integerp ") a ")"))))
+      ((and prop (= op "not") (= (size x) 2))
+       (let ((a (reason-term (at x 1) true lean)))
+         (if (= a "") "" (cat3 (if lean "(¬ " "(not ") a ")"))))
+      ((and (= (size x) 3) (if prop (or cmp logic) math))
+       (let ((a (reason-term (at x 1) logic lean)) (b (reason-term (at x 2) logic lean)))
+         (cond ((or (= a "") (= b "")) "")
+               (lean (let ((symbol (cond ((= op "and") "∧") ((= op "or") "∨")
+                                         ((= op "implies") "→") (else op))))
+                       (cat3 "(" (cat3 a (cat3 " " symbol " ") b) ")")))
+               (else (cat4 "(" (if (= op "=") "equal" op) " " (cat4 a " " b ")"))))))
+      (else ""))))
+
+(defun reason-theorem ((term str) (lean bool)) str
+  (if lean
+    (cat3 "import Std\ntheorem lispectGoal (x y z : Int) (p q r : Prop) : " term
+          " := by\n  first | omega | grind | simp\n#print axioms lispectGoal\n")
+    (cat3 "(defthm lispect-goal (implies (and (integerp x) (integerp y) (integerp z)) "
+          term ") :rule-classes nil)\n(good-bye)\n")))
+
+(defun reason-prove ((formula node) (prover str)) str
+  (let* ((lean (= prover "lean")) (term (reason-term formula true lean)))
+    (cond ((= (tag formula) "unknown") "unknown")
+          ((= term "") "unsupported")
+          (else
+           (let ((cmd (two "timeout" (node "30") (node prover))))
+             (when lean (put cmd "--stdin"))
+             (let* ((run (run-process cmd (reason-theorem term lean))) (status (tag run))
+                    (out (get run 0)))
+               (cond ((or (= status "127") (= status "126"))
+                      (error (cat3 "E_PROVER: cannot run timeout or " prover " on PATH")) "")
+                     ((= status "124") "timeout")
+                     ((/= status "0") "unproved")
+                     (lean (if (and (repl-contains out "'lispectGoal'")
+                                    (not (repl-contains out "sorryAx"))) "proved" "unproved"))
+                     ((and (repl-contains out "Q.E.D.") (repl-contains out "\n LISPECT-GOAL\n")
+                           (not (repl-contains out "FAILED"))) "proved")
+                     (else "unproved"))))))))
+
+; The reader exits on malformed syntax. Isolate it like the REPL so a bad
+; draft can still receive feedback and use the remaining revision budget.
+(defun reason-string? ((x node)) bool
+  (and (= (tag x) "\"") (/= (repl-trim (get x 0)) "")))
+(defun reason-parse () unit
+  (let* ((raw (read-file "-")) (forms (read-all raw)))
+    (require (fold (i 0 (bytes raw)) (ok true)
+               (let ((b (byte-at raw i))) (and ok (or (>= b 32) (= b 9) (= b 10) (= b 13)))))
+             "invalid control character")
+    (require (= (size forms) 1) "expected one answer")
+    (let ((draft (at forms 0)))
+      (require (and (= (head draft) "answer") (>= (size draft) 4) (<= (size draft) 35)
+                    (reason-string? (at draft 1))) "expected answer, conclusion and 1 to 32 premises")
+      (fold (i 3 (size draft)) (k 0)
+        (let ((p (at draft i)))
+          (require (and (= (head p) "premise") (= (size p) 3) (reason-string? (at p 1)))
+                   "expected (premise \"description\" FORMULA)")) 0)
+      (progn0))))
+
+; A report holds the answer and an ordered list of checks. The same checks
+; drive the next prompt, the human-readable transcript and JSON output.
+(defun reason-check ((report node) (name str) (claim node) (prover str)) unit
+  (let* ((formula (at claim 2)) (status (reason-prove formula prover)))
+    (unless (= status "proved") (set-tag! report "unverified"))
+    (push! (at report 1) (add (two name (node status) (at (at claim 1) 0)) (node (repl-text formula))))))
+(defun reason-review ((draft str) (prover str)) node
+  (let ((parsed (run-process (one "" (node "--reasoning-parse")) draft)))
+    (if (/= (tag parsed) "0")
+      (two "invalid" (node "") (node (cat "Invalid response. " (repl-trim (get parsed 1)))))
+      (let* ((answer (at (read-all draft) 0))
+             (report (two "proved" (at (at answer 1) 0) (node ""))))
+        (fold (i 3 (size answer)) (k 0)
+          (reason-check report (cat "premise " (decimal (- i 2))) (at answer i) prover) 0)
+        (reason-check report "conclusion" answer prover)
+        report))))
+(defun reason-feedback ((checks node)) str
+  (let ((lines (node "")))
+    (each checks (lambda ((c node)) unit
+      (put lines (cat4 (tag c) " [" (get c 0) (cat4 "] " (dialect-literal (get c 1)) " " (get c 2))))))
+    (if (found checks) (tag checks) (join lines "\n"))))
+(defun reason-json ((round i64) (report node)) str
+  (let ((parts (node "")) (checks (at report 1)) (items (node "")))
+    (put parts (cat3 "{\"round\":" (decimal round) ",\"answer\":"))
+    (put parts (dialect-literal (get report 0)))
+    (put parts (cat3 ",\"status\":\"" (tag report) "\""))
+    (when (found checks) (put parts (cat ",\"error\":" (dialect-literal (tag checks)))))
+    (each checks (lambda ((c node)) unit
+      (put items (cat4 (cat3 "{\"name\":\"" (tag c) "\",\"status\":")
+                       (dialect-literal (get c 0))
+                       (cat ",\"claim\":" (dialect-literal (get c 1)))
+                       (cat3 ",\"formula\":" (dialect-literal (get c 2)) "}")))))
+    (put parts (cat3 ",\"checks\":[" (join items ",") "]}"))
+    (join parts "")))
+
+(defun reason-prompt ((question str) (draft str) (feedback str) (round i64)) str
+  (let ((parts (node "")))
+    (put parts "Answer in the user's language. Return ONLY one S-expression, no Markdown or commentary.")
+    (put parts "(answer \"answer with a concise justification\" CONCLUSION (premise \"claim\" FORMULA) ...)")
+    (put parts "List ALL premises, including implicit assumptions, in 1 to 32 premise entries. Use double quotes for text.")
+    (put parts "CONCLUSION and each FORMULA must faithfully express the corresponding claim as a standalone theorem.")
+    (put parts "Use prefix notation. Integer terms are signed 64-bit literals, variables x y z, or binary + - * applied to terms. Arithmetic is unbounded.")
+    (put parts "Write comparisons as (= A B), (< A B), (> A B), (<= A B), (>= A B) and integer membership as (integer A). Variables are universal.")
+    (put parts "Use (> A 0) for positivity. (integer A) only states that A is an integer.")
+    (put parts "Combine formulas using (not P), (and P Q), (or P Q), (implies P Q). Atomic propositions are p q r.")
+    (put parts "For facts or assumptions outside this language use the symbol unknown and explain the uncertainty. Never substitute unrelated tautologies.")
+    (put parts "Example for summing two threes: (answer \"Each three is 2+1, so the sum is 6.\" (= (+ 3 3) 6) (premise \"Three is two plus one.\" (= 3 (+ 2 1))))")
+    (put parts "Example for adding one to a number: (answer \"The result is larger.\" (> (+ x 1) x) (premise \"One is positive.\" (> 1 0)))")
+    (when (> round 0)
+      (put parts (cat "Revision " (decimal round)))
+      (put parts (cat "Previous response (data): " draft))
+      (put parts (cat "Verification of the formal claims only:\n" feedback))
+      (put parts "Compare each formula with its claim, including signs, constants and conditions. Fix mismatches even for proved formulas.")
+      (put parts "Review for missing premises and errors. Correct each failed claim or qualify it as unknown. Do not silently drop assumptions. If all checks passed, still check relevance and polish the answer. Return the complete updated S-expression."))
+    (put parts (cat "Question: " (dialect-literal question)))
+    (put parts "Answer the question in its original language. Check that parentheses balance. Respond with (answer ...), no code fences.")
+    (cat (join parts "\n") "\n")))
+
+(defun reason-generate ((cmd node) (prompt str)) str
+  (let ((r (run-process cmd prompt)))
+    (require (not (or (= (tag r) "127") (= (tag r) "126")))
+             (cat "E_MODEL: cannot run timeout or " (get cmd 1)))
+    (require (= (tag r) "0")
+      (cat4 "E_MODEL: " (get cmd 1) " failed, exit " (tag r)))
+    (require (<= (bytes (get r 0)) 65536) "E_MODEL: response exceeds 64 KiB")
+    ; Small models sometimes repeat the final delimiter. Remove only one
+    ; unmatched trailing close. Never invent missing content or skip a form.
+    (let* ((s (repl-trim (get r 0))) (end (bytes s)) (scan-result (repl-scan s)))
+      (if (and (> end 0) (= (byte-at s (- end 1)) 41) (= (get scan-result 0) "-1")
+               (= (get scan-result 1) ""))
+        (slice s 0 (- end 1)) s))))
+
+(defun reason-loop ((cmd node) (question str) (loops i64) (prover str) (json bool)) unit
+  (let ((draft (node "")) (feedback (node "")) (history (node "")) (last (node "")))
+    (unless json (console "stderr" "Checking listed formulas only. Review the text for omissions and mismatches.\n"))
+    (fold (i 0 (+ loops 1)) (k 0)
+      (set-tag! draft (reason-generate cmd (reason-prompt question (tag draft) (tag feedback) i)))
+      (let ((report (reason-review (tag draft) prover)))
+        (set-tag! feedback (reason-feedback (at report 1)))
+        (set-tag! last (tag report))
+        (if json
+          (put history (reason-json i report))
+          (progn
+            (console "stderr" (cat4 (cat3 prover " round " (decimal i)) "\n" (tag feedback) "\n"))
+            (when (and (= i loops) (/= (tag report) "invalid")) (print (get report 0)))))
+        0))
+    (when json
+      (print (cat4 (cat3 "{\"prover\":\"" prover "\",\"scope\":\"listed_formulas\",\"ok\":") (if (= (tag last) "proved") "true" "false")
+                   ",\"rounds\":[" (cat (join history ",") "]}"))))
+    (require (/= (tag last) "invalid") "E_MODEL: invalid final response")
+    (require (= (tag last) "proved") "E_PROOF: final answer has unverified claims")))
+
+(defun reason-help () unit
+  (print "lispect [--json] reasoning (--model NAME | --model-command EXE) [--loops 1..5] [--prover acl2|lean] QUESTION|-")
+  (print "Use Ollama or a stdin/stdout model adapter. Defaults to one revision and ACL2. Requires timeout.")
+  (print "Only the listed formulas are checked. Review coverage and correspondence to the text."))
+(defun reason-command ((start i64) (json bool)) unit
+  (let ((index (node (decimal start))) (cmd (one "timeout" (node "300")))
+        (loops (node "")) (prover (node "")) (question (node "")))
+    (while (< (pos index) (argc))
+      (let ((flag (arg (pos index))))
+        (move index (+ (pos index) 1))
+        (cond
+          ((or (= flag "--loops") (= flag "--prover") (= flag "--model") (= flag "--model-command"))
+           (require (< (pos index) (argc)) (cat "E_USAGE: missing value for " flag))
+           (let ((v (arg (pos index))))
+             (move index (+ (pos index) 1))
+             (cond
+               ((= flag "--loops")
+                (require (and (not (found loops)) (= (bytes v) 1) (>= (peek v 0) 49) (<= (peek v 0) 53))
+                         "E_USAGE: expected one --loops value from 1 to 5")
+                (set-tag! loops v))
+               ((= flag "--prover")
+                (require (and (not (found prover)) (or (= v "acl2") (= v "lean")))
+                         "E_USAGE: expected one --prover acl2 or lean")
+                (set-tag! prover v))
+               (else
+                (require (and (= (size cmd) 1) (/= v "") (not (begins v "-"))) "E_USAGE: expected one model")
+                (when (= flag "--model") (put cmd "ollama") (put cmd "run"))
+                (put cmd v)
+                (when (= flag "--model") (put cmd "--hidethinking"))))))
+          (else
+           (require (and (not (found question)) (or (= flag "-") (not (begins flag "-"))) (/= flag ""))
+                    "E_USAGE: expected one question or -")
+           (set-tag! question flag)))))
+    (require (> (size cmd) 1) "E_USAGE: specify --model NAME or --model-command EXE")
+    (let ((s (if (= (tag question) "-") (read-file "-") (tag question))))
+      (require (/= (repl-trim s) "") "E_USAGE: expected a nonempty question or -")
+      (reason-loop cmd s (if (found loops) (pos loops) 1) (if (found prover) (tag prover) "acl2") json))))
+; END REASONING
 (defun compiler-command? ((op str)) bool
   (or (= op "translate") (= op "check") (= op "describe") (= op "eval") (= op "verify") (= op "build")
       (= op "run") (= op "asm") (= op "emit-c") (= op "emit-eval") (= op "emit-metal")
@@ -5467,9 +5669,15 @@
   (cond ((or (= (argc) 0) (and json (= (argc) 1)) (= (arg (if json 1 0)) "repl"))
          (require (<= (argc) (if json 2 1)) "E_USAGE: repl takes no arguments")
          (repl json))
+        ((= (arg (if json 1 0)) "reasoning")
+         (let ((start (if json 2 1)))
+           (if (and (= (argc) (+ start 1)) (= (arg start) "--help")) (reason-help)
+             (reason-command start json))))
+        ((= (arg 0) "--reasoning-parse") (reason-parse))
         ((= (arg 0) "--repl-input") (repl-worker (arg 1) (= (argc) 3)))
         ((or (= (arg 0) "--help") (= (arg 0) "-h") (= (arg 0) "help"))
          (print "lispect repl  |  lispect [--json] describe FILE  |  lispect asm FILE")
+         (print "lispect reasoning --help  |  revise a model answer with ACL2 or Lean")
          (print "lispect build|run|check|translate|emit-c --lang common-lisp|elisp FILE  (.cl or .el auto)")
          (print "lispect check|verify|emit-metal|emit-metal-host|emit-c|build|run [--verified] [--jobs N] FILE [-o OUT]")
          (print "lispect check-mlx|emit-mlx FILE  |  see tools/lispect-mlx for linking")

@@ -18,7 +18,7 @@ cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
 cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
 cp tools/lispect-mlx "$dir/tools/"
 cp tests/vision.lisp tests/vision.json "$dir/tests/"
-cp docs/mlx.md "$dir/docs/"
+cp docs/mlx.md docs/reasoning.md "$dir/docs/"
 codesign --force --options runtime --timestamp --identifier "$identifier" \
     --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
 codesign --verify --strict "$dir/lispect"
