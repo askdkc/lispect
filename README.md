@@ -83,6 +83,29 @@ Run `./lispect repl` to try expressions. The REPL can infer types for
 `(defun square (x) (* x x))`. Enter `(square 6)` to get `36`, then `:quit`
 to exit. Source files require explicit signatures.
 
+## Optional MLX support on Apple silicon
+
+Lispect can run tensor operations with MLX, load SafeTensors weights,
+crop and resize JPEG images, and read JSON. MLX support is available
+from source and is not included in the v0.9.0 release.
+
+On an Apple silicon Mac, install Clang, Z3, MLX (including its headers,
+native libraries and Metal shaders), json-c and jpeg-turbo. From the root
+of a current checkout, run the [vision test](tests/vision.lisp) with a
+local JPEG in place of `photo.jpg`. It prints `OK` on success.
+
+```sh
+make mlx
+tools/lispect-mlx check tests/vision.lisp
+tools/lispect-mlx build tests/vision.lisp -o target/vision
+target/vision photo.jpg tests/vision.json
+```
+
+The executable needs MLX and its Metal shaders at runtime. It runs
+without Python or Lispect. The compiler checks argument counts and
+Lispect types. Proofs do not cover native library calls or GPU behavior.
+See the [MLX guide](docs/mlx.md) for library paths and supported operations.
+
 ## How Lispect works
 
 1. **Check the code.** `./lispect --json check percent.lisp` checks names,

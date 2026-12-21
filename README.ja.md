@@ -83,6 +83,28 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 `(defun square (x) (* x x))` と定義して `(square 6)` を入力すると `36` が返ります。
 終了するには `:quit` を入力します。ソースファイルでは引数と戻り値の型を明記します。
 
+## Apple シリコンで MLX を使う（オプション）
+
+Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
+JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
+v0.9.0 の配布版には MLX 対応が含まれていないため、最新のソースコードからビルドします。
+
+Apple シリコン搭載 Mac に Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、
+json-c、jpeg-turbo をインストールします。リポジトリのルートで、`photo.jpg` を手元の JPEG 画像のパスに
+置き換えて[画像処理のテスト](tests/vision.lisp)を実行します。成功すると `OK` と表示されます。
+
+```sh
+make mlx
+tools/lispect-mlx check tests/vision.lisp
+tools/lispect-mlx build tests/vision.lisp -o target/vision
+target/vision photo.jpg tests/vision.json
+```
+
+実行時には MLX とその Metal シェーダーが必要です。Python や Lispect は不要です。
+コンパイラは引数の個数と Lispect の型をチェックします。ネイティブライブラリの呼び出しや
+GPU の動作は証明の対象外です。ライブラリのパスの設定方法や利用できる演算については
+[MLX ガイド](docs/mlx.md)を参照してください。
+
 ## Lispect の仕組み
 
 1. **コードを調べる。** `./lispect --json check percent.lisp` で、プログラムを実行せずに名前、型、関数の呼び出しを確認します。
