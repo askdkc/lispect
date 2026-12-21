@@ -9,12 +9,16 @@ dest="$PWD/target/release-arm64"
 mkdir -p "$dest"
 tmp=$(mktemp -d "$dest/stage.XXXXXXXX")
 dir="$tmp/$name"
-mkdir -p "$dir/compiler"
+mkdir -p "$dir/compiler" "$dir/tools" "$dir/tests" "$dir/docs"
 cp target/arm64/lispect "$dir/lispect"
 cp compiler/lispect.lisp "$dir/compiler/"
 cp docs/arm64.md "$dir/README.md"
 cp LICENSE "$dir/"
 cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
+cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
+cp tools/lispect-mlx "$dir/tools/"
+cp tests/vision.lisp tests/vision.json "$dir/tests/"
+cp docs/mlx.md "$dir/docs/"
 codesign --force --options runtime --timestamp --identifier "$identifier" \
     --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
 codesign --verify --strict "$dir/lispect"
@@ -30,6 +34,9 @@ printf '%s\n' "$details" | grep 'flags=.*runtime'
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
     codesign --verify --strict ./lispect
+    test "$(./lispect --version)" = "lispect $version"
+    unset LISPECT_MLX_COMPILER
+    tools/lispect-mlx check tests/vision.lisp
     PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
     PATH=/nonexistent ./second build compiler/lispect.lisp -o third
     PATH=/nonexistent ./lispect build --arm64-reference compiler/lispect.lisp -o reference

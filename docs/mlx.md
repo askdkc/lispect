@@ -1,16 +1,21 @@
 # MLX and JPEG for Apple silicon
 
-Build the optional compiler with `make mlx` on macOS. Install Clang, Z3,
+The v0.10.0 macOS archive includes the compiler, `tools/lispect-mlx` and
+the vision test. Run the commands below from the extracted directory.
+In a source checkout, run `make mlx` first.
+
+To build an MLX program, install Clang, Z3,
 MLX (including headers, Metal shaders and native libraries), json-c and
 jpeg-turbo. Set `LISPECT_MLX_DIR` to a directory with `include/mlx` and
 `lib/libmlx.dylib` to override the Homebrew MLX path. The 0.32.4 MLX wheel
 includes both. Set `HOMEBREW_PREFIX` to override /opt/homebrew.
-Use only trusted programs and model files.
+Use only trusted programs and model files. Replace `photo.jpg` with a local
+JPEG. The test prints `OK` if the tensor, image and JSON checks pass.
 
 ```sh
 tools/lispect-mlx check tests/vision.lisp
-tools/lispect-mlx build tests/vision.lisp -o target/vision
-target/vision photo.jpg
+tools/lispect-mlx build tests/vision.lisp -o vision
+./vision photo.jpg tests/vision.json
 ```
 
 The self-hosted compiler provides `check-mlx` and `emit-mlx`. They opt into

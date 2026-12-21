@@ -2,7 +2,11 @@
 # Build an Apple-silicon executable with the optional MLX runtime.
 set -eu
 root=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd)
-compiler=${LISPECT_MLX_COMPILER:-$root/target/mlx/lispect}
+compiler=$root/lispect
+if [ ! -x "$compiler" ]; then
+    compiler=$root/target/mlx/lispect
+fi
+compiler=${LISPECT_MLX_COMPILER:-$compiler}
 export LISPECT_RUNTIME_DIR="$root/compiler"
 if [ "$#" = 2 ] && [ "$1" = check ]; then
     exec "$compiler" check-mlx "$2"

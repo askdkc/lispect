@@ -11,8 +11,9 @@ show the agent an input that explains why. The rule survives a new session,
 a new model, or a change of maintainer.
 
 Lispect also aims to make both compilation and execution as fast as possible
-on Apple silicon. The [Mac release](https://github.com/askdkc/lispect/releases/tag/v0.9.0)
-can compile its own source directly to ARM64 machine code.
+on Apple silicon. The [Mac release](https://github.com/askdkc/lispect/releases/tag/v0.10.0)
+can compile its own source directly to ARM64 machine code. Version 0.10.0
+adds [optional MLX support](docs/mlx.md) for tensor and image processing.
 [See how it compares with Python, Common Lisp and C++](#benchmarks).
 
 ## Quick start
@@ -21,9 +22,9 @@ The native release requires an Apple silicon Mac running macOS 13 or later.
 Download the binary and evaluate an expression.
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.9.0/lispect-0.9.0-macos-arm64.tar.gz
-tar -xzf lispect-0.9.0-macos-arm64.tar.gz
-cd lispect-0.9.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.10.0/lispect-0.10.0-macos-arm64.tar.gz
+tar -xzf lispect-0.10.0-macos-arm64.tar.gz
+cd lispect-0.10.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -86,19 +87,19 @@ to exit. Source files require explicit signatures.
 ## Optional MLX support on Apple silicon
 
 Lispect can run tensor operations with MLX, load SafeTensors weights,
-crop and resize JPEG images, and read JSON. MLX support is available
-from source and is not included in the v0.9.0 release.
+crop and resize JPEG images, and read JSON. The v0.10.0 archive includes
+the MLX build driver, runtime headers and [vision test](tests/vision.lisp).
 
-On an Apple silicon Mac, install Clang, Z3, MLX (including its headers,
-native libraries and Metal shaders), json-c and jpeg-turbo. From the root
-of a current checkout, run the [vision test](tests/vision.lisp) with a
-local JPEG in place of `photo.jpg`. It prints `OK` on success.
+To build the example, install Clang, Z3, MLX (including its headers,
+native libraries and Metal shaders), json-c and jpeg-turbo. Run these
+commands in the extracted directory, replacing `photo.jpg` with a local
+JPEG. In a source checkout, run `make mlx` first. The test prints `OK`
+on success.
 
 ```sh
-make mlx
 tools/lispect-mlx check tests/vision.lisp
-tools/lispect-mlx build tests/vision.lisp -o target/vision
-target/vision photo.jpg tests/vision.json
+tools/lispect-mlx build tests/vision.lisp -o vision
+./vision photo.jpg tests/vision.json
 ```
 
 The executable needs MLX and its Metal shaders at runtime. It runs

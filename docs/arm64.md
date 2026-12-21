@@ -1,4 +1,4 @@
-# Lispect 0.9 for Apple silicon
+# Lispect 0.10 for Apple silicon
 
 The native compiler targets macOS 13 or later on arm64. To rebuild, place
 the executable and `compiler/lispect.lisp` in one directory as in the macOS
@@ -30,6 +30,9 @@ distribution certificate. Compare the second and third executables.
   multiple execution jobs and interval specialization use the C route.
   For C compilation outside a checkout set `LISPECT_RUNTIME_DIR` to the
   directory containing `lispect.h`. Metal requires its own toolchain.
+* For MLX tensor operations, use `tools/lispect-mlx` from the extracted
+  archive. Run `tools/lispect-mlx check tests/vision.lisp` to type-check
+  the example. See `docs/mlx.md` for the libraries and build instructions.
 * For a source-only checkout without a native compiler, `make arm64`
   first uses Clang to build the C seed and the prelinked runtime. A change
   to the C runtime calls for `make bootstrap-arm64`.

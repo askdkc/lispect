@@ -11,8 +11,9 @@ AI がバグを直したら、今後も守るべき条件を修正したコー�
 セッションやモデル、担当者が変わっても、ルールはコードに残ります。
 
 Lispect は、Apple シリコン上でコンパイルと実行の両方を限界まで速くすることも目指しています。
-[Mac 向けの配布バイナリ](https://github.com/askdkc/lispect/releases/tag/v0.9.0)は、
+[Mac 向けの配布バイナリ](https://github.com/askdkc/lispect/releases/tag/v0.10.0)は、
 自身のソースコードを ARM64 の機械語に直接コンパイルできます。
+バージョン 0.10.0 では、テンソル演算や画像処理に [MLX](docs/mlx.md) を使えるようになりました。
 [Python、Common Lisp、C++ との速度比較](#ベンチマーク)も掲載しています。
 
 ## 使ってみる
@@ -21,9 +22,9 @@ Lispect は、Apple シリコン上でコンパイルと実行の両方を限界
 ダウンロードして、式を一つ実行してみましょう。
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.9.0/lispect-0.9.0-macos-arm64.tar.gz
-tar -xzf lispect-0.9.0-macos-arm64.tar.gz
-cd lispect-0.9.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.10.0/lispect-0.10.0-macos-arm64.tar.gz
+tar -xzf lispect-0.10.0-macos-arm64.tar.gz
+cd lispect-0.10.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -87,17 +88,18 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
 JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
-v0.9.0 の配布版には MLX 対応が含まれていないため、最新のソースコードからビルドします。
+v0.10.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
+[画像処理のテスト](tests/vision.lisp)が含まれています。
 
-Apple シリコン搭載 Mac に Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、
-json-c、jpeg-turbo をインストールします。リポジトリのルートで、`photo.jpg` を手元の JPEG 画像のパスに
-置き換えて[画像処理のテスト](tests/vision.lisp)を実行します。成功すると `OK` と表示されます。
+テストのビルドには Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、
+json-c、jpeg-turbo が必要です。配布版を展開したディレクトリで、`photo.jpg` を手元の JPEG 画像の
+パスに置き換えて次のコマンドを実行します。ソースコードからビルドする場合は、先にリポジトリの
+ルートで `make mlx` を実行してください。テストが成功すると `OK` と表示されます。
 
 ```sh
-make mlx
 tools/lispect-mlx check tests/vision.lisp
-tools/lispect-mlx build tests/vision.lisp -o target/vision
-target/vision photo.jpg tests/vision.json
+tools/lispect-mlx build tests/vision.lisp -o vision
+./vision photo.jpg tests/vision.json
 ```
 
 実行時には MLX とその Metal シェーダーが必要です。Python や Lispect は不要です。
