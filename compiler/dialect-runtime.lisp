@@ -1,0 +1,180 @@
+; Native helpers for translated programs. Only reachable definitions are linked.
+; Integers use canonical decimal tags. Other tags are nil, t, text, sym and pair.
+(defun dl-truth ((v node)) bool (/= (tag v) "nil"))
+(defun dl-bool ((b bool)) node (node (if b "t" "nil")))
+(defun dl-box ((v node)) node (let ((box (node "box"))) (push! box v) box))
+(defun dl-store ((box node) (v node)) node (set-at! box 0 v) v)
+(defun dl-load ((box node)) node
+  (when (= (tag (at box 0)) "unbound") (error "unbound global variable")) (at box 0))
+(defun dl-text ((s str)) node (let ((v (node "text"))) (push! v (node s)) v))
+(defun dl-string ((v node)) str
+  (unless (= (tag v) "text") (error "expected string")) (tag (at v 0)))
+(defun dl-pair ((x node) (y node)) node
+  (let ((v (node "pair"))) (push! v x) (push! v y) v))
+(defun dl-part ((v node) (i i64)) node
+  (if (dl-truth v)
+    (progn (unless (= (tag v) "pair") (error "expected list")) (at v i)) v))
+(defun dl-map ((fn (fn (node) node)) (xs node)) node
+  (let ((p (dl-box xs)) (items (node "")))
+    (while (dl-truth (at p 0))
+      (push! items (funcall fn (dl-part (at p 0) 0)))
+      (dl-store p (dl-part (at p 0) 1)))
+    (fold (i 0 (size items)) (tail (node "nil"))
+      (dl-pair (at items (- (- (size items) i) 1)) tail))))
+(defun dl-rev-onto ((xs node) (ys node)) node
+  (let ((p (dl-box xs)) (out (dl-box ys)))
+    (while (dl-truth (at p 0))
+      (dl-store out (dl-pair (dl-part (at p 0) 0) (at out 0)))
+      (dl-store p (dl-part (at p 0) 1)))
+    (at out 0)))
+(defun dl-nth ((idx node) (xs node)) node
+  (let ((n (integer (dl-number idx))) (p (dl-box xs)) (i (node "0")))
+    (when (< n 0) (error "negative list index"))
+    (while (and (< (integer (tag i)) n) (dl-truth (at p 0)))
+      (dl-store p (dl-part (at p 0) 1))
+      (set-tag! i (decimal (+ 1 (integer (tag i))))))
+    (dl-part (at p 0) 0)))
+(defun dl-equal ((a node) (b node)) bool
+  (and (= (tag a) (tag b))
+       (cond ((= (tag a) "pair") (and (dl-equal (at a 0) (at b 0)) (dl-equal (at a 1) (at b 1))))
+             ((= (size a) 1) (= (tag (at a 0)) (tag (at b 0))))
+             (else true))))
+(defun dl-eq ((a node) (b node)) bool
+  (if (or (= (tag a) "pair") (= (tag a) "text")) (same-node? a b) (dl-equal a b)))
+(defun dl-kind ((v node) (op str)) bool
+  (cond ((= op "stringp") (= (tag v) "text"))
+        ((= op "symbolp") (or (= (tag v) "nil") (= (tag v) "t") (= (tag v) "sym")))
+        ((= op "consp") (= (tag v) "pair"))
+        ((= op "atom") (/= (tag v) "pair"))
+        (else (or (= (tag v) "nil") (= (tag v) "pair")))))
+(defun dl-length ((v node)) node
+  (if (= (tag v) "text")
+    (let ((s (dl-string v)))
+      (node (decimal (fold (i 0 (bytes s)) (n 0)
+        (if (= (logand (byte-at s i) 192) 128) n (+ n 1))))))
+    (let ((p (dl-box v)) (n (node "0")))
+      (while (dl-truth (at p 0))
+        (dl-store p (dl-part (at p 0) 1))
+        (set-tag! n (decimal (+ 1 (integer (tag n))))))
+      n)))
+
+; Use machine arithmetic when representable. On overflow, operate on magnitudes.
+(defun dl-number? ((v node)) bool
+  (let ((b (byte-at (tag v) 0))) (or (= b 45) (and (>= b 48) (<= b 57)))))
+(defun dl-number ((v node)) str
+  (unless (dl-number? v) (error "expected integer")) (tag v))
+(defun dl-neg? ((s str)) bool (= (byte-at s 0) 45))
+(defun dl-mag ((s str)) str (if (dl-neg? s) (slice s 1 (bytes s)) s))
+(defun dl-sign ((s str) (neg bool)) str (if (and neg (/= s "0")) (cat "-" s) s))
+(defun dl-mag-cmp ((a str) (b str)) i64
+  (if (/= (bytes a) (bytes b)) (- (bytes a) (bytes b))
+    (fold (i 0 (bytes a)) (diff 0)
+      (if (= diff 0) (- (byte-at a i) (byte-at b i)) diff))))
+(defun dl-cmp ((x node) (y node)) i64
+  (let ((a (dl-number x)) (b (dl-number y)))
+    (cond ((/= (dl-neg? a) (dl-neg? b)) (if (dl-neg? a) -1 1))
+          ((dl-neg? a) (dl-mag-cmp (dl-mag b) (dl-mag a)))
+          (else (dl-mag-cmp a b)))))
+(defun dl-digit ((s str) (i i64)) i64
+  (if (< i (bytes s)) (- (byte-at s (- (- (bytes s) 1) i)) 48) 0))
+; Compute a + factor*b for factor in -1..9, with a >= b for subtraction.
+(defun dl-combine ((a str) (b str) (factor i64)) str
+  (let* ((digits (node "")) (n (if (> (bytes a) (bytes b)) (bytes a) (bytes b)))
+         (carry (fold (i 0 n) (c 0)
+           (let ((v (+ c (dl-digit a i) (* factor (dl-digit b i)))))
+             (push! digits (node (decimal (rem (+ v 10) 10))))
+             (if (< v 0) -1 (/ v 10))))))
+    (let ((s (fold (i 0 n) (acc (if (= carry 0) "" (decimal carry)))
+               (let ((d (tag (at digits (- (- n 1) i)))))
+                 (if (and (= acc "") (= d "0")) "" (cat acc d))))))
+      (if (= s "") "0" s))))
+(defun dl-add ((x node) (y node)) node
+  (let ((a (dl-number x)) (b (dl-number y)))
+    (if (and (integer? a) (integer? b)
+             (or (/= (dl-neg? a) (dl-neg? b))
+                 (= (< (+ (integer a) (integer b)) 0) (dl-neg? a))))
+      (node (decimal (+ (integer a) (integer b))))
+      (let ((u (dl-mag a)) (v (dl-mag b)))
+        (node (cond ((= (dl-neg? a) (dl-neg? b)) (dl-sign (dl-combine u v 1) (dl-neg? a)))
+                    ((>= (dl-mag-cmp u v) 0) (dl-sign (dl-combine u v -1) (dl-neg? a)))
+                    (else (dl-sign (dl-combine v u -1) (dl-neg? b)))))))))
+(defun dl-neg ((x node)) node
+  (let ((a (dl-number x))) (node (dl-sign (dl-mag a) (not (dl-neg? a))))))
+(defun dl-sub ((x node) (y node)) node (dl-add x (dl-neg y)))
+(defun dl-min ((x node) (y node)) node (if (<= (dl-cmp x y) 0) x y))
+(defun dl-max ((x node) (y node)) node (if (>= (dl-cmp x y) 0) x y))
+(defun dl-mul ((x node) (y node)) node
+  (let ((a (dl-number x)) (b (dl-number y)))
+    (cond ((or (= a "0") (= b "0")) (node "0"))
+          ((= a "-1") (dl-neg y))
+          ((and (integer? a) (integer? b)
+                (= (/ (* (integer a) (integer b)) (integer a)) (integer b)))
+           (node (decimal (* (integer a) (integer b)))))
+          (else (let* ((u (dl-mag a)) (v (dl-mag b))
+                       (product (fold (i 0 (bytes v)) (p "0")
+                                  (dl-combine (cat p "0") u (- (byte-at v i) 48)))))
+                  (node (dl-sign product (/= (dl-neg? a) (dl-neg? b)))))))))
+(defun dl-expt ((x node) (y node)) node
+  (let ((n (integer (dl-number y))))
+    (dl-number x)
+    (when (< n 0) (error "negative exponent is unsupported"))
+    (if (= n 0) (node "1")
+      (let* ((half (dl-expt x (node (decimal (/ n 2))))) (sq (dl-mul half half)))
+        (if (= (rem n 2) 0) sq (dl-mul sq x))))))
+(defun dl-div ((x node) (y node) (op str)) node
+  (let ((a (integer (dl-number x))) (b (integer (dl-number y))))
+    (let ((r (rem a b)))
+      (cond ((= op "mod") (node (decimal (if (and (/= r 0) (/= (< r 0) (< b 0))) (+ r b) r))))
+            ((= op "rem") (node (decimal r)))
+            ((and (= op "exact") (/= r 0)) (error "ratios are unsupported") (node "nil"))
+            ((= b -1) (dl-neg x))
+            (else (node (decimal (/ a b))))))))
+
+(defun dl-quoted ((s str)) str
+  (cat (fold (i 0 (bytes s)) (out "\"")
+         (let ((b (byte-at s i)))
+           (cat out (cat (if (or (= b 34) (= b 92)) "\\" "") (slice s i (+ 1 i)))))) "\""))
+(defun dl-show ((v node) (cl bool) (escape bool)) str
+  (cond ((= (tag v) "text") (if escape (dl-quoted (dl-string v)) (dl-string v)))
+        ((= (tag v) "sym") (tag (at v 0)))
+        ((= (tag v) "pair")
+         (let ((p (dl-box v)) (items (node "")))
+           (while (= (tag (at p 0)) "pair")
+             (push! items (node (dl-show (at (at p 0) 0) cl escape)))
+             (dl-store p (at (at p 0) 1)))
+           (when (dl-truth (at p 0))
+             (push! items (node ".")) (push! items (node (dl-show (at p 0) cl escape))))
+           (cat "(" (cat (join items " ") ")"))))
+        ((and cl (= (tag v) "t")) "T")
+        ((and cl (= (tag v) "nil")) "NIL")
+        (else (tag v))))
+(defun dl-output ((v node) (cl bool) (op str)) node
+  (let ((s (dl-show v cl (/= op "princ"))))
+    (when (= op "print") (write "\n"))
+    (write s)
+    (when (= op "print") (write (if cl " " "\n"))) v))
+(defun dl-append ((vs node) (v node)) node (push! vs v) vs)
+(defun dl-format ((fmt node) (vs node) (cl bool)) node
+  (let* ((s (dl-string fmt)) (marker (if cl 126 37)) (out (node "")) (k (node "0"))
+         (start (fold (i 0 (bytes s)) (from 0)
+           (if (or (< i from) (/= (byte-at s i) marker)) from
+             (let ((j (+ i 1)))
+               (when (>= j (bytes s)) (error "incomplete format directive"))
+               (push! out (node (slice s from i)))
+               (let* ((raw (slice s j (+ j 1))) (op (if cl (lower raw) raw)))
+                 (cond ((= (byte-at s j) marker) (push! out (node raw)))
+                       ((and cl (= op "%")) (push! out (node "\n")))
+                       (else
+                        (let ((idx (integer (tag k))))
+                          (when (>= idx (size vs)) (error "missing format argument"))
+                          (set-tag! k (decimal (+ idx 1)))
+                          (let ((v (at vs idx)))
+                            (push! out (node
+                              (cond ((= op "d") (dl-number v))
+                                    ((= op (if cl "a" "s")) (dl-show v cl false))
+                                    ((= op (if cl "s" "S")) (dl-show v cl true))
+                                    (else (error (cat "unsupported format directive " op)) "")))))))))
+               (+ j 1))))))
+    (push! out (node (slice s start (bytes s)))) (dl-text (join out ""))))
+(defun dl-message ((v node)) node (console "stderr" (cat (dl-string v) "\n")) v)
+(defun dl-display ((v node)) node (write (dl-string v)) (node "nil"))

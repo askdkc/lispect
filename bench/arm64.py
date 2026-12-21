@@ -24,7 +24,7 @@ def main():
     compiler = args.compiler.resolve()
     source = ROOT / "compiler/lispect.lisp"
     text = source.read_bytes()
-    reference = (ROOT / "bootstrap/seed.c").read_bytes()
+    reference = (ROOT / "tests/translation.sha256").read_text().strip()
     cases = {"clang": [], "arm64": []}
     empty = dict(os.environ, PATH="/nonexistent")
     for key in ("LISPECT_ARM64_RUNTIME", "LISPECT_RUNTIME_DIR"):
@@ -56,7 +56,7 @@ def main():
                 subprocess.run(cmd, cwd=tmp, env=env, check=True)
                 ms = (time.perf_counter_ns() - start) / 1e6
                 if (
-                    subprocess.check_output([exe, "emit-c", src], cwd=tmp, env=empty)
+                    hashlib.sha256(subprocess.check_output([exe, "emit-c", src], cwd=tmp, env=empty)).hexdigest()
                     != reference
                 ):
                     raise RuntimeError("Self translation changed")

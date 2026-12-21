@@ -1,0 +1,99 @@
+; The unmanaged scalar subset uses i64 addresses and byte offsets.
+; Values are three words: number, managed object, literal address.
+; Object header: next, gray, mark, bytes, length, capacity, text length,
+; label (three words), items, code. String data follows at byte 96.
+(defun field ((p i64) (off i64)) i64 (ld (+ p off)))
+(defun global ((off i64)) i64 (field (state) off))
+(defun save ((off i64) (value i64)) i64 (st (+ (state) off) value))
+(defun item ((p i64) (i i64)) i64 (+ p (* i 24)))
+(defun obj ((v i64)) i64 (field v 8))
+(defun text ((v i64)) i64 (if (= (obj v) 0) (field v 16) (+ (obj v) 96)))
+(defun length_of ((v i64)) i64 (if (= (obj v) 0) (sys_strlen (text v)) (field (obj v) 48)))
+(defun value ((d i64) (n i64) (o i64) (s i64)) i64
+  (st d n) (st (+ d 8) o) (st (+ d 16) s) 0)
+(defun number_out ((d i64) (n i64)) i64 (value d n 0 0))
+(defun boolean_out ((d i64) (b bool)) i64 (number_out d (if b 1 0)))
+(defun ref_out ((d i64) (o i64)) i64 (value d 0 o 0))
+(defun literal ((d i64) (s i64)) i64 (value d 0 0 s))
+(defun transfer ((d i64) (a i64)) i64 (value d (ld a) (obj a) (field a 16)))
+(defun check_ptr ((p i64)) i64 (when (= p 0) (die (addr "out of memory"))) p)
+(defun storage ((n i64)) i64 (check_ptr (sys_calloc 1 n)))
+
+; State slots 0..56 hold root base, top, depth, heap, live count, bytes,
+; collection count and trigger. Only slots below top are live roots.
+(defun clear ((p i64) (n i64)) i64 (sys_memset p 0 (* 24 n)))
+(defun enter ((n i64)) i64
+  (let* ((top (global 8)) (p (item (global 0) top)))
+    (when (>= (global 16) 1024) (die (addr "E_LIMIT: call depth exceeded")))
+    (when (> n (- 1048576 top)) (die (addr "root stack exhausted")))
+    (save 16 (+ (global 16) 1)) (save 8 (+ top n)) (clear p n) p))
+(defun leave ((p i64)) i64
+  (save 16 (- (global 16) 1)) (save 8 (/ (- p (global 0)) 24)))
+; Gray links make marking iterative even for cyclic or very deep graphs.
+(defun shade ((gray i64) (v i64)) i64
+  (let* ((o (obj v)))
+    (if (or (= o 0) (/= (field o 16) 0)) gray
+      (progn (st (+ o 16) 1) (st (+ o 8) gray) o))))
+(defun scan_values ((gray i64) (p i64) (n i64)) i64
+  (fold (i 0 n) (g gray) (shade g (item p i))))
+(defun collect () i64
+  (let* ((gray (+ (state) 64)) (link (+ (state) 72)))
+    (st gray (scan_values 0 (global 0) (global 8)))
+    (while (/= (ld gray) 0)
+      (let* ((o (ld gray)) (next (shade (field o 8) (+ o 56))))
+        (st gray (scan_values next (field o 80) (field o 32)))))
+    (st link (+ (state) 24))
+    (while (/= (ld (ld link)) 0)
+      (let* ((o (ld (ld link))))
+        (if (/= (field o 16) 0)
+          (progn (st (+ o 16) 0) (st link o))
+          (progn (st (ld link) (ld o))
+                 (save 40 (- (global 40) (field o 24))) (save 32 (- (global 32) 1))
+                 (sys_free (field o 80)) (sys_free o)))))
+    (save 56 (+ 262144 (* 2 (global 40)))) (save 48 (+ 1 (global 48)))))
+(defun p_gc ((d i64)) i64 (collect) (number_out d 0))
+(defun p_live ((d i64)) i64 (number_out d (global 32)))
+(defun p_cycles ((d i64)) i64 (number_out d (global 48)))
+(defun allocate ((extra i64)) i64
+  (when (or (>= (global 40) (global 56)) (/= (global 120) 0)) (collect))
+  (when (or (< extra 0) (> extra 9223372036854775711)) (die (addr "object too large")))
+  (let* ((n (+ 96 extra)) (o (storage n)))
+    (st o (global 24)) (save 24 o) (st (+ o 24) n)
+    (when (> extra 0) (st (+ o 48) (- extra 1)))
+    (save 40 (+ (global 40) n)) (save 32 (+ (global 32) 1)) o))
+(defun append_value ((o i64) (v i64)) i64
+  (let* ((n (field o 32)))
+    (when (= n (field o 40))
+      (when (> n 192153584101141162) (die (addr "node too large")))
+      (let* ((cap (if (= n 0) 4 (* n 2))) (delta (* 24 (- cap n))))
+        (st (+ o 80) (check_ptr (sys_realloc (field o 80) (* 24 cap))))
+        (st (+ o 40) cap) (st (+ o 24) (+ (field o 24) delta))
+        (save 40 (+ (global 40) delta))))
+    (transfer (item (field o 80) n) v) (st (+ o 32) (+ n 1))))
+(defun closure ((d i64) (args i64) (n i64) (fn i64)) i64
+  (let* ((o (allocate 0)))
+    (st (+ o 88) fn)
+    (fold (i 0 n) (k 0) (append_value o (item args i)) 0)
+    (ref_out d o)))
+(defun p_node ((d i64) (a i64)) i64
+  (let* ((o (allocate 0))) (transfer (+ o 56) a) (ref_out d o)))
+(defun p_same ((d i64) (a i64) (b i64)) i64 (boolean_out d (= (obj a) (obj b))))
+(defun p_tag ((d i64) (a i64)) i64 (transfer d (+ (obj a) 56)))
+(defun p_retag ((d i64) (a i64) (b i64)) i64 (transfer (+ (obj a) 56) b) (number_out d 0))
+(defun p_size ((d i64) (a i64)) i64 (number_out d (field (obj a) 32)))
+(defun child ((a i64) (i i64)) i64
+  (when (or (< i 0) (>= i (field (obj a) 32))) (die (addr "node index out of range")))
+  (item (field (obj a) 80) i))
+(defun p_at ((d i64) (a i64) (i i64)) i64 (transfer d (child a (ld i))))
+(defun p_push ((d i64) (a i64) (b i64)) i64 (append_value (obj a) b) (number_out d 0))
+(defun p_set ((d i64) (a i64) (i i64) (b i64)) i64
+  (transfer (child a (ld i)) b) (number_out d 0))
+(defun p_cons ((d i64) (a i64) (b i64)) i64
+  (let* ((o (allocate 0)))
+    (append_value o a) (append_value o b) (value d (+ 1 (ld b)) o 0)))
+(defun p_car ((d i64) (a i64)) i64
+  (when (= (obj a) 0) (die (addr "car of empty list"))) (transfer d (child a 0)))
+(defun p_cdr ((d i64) (a i64)) i64
+  (when (= (obj a) 0) (die (addr "cdr of empty list"))) (transfer d (child a 1)))
+(defun p_endp ((d i64) (a i64)) i64 (boolean_out d (= (obj a) 0)))
+(defun p_length ((d i64) (a i64)) i64 (number_out d (ld a)))

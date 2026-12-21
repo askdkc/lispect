@@ -10,13 +10,50 @@ AI がバグを直したら、今後も守るべき条件を修正したコー�
 反例が見つかれば、どんな入力で失敗するのかを AI に伝えます。
 セッションやモデル、担当者が変わっても、ルールはコードに残ります。
 
-Lispect は、Apple シリコン上でコンパイルと実行の両方を限界まで速くすることも目指しています。
-[Mac 向けの配布バイナリ](https://github.com/askdkc/lispect/releases/tag/v0.10.0)は、
-自身のソースコードを ARM64 の機械語に直接コンパイルできます。
-バージョン 0.10.0 では、テンソル演算や画像処理に [MLX](docs/mlx.md) を使えるようになりました。
-[Python、Common Lisp、C++ との速度比較](#ベンチマーク)も掲載しています。
+Lispect は Apple シリコン向けの ARM64 機械語を直接生成します。
+コンパイラ、ランタイム、ブートストラップはすべて Lispect で実装しています。
+現在のソース版では、条件を満たす数値ループを [NEON 命令で並列に処理](docs/arm64.md#numeric-optimization-in-the-direct-encoder)します。
+GPU を使う処理には [Metal](docs/metal.md) と [MLX](docs/mlx.md) を利用できます。
+[手書きの C との実行速度の比較](#ベンチマーク)も掲載しています。
 
-## 使ってみる
+## 最新のソースからビルドする
+
+ARM64 の新しい最適化と Common Lisp・Emacs Lisp 対応を試すには、ソースからビルドしてください。
+下で紹介する[配布版 v0.10.0](https://github.com/askdkc/lispect/releases/tag/v0.10.0)には、これらの変更は含まれていません。
+macOS 13 以降の Apple シリコン搭載 Mac に Apple Command Line Tools をインストールし、
+リポジトリのルートで次のコマンドを実行します。
+
+```sh
+make bootstrap
+target/arm64/lispect eval '(+ 20 22)'
+target/arm64/lispect build --arm64 bench/mix.lisp -o target/checksum
+target/checksum 100000000
+```
+
+順に `42`、`214747980183327845` と表示されます。
+[ブートストラップ](docs/self-hosting.md)ではランタイムとコンパイラを2世代分ビルドし、
+バイナリが1バイト単位で一致することを確認します。証明と区間の自動最適化には Z3 が必要です。
+
+## Common Lisp と Emacs Lisp をネイティブコンパイルする
+
+このソースツリーからビルドした Lispect では、Common Lisp と Emacs Lisp の
+[対応範囲](docs/dialects.md)に収まるスクリプトを、型注釈を加えずにコンパイルできます。
+Apple シリコン搭載 Mac で次のコマンドを試してください。
+
+```sh
+make bootstrap
+target/arm64/lispect build examples/squares.cl -o target/squares-cl
+target/arm64/lispect build examples/squares.el -o target/squares-el
+target/squares-cl
+target/squares-el
+```
+
+どちらも `(36 9223372037000250000)` と表示します。実行に SBCL や Emacs は不要です。
+`.lisp` は従来どおり Lispect として読みます。Common Lisp の場合は
+`target/arm64/lispect run --lang common-lisp program.lisp` と指定します。
+Emacs のバッファ操作、ユーザー定義マクロ、CLOS などは未対応です。
+
+## 配布版 v0.10.0 を使ってみる
 
 配布バイナリは macOS 13 以降の Apple シリコン搭載 Mac で動きます。
 ダウンロードして、式を一つ実行してみましょう。
@@ -128,7 +165,39 @@ GPU の動作は証明の対象外です。ライブラリのパスの設定方�
 
 ## ベンチマーク
 
-### 他言語との実行時間の比較
+### ARM64 直接生成と手書きの C の比較
+
+Apple M6、macOS 27.2.1 で、現在のソース版と手書きの C を CPU 1 スレッドで比較しました。
+Lispect は `--arm64` で機械語を直接生成し、C は Apple Clang 21 の
+`-O3 -march=native` でコンパイルしました。
+
+| 処理 | Lispect | C | C の時間 ÷ Lispect の時間 |
+| --- | ---: | ---: | ---: |
+| 1 億個の整数のチェックサム | 7.195 ms | 14.097 ms | 1.96 倍 |
+| 256³ の体積計算（どちらのソースも全ボクセルを走査） | 1.762 ms | 12.913 ms | 7.33 倍 |
+| 再帰による Fibonacci(32) | 1.792 ms | 4.577 ms | 2.55 倍 |
+| 512³ の体積計算（C も列単位に最適化、1 モデルあたり） | 0.122 ms | 0.178 ms | 1.46 倍 |
+
+体積計算の速度差には、計算方法の違いが影響します。Lispect は全ボクセルの走査を
+[列単位の計算に変換しても結果が変わらないことを Z3 で確認](docs/intervals.md)します。
+最終行では、C 側もあらかじめ列単位の計算に最適化しました。
+Fibonacci はどちらのソースも再帰呼び出しを 2 回行いますが、Lispect はこの形の漸化式を認識し、
+連続する 2 項をまとめて計算します。
+
+各 1 回のウォームアップ後、実行順を交互に入れ替えて 21 回測定した中央値です。
+起動と出力にかかる時間を含み、コンパイルと証明の時間は除きました。
+最終行は 1 プロセスで 256 件を処理し、合計時間を件数で割った値です。
+[今回のプログラム](bench/native/)と入力では、全試行で出力が一致しました。
+
+[測定結果](bench/native/results.json)を再現するには、Python 3、Clang、Z3 にパスを通し、
+リポジトリのルートで次のコマンドを実行してください。結果は `target/native-results.json` に保存されます。
+
+```sh
+make bootstrap
+python3 bench/native/run.py
+```
+
+### 旧バージョンと他言語の比較
 
 [チェックサムのベンチマーク](bench/bench.py)では、1 億個の整数に同じビット演算を施して合計を出力します。
 すべての実装で結果は `214747980183327845` と一致しました。
@@ -142,8 +211,9 @@ Lispect のコンパイル方式だけを変えて、2 回比較しました。
 | Python（CPython 3.9.6） | 1 | 7,475.764 ms | 7,055.964 ms |
 | Lispect 0.9.0 `--jobs 4` | 最大 4 | 6.871 ms | 7.548 ms |
 
-このループを **1 スレッドで速く実行するには `--c` が有効です**。
-標準の ARM64 直接生成では SBCL のほうが高速でしたが、Clang 経由では Lispect の実行時間は SBCL の約 40% でした。
+この表は 0.9.0 での測定結果です。現在のソースからビルドすると、
+[ARM64 の直接生成](docs/arm64.md#numeric-optimization-in-the-direct-encoder)で
+このループに NEON のベクトル命令を使います。従来の命令生成と比較するには `--arm64-reference` を指定してください。
 
 測定環境は Apple M6、macOS 27.2.1、Apple Clang 21 です。1 回のウォームアップ後、
 毎回新しいプロセスを起動して 7 回測定した中央値です。起動と出力にかかる時間を含み、コンパイルと証明の時間は除いています。

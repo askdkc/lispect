@@ -10,13 +10,47 @@ If a later edit breaks that rule, Lispect rejects the verified build and can
 show the agent an input that explains why. The rule survives a new session,
 a new model, or a change of maintainer.
 
-Lispect also aims to make both compilation and execution as fast as possible
-on Apple silicon. The [Mac release](https://github.com/askdkc/lispect/releases/tag/v0.10.0)
-can compile its own source directly to ARM64 machine code. Version 0.10.0
-adds [optional MLX support](docs/mlx.md) for tensor and image processing.
-[See how it compares with Python, Common Lisp and C++](#benchmarks).
+On Apple silicon, Lispect compiles directly to ARM64. The compiler,
+runtime and bootstrap are written in Lispect. The current source build
+uses [NEON instructions for eligible numeric loops](docs/arm64.md#numeric-optimization-in-the-direct-encoder)
+and can use [Metal](docs/metal.md) and [MLX](docs/mlx.md) for GPU workloads.
+[See the single-threaded comparison with hand-written C](#benchmarks).
 
-## Quick start
+## Build the current compiler
+
+The new ARM64 optimizations and Lisp dialect frontends are available from
+source. The [v0.10.0 download](https://github.com/askdkc/lispect/releases/tag/v0.10.0)
+below predates them. On an Apple silicon Mac with macOS 13 or later and
+Apple Command Line Tools, run these commands from the repository root.
+
+```sh
+make bootstrap
+target/arm64/lispect eval '(+ 20 22)'
+target/arm64/lispect build --arm64 bench/mix.lisp -o target/checksum
+target/checksum 100000000
+```
+
+The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting.md)
+rebuilds the runtime and compiler twice and compares the two generations
+byte for byte. Install Z3 for proofs and automatic interval optimization.
+
+## Compile Common Lisp and Emacs Lisp scripts
+
+The source build accepts a [subset of both languages](docs/dialects.md)
+without type annotations. On Apple silicon, try the two equivalent scripts.
+
+```sh
+make bootstrap
+target/arm64/lispect build examples/squares.cl -o target/squares-cl
+target/arm64/lispect build examples/squares.el -o target/squares-el
+target/squares-cl
+target/squares-el
+```
+
+Both print `(36 9223372037000250000)`. Neither executable needs SBCL or Emacs.
+Use `--lang common-lisp` for Common Lisp files ending in `.lisp`.
+
+## Quick start with v0.10.0
 
 The native release requires an Apple silicon Mac running macOS 13 or later.
 Download the binary and evaluate an expression.
@@ -136,7 +170,41 @@ checks. Weakening a claim changes what the build guarantees.
 
 ## Benchmarks
 
-### Execution time across languages
+### Direct ARM64 vs. hand-written C
+
+We ran the current source build on an Apple M6 with macOS 27.2.1. Both
+programs used one CPU thread. Lispect generated ARM64 directly with
+`--arm64`. Apple Clang 21 compiled the C code with `-O3 -march=native`.
+
+| Workload | Lispect | C | C time ÷ Lispect time |
+| --- | ---: | ---: | ---: |
+| Checksum of 100 million integers | 7.195 ms | 14.097 ms | 1.96× |
+| 256³ volume, voxel scan in both sources | 1.762 ms | 12.913 ms | 7.33× |
+| Recursive Fibonacci(32) | 1.792 ms | 4.577 ms | 2.55× |
+| 512³ volume, C tuned to count columns, per model | 0.122 ms | 0.178 ms | 1.46× |
+
+The two volume rows show why the algorithm matters. Lispect used Z3 to
+[verify a rewrite from voxels to columns](docs/intervals.md). The last
+row compares it with C that already uses the column algorithm. Both
+Fibonacci sources use two recursive calls. Lispect recognizes this
+recurrence and computes consecutive terms together.
+
+Each entry is the median of 21 runs after one warmup, alternating
+execution order. Times include startup and output and exclude compilation
+and proofs. The last row divides each process time by 256 models. All
+outputs matched. These results apply to the [tested programs](bench/native/)
+and inputs.
+
+To reproduce the [recorded measurements](bench/native/results.json), run
+the following from the repository root with Python 3, Clang and Z3 on
+your PATH. The runner writes your results to `target/native-results.json`.
+
+```sh
+make bootstrap
+python3 bench/native/run.py
+```
+
+### Earlier releases compared with other languages
 
 The [checksum benchmark](bench/bench.py) mixes 100 million integers and
 prints their sum. Every implementation returned `214747980183327845`.
@@ -151,8 +219,10 @@ in the second. The four-thread build used Clang in both runs.
 | Python (CPython 3.9.6) | 1 | 7,475.764 ms | 7,055.964 ms |
 | Lispect 0.9.0 `--jobs 4` | Up to 4 | 6.871 ms | 7.548 ms |
 
-For this loop, **use `--c` for single-threaded speed**. SBCL beat the default
-ARM64 build. With Clang, Lispect ran the loop in about 40% of SBCL's time.
+These are historical 0.9.0 results. In the current source build,
+[direct ARM64 generation](docs/arm64.md#numeric-optimization-in-the-direct-encoder)
+vectorizes this loop with NEON. Use `--arm64-reference` for a comparison
+with the original encoder.
 
 Apple M6, macOS 27.2.1, Apple Clang 21. Each median covers seven fresh
 processes after one warmup, including startup and output. Compilation and

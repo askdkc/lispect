@@ -254,8 +254,8 @@ The runtime flushes stdout before reading input, launching a process and returni
 `native-arm64?` reports whether the running program uses the Apple silicon
 runtime. The trusted compiler uses `native-assemble` with source text,
 source and destination paths, primitive signatures and a unary integer
-lowering visitor. It returns false to request general translation when a
-module falls outside the packed fragment. `native-step` is valid only inside
+lowering visitor. The native Lispect runtime returns false to request general
+translation. The optional C accelerator tries the packed fragment first. `native-step` is valid only inside
 that visitor. These operations are internal to the compiler ABI, and carry
 the same trust requirements as `native-build`. Do not compile or execute
 untrusted projects with host access. See [ARM64](arm64.md).

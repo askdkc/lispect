@@ -22,20 +22,22 @@ distribution certificate. Compare the second and third executables.
 
 * The native binary defaults to ARM64 for single-job executable builds and
   runs. Use `--arm64` to request this explicitly.
-* `build --arm64-reference` forces the general frontend and original
-  ARM64 encoder. This path also constructs and validates a parallel C
-  translation in memory. It needs no C toolchain. Use it for an independent
-  check of the optimized result.
+* The default Lispect runtime uses the general frontend for both
+  `--arm64` and `--arm64-reference`. It constructs and validates a C
+  translation in memory and emits the executable directly as ARM64.
+  The optional packed compiler uses `--arm64-reference` to bypass its
+  optimized path.
 * `build --c` on the native CLI selects C and Clang. Shared libraries,
-  multiple execution jobs and interval specialization use the C route.
+  multiple execution jobs and the assembly listing use the C route.
   For C compilation outside a checkout set `LISPECT_RUNTIME_DIR` to the
   directory containing `lispect.h`. Metal requires its own toolchain.
 * For MLX tensor operations, use `tools/lispect-mlx` from the extracted
   archive. Run `tools/lispect-mlx check tests/vision.lisp` to type-check
   the example. See `docs/mlx.md` for the libraries and build instructions.
-* For a source-only checkout without a native compiler, `make arm64`
-  first uses Clang to build the C seed and the prelinked runtime. A change
-  to the C runtime calls for `make bootstrap-arm64`.
+* From a checkout, `make arm64` uses a Lispect seed to rebuild the
+  [native runtime and compiler](self-hosting.md). Apple Command Line
+  Tools supply the assembler and linker. Use `make bootstrap-arm64`
+  to force a full rebuild.
 * With a compatible native binary use `make selfhost-arm64 ARM_HOST=/path/to/lispect`
   to force two rebuilds with an empty toolchain path. This target checks
   byte equality, closures and collection. `make test-arm64` runs the
@@ -43,7 +45,56 @@ distribution certificate. Compare the second and third executables.
 
 ## Compilation and verification
 
-A native build reads the entire input into a new process. The packed path
+The default frontend reads and checks the whole source, including
+contracts, closures and macros. The [Lispect encoder](../compiler/arm64.lisp)
+selects ARM64 instructions and resolves branches. The native runtime
+provides managed frames, tracing collection and the service vector.
+
+### Numeric optimization in the direct encoder
+
+The [optimizer](../compiler/arm64-opt.lisp) runs in the Lispect compiler.
+Use `--arm64` for the optimized native build and `--arm64-reference` for
+the original encoder. Neither requires Clang. To disable just the grid
+projection, use `--arm64 --no-interval`. Rebuild from source to use these
+changes. They postdate the 0.10.0 release.
+
+* **Registers and roots.** For a numeric `fold`, construct a graph of pure
+  operations, share repeated values and schedule invariants first. The
+  last use of each value determines when a register can be reused. Values
+  used across iterations stay live. Only the numerical index and carry
+  are written back. The optimized loop has no managed objects, calls to
+  the collector or temporary root clears.
+* **Inlining.** A small, total numeric leaf can be expanded inside a step.
+  Evaluate actuals in the caller's scope and bind the formals in a fresh
+  scope. Reject guards, partial primitives and effects. A separate rule
+  computes pairs of consecutive results for the pure recurrence
+  `f(n) = op(f(n-1), f(n-2))` with a constant threshold and an identity
+  or constant base case. It keeps the original depth and frame checks.
+* **SIMD.** An additive reduction can use four independent groups of four
+  32-bit lanes when the contribution is known to be zero-extended. The
+  encoder distinguishes operations preserving only the low word from
+  those producing an exact unsigned word. It widens before accumulation.
+  A shared affine progression can advance by a fixed stride. The ordinary
+  loop consumes any remaining iterations.
+* **Intervals.** The native path reuses the [interval proofs](intervals.md).
+  When Z3 authorizes the projection, the checked column expression can use
+  four signed lanes. Row invariants move outside the inner loop. If the
+  final selection contributes zero in all four lanes, the encoder skips
+  the remaining calculation. The original formula handles parameters
+  outside the checked domain. Without Z3, the compiler skips projection.
+
+The ordinary lowering is retained for unsupported expressions and register
+pressure. The translation checker validates the corresponding C and the
+solver checks the projection. The machine instructions, register allocation
+and recurrence rule are tested by differential execution, outside the scope
+of these proofs. Run `make test-arm64` with Z3 installed to exercise both
+paths. Use `make sync-arm64-opt` after editing the standalone optimizer.
+
+### Optional packed compiler
+
+Use `make packed` to build `target/packed/lispect` and `make test-packed`
+to exercise the separate C accelerator. Its fast path bypasses the numeric
+optimizer described above. The packed path
 tokenizes the source into a flat array. Each group records its end index,
 so skipping a subtree takes one lookup. Symbols are interned only for the
 duration of this compilation. After all function signatures are available,
@@ -52,7 +103,7 @@ the source and places nested functions before their parents.
 
 The Lispect visitor in [packed.lisp](../compiler/packed.lisp) drives
 evaluation order, scopes, branches, loops, calls and closure conversion.
-The prebuilt [runtime support](../compiler/arm64-packed.h) supplies the
+The prebuilt [runtime support](../optional/packed/arm64-packed.h) supplies the
 scanner, indexed workspace, type and arity checks, binary instruction
 templates, relocation and worker scheduling. Each worker has a private
 numeric frame stack. Heap allocation and arbitrary runtime services are
@@ -72,6 +123,8 @@ has an end-to-end formal proof. The [differential tests](../tests/arm64.lisp)
 compare complete signed executables and exercise changed source, disabling
 the visitor, invalid programs, failed publication and independent execution.
 
+### Native ABI and image writer
+
 The register interface passes result, arguments, captures and runtime
 services in x0 through x3. Registers x19 through x23 hold the current
 frame, arguments, captures, destination and services. Bounded numeric
@@ -82,7 +135,7 @@ patch the offset once the function's temporary slot count is known. A
 backward branch skips the prologue and re-enters the function body,
 including any precondition.
 
-The [image writer](../compiler/arm64-image.h) takes the fixed runtime
+The [image writer](../runtime/image.lisp) takes the fixed runtime
 sections from the running Mach-O, skips its entire program region and
 writes new code into a fresh zero-filled image. It builds an ad hoc code
 directory with SHA-256 page hashes using CommonCrypto and stages the
@@ -90,7 +143,7 @@ executable before renaming it. The code and literal region is bounded
 at 4 MiB. Every executable has a logical size of roughly 4 MiB.
 
 The release includes the runtime built for this compiler ABI. Lisp changes
-can be rebuilt directly. Changing the C runtime, service table or ABI needs
+can be rebuilt directly. Changing the runtime, service table or ABI needs
 a matching runtime build. Keep the embedded sources synchronized with
 `make sync-packed`, `make sync-arm64` and `make sync-kernel`.
 
@@ -106,10 +159,10 @@ copy, directory and destination. It alternates the order and retains every
 timing, including the first. Timing covers launch through publication.
 There is no build cache. OS filesystem and process scheduling effects can
 still influence results. After timing, the runner compares the emitted C
-with the checked-in seed, rebuilds the native compiler again and verifies
+against the stored translation digest, rebuilds the native compiler again and verifies
 the executable signature.
 
-[Six paired measurements](../bench/arm64-results.json) on macOS 27.2.1
+[Six historical paired measurements of the packed compiler](../bench/arm64-results.json) on macOS 27.2.1
 arm64 with Apple Clang 21 produced median times of 7.164 ms for native
 and 7,527.618 ms for C plus Clang, a ratio of 1,051×. Individual times
 ranged from 4.97 to 8.57 ms and 5,493 to 8,523 ms, respectively. This

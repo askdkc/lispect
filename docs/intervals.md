@@ -23,7 +23,11 @@ For each SMT-LIB query group expect `sat` for the input premises and `unsat` for
 
 ## Discovery boundary
 
-The current search is a rule-based compiler optimization. It specializes a single first-order `i64` function with one result expression, optionally called by a single printed argument adapter. The CPU path also accepts a printed call with literal integer arguments. The Metal adapter accepts the bare definition or a call taking `arg-int` arguments in order. This prevents dropping unrelated top-level effects.
+The current search is a rule-based compiler optimization. It specializes a single first-order `i64` function with one result expression, optionally called by a single printed argument adapter. The CPU path also accepts a printed call with literal integer arguments.
+The [direct ARM64 encoder](arm64.md#numeric-optimization-in-the-direct-encoder)
+can also retain one arbitrary trailing script expression, including a loop
+over many calls. It checks the original program first and substitutes only
+the guarded function definition. The Metal adapter accepts the bare definition or a call taking `arg-int` arguments in order. This prevents dropping unrelated top-level effects.
 
 * The first parameter is the per-axis bit width. There may be up to eleven further integer parameters. The fast domain is 1–9 bits and −256 through 256 for every other parameter. These are conservative specialization limits. The CPU binary retains the entire original expression outside that domain. The exported GPU kernel checks this domain at launch and rejects out-of-range inputs.
 * The search inlines immutable `let` and `let*` bindings with lexical shadowing, alpha-renames parameters, and recognizes a zero-seeded sum of unit indicators over a packed 2D or 3D power-of-two grid. The source may use a product of equal side lengths or a shift by a multiple of the bit width.
@@ -44,7 +48,7 @@ Let `S = 2^bits`. For a fixed low field `j`, the remaining coordinate `z` ranges
 8. For arbitrary `0 ≤ z < S`, `P(z+1) − P(z)` equals the original membership bit expressed in interval form.
 9. `0 ≤ P(S) ≤ S`. A partial count and the full result therefore fit the worker representation.
 
-The base and step give the column identity by finite induction. The bijection and additivity lift that identity to the full fold. Common subexpressions are then shared. The pass reconstructs the lowered expressions from their bindings, checks them against the prefix formula, and checks the projection grid and specialization bounds. The CPU checker validates the generated C against the rewritten source. A private 32-bit scalar frame is authorized only for the proved fast worker. The original worker retains wrapping i64 operations. The [Metal backend](metal.md) also checks its own memory and launch obligations.
+The base and step give the column identity by finite induction. The bijection and additivity lift that identity to the full fold. Common subexpressions are then shared. The pass reconstructs the lowered expressions from their bindings, checks them against the prefix formula, and checks the projection grid and specialization bounds. The CPU checker validates the generated C against the rewritten source. The C path authorizes a private 32-bit scalar frame only for the proved fast worker. The native path marks the same checked loop body by identity before selecting signed NEON operations. The original worker retains wrapping i64 operations. The [Metal backend](metal.md) also checks its own memory and launch obligations.
 
 ## Limits and trust
 

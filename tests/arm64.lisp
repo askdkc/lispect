@@ -30,9 +30,64 @@
   (a-stage "build --arm64-reference - -o slow" src)
   (a-compare "fast" "slow")
   (t-equal (a-ok "./fast" "" "") (a-ok "./slow" "" "")))
+(defun a-mode () str
+  (if (and (> (argc) 2) (= (arg 2) "packed")) "packed" "general"))
+; Only optimized numeric code should differ. Keep byte equality tests
+; for the general frontend, and compare behavior across the two encoders.
+(defun a-distinct ((a str) (b str)) unit
+  (t-fail (run-process (two "cmp" (node (t-path a)) (node (t-path b))) "") "") (progn0))
+(defun a-differential ((src str)) unit
+  (a-stage "build --arm64 - -o optimized" src)
+  (a-stage "build --arm64-reference - -o baseline" src)
+  (if (= (a-mode) "general") (a-distinct "optimized" "baseline") (progn0))
+  (t-equal (a-ok "./optimized" "" "") (a-ok "./baseline" "" "")))
+(defun a-grid ((path str)) unit
+  (let ((src (read-file path)))
+    (t-ok (a-run "./stage2" "build --arm64 - -o projected" src (arg 1) false))
+    (a-stage "build --arm64 --no-interval - -o raw" src)
+    (a-stage "build --arm64 - -o without-z3" src)
+    (a-compare "raw" "without-z3")
+    (when (= (a-mode) "general") (a-distinct "raw" "projected"))
+    (a-stage "build --arm64-reference - -o oracle" src)
+    (each (read-all "(1 0 0) (2 1 0) (5 13 4) (6 28 7) (6 256 0) (6 55 -7)
+                     (4 5 256) (4 257 1) (0 3 1) (4 -9223372036854775808 9)")
+      (lambda ((params node)) unit
+        (let* ((args (join params " ")) (answer (a-ok "./oracle" args "")))
+          (t-equal (a-ok "./raw" args "") answer)
+          (t-equal (a-ok "./projected" args "") answer))))))
+(defun a-numeric () unit
+  (t-section "scalar registers, inline calls, SIMD tails and carries")
+  (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
+  (a-differential "
+    (defun scramble ((v i64) (m i64)) i64
+      (let* ((x (logand (+ (* -1789 v) m) 4294967295))) (logxor x (shr x 17))))
+    (defun sum ((lo i64) (hi i64) (m i64)) i64
+      (fold (i lo hi) (t 9223372036854775803) (+ t (scramble i m))))
+    (fold (n 0 67) (t 0) (print (sum -17 (- n 17) 2147483649)) t)
+    (print (sum -9223372036854775808 -9223372036854775745 -1))
+    (print (sum 9223372036854775744 9223372036854775807 0))
+    (print (sum 42 1 3))")
+  (a-differential "
+    (print (fold (i -40 88) (t 71)
+      (let ((a (logxor i (shr t 63))) (b (* i t)))
+        (if (and (not (= a b)) (or (< i 9) (>= t 0))) (- b a) (+ a t)))))
+    (print (fold (j 0 80) (z 3) (+ 4294967295 z)))
+    (print (fold (i -32 41) (a -11) (+ a (logand (* i i) 65535))))")
+  (a-differential "
+    (defun series ((v i64)) i64
+      (if (< v 3) v (- (series (- v 1)) (series (- v 2)))))
+    (print (series -3)) (print (series 18))")
+  (t-section "non-total steps and effects stay on the original path")
+  (a-pair "(print (fold (i 0 4) (a 0) (+ a (if (= i 0) 7 (/ 4 i)))))")
+  (a-pair "(print (fold (i 0 3) (a 0) (progn (print i) (+ a i))))")
+  (a-pair "(defun guarded ((i i64)) i64 (requires (>= i 0)) i)
+           (print (fold (i 0 4) (a 0) (+ a (guarded i))))")
+  (t-fail (a-run "./stage2" "run --arm64 -"
+    "(defun seq ((i i64)) i64 (if (< i 2) i (+ (seq (- i 1)) (seq (- i 2))))) (seq 2000)"
+    "/nonexistent" false) "call depth") (progn0))
 (defun a-tail ((src str) (expected str)) unit
   (let ((r (a-run "./stage2" "build --arm64 - -o fast" src "/nonexistent" true)))
-    (t-ok r) (t-has (get r 1) "arm64: packed "))
+    (t-ok r) (t-has (get r 1) (cat3 "arm64: " (a-mode) " ")))
   (a-stage "build --arm64-reference - -o slow" src)
   (a-compare "fast" "slow")
   (t-equal (a-ok "./fast" "" "") expected))
@@ -59,7 +114,7 @@
     (a-executable "stage1") (a-executable "reference") (a-compare "stage1" "reference")
     (a-ok "./stage1" "build --arm64 compiler.lisp -o stage2" "")
     (a-executable "stage2") (a-compare "stage1" "stage2")
-    (t-equal (a-stage "emit-c compiler.lisp" "") (read-file "bootstrap/seed.c"))
+    (t-equal (a-stage "emit-c compiler.lisp" "") (a-ok (arg 0) "emit-c compiler.lisp" ""))
     (let ((changed (t-replace src "\"typechecked\"" "\"modified compiler\"")))
       (a-stage "build --arm64 - -o changed" changed)
       (a-stage "build --arm64-reference - -o different" changed)
@@ -67,13 +122,13 @@
       (t-fail (run-process (two "cmp" (node (t-path "stage2")) (node (t-path "changed"))) "") "")
       (t-equal (a-ok "./changed" "check -" "(print 42)") "modified compiler\n"))
     (a-stage "build - -o no-visitor" (t-replace src "(pack-sequence (native-step 34 x 0) (pack-end x) true)" "(native-step 99 x 0)"))
-    (a-trace "./stage2" "packed") (a-trace "./no-visitor" "general"))
-  (t-section "packed and general frontend agreement")
+    (a-trace "./stage2" (a-mode)) (a-trace "./no-visitor" "general"))
+  (t-section "native and reference frontend agreement")
   (a-pair "(print (- (+ 1 2)))")
   (a-pair "(print (let ((x 1)) (let ((x 2) (y (let ((z 3)) (+ z x)))) (+ x y))))")
   (a-pair "(defun f ((x i64)) i64 (let* ((y x) (y (+ 1 y))) y)) (print (f 3))")
   (a-pair "(print (cond ((= 2 0) (+ 3 3)) (true 4) (else 8)))")
-  (a-pair "(print (fold (i -5 5) (n 1) (+ i n)))")
+  (a-numeric)
   (a-pair "(let ((m (node \"0\"))) (while (< (integer (tag m)) 5) (set-tag! m (decimal (+ 1 (integer (tag m)))))) (print (tag m)))")
   (a-pair "(print (let* ((a 2) (f (lambda ((v i64)) i64 (funcall (lambda ((x i64)) i64 (+ a v x)) 3)))) (funcall f 5)))")
   (a-pair "(defun f ((x i64)) i64 (+ x 1)) (print (funcall (function f) 41))")
@@ -83,7 +138,7 @@
   (a-pair "(print (if true \"日本語\" \"b\"))")
   (a-pair "(print (list 1 2 3))")
   (a-pair "(print (let ((a 1)) (unless (= a 2) (print 3)) 2))")
-  (t-section "packed and reference tail transfers")
+  (t-section "native and reference tail transfers")
   (a-tail "(defun swap ((a i64) (b i64) (n i64)) i64
              (if (= n 0) a (let ((m (- n 1))) (swap b a m))))
            (print (swap 1 2 100001))" "2\n")
@@ -124,6 +179,9 @@
   (let ((z3 (run-process (one "which" (node "z3")) "")))
     (when (= (tag z3) "0")
       (t-ok (run-process (t-with (two "ln" (node "-s") (node (repl-trim (get z3 0)))) (t-path "z3")) ""))
+      (when (= (a-mode) "general")
+        (t-section "proved native interval reductions and fallback")
+        (a-grid "bench/solid/volume.lisp") (a-grid "examples/ring.lisp"))
       (a-verified "higher-order" "42\n") (a-verified "invariant" "1000000\n")))
   (a-stage "build --arm64 - -o sample" "
     (defun id ((x i64)) i64 x)
@@ -164,5 +222,11 @@
   (t-fail (a-run "./stage2" "build --arm64 compiler.lisp -o compiler.lisp" "" "/nonexistent" false) "overwrite")
   (t-equal (read-file (t-path "compiler.lisp")) (read-file "compiler/lispect.lisp"))
   (t-equal (a-stage "repl" "(defun sq (x) (* x x))\n(sq 9)\n") "81\n")
+  (t-section "standalone Common Lisp and Emacs Lisp executables")
+  (a-stage "build --lang common-lisp - -o squares-cl" (read-file "examples/squares.cl"))
+  (a-stage "build --lang elisp - -o squares-el" (read-file "examples/squares.el"))
+  (a-executable "squares-cl") (a-executable "squares-el")
+  (t-equal (a-ok "./squares-cl" "" "") "(36 9223372037000250000)\n")
+  (t-equal (a-ok "./squares-el" "" "") "(36 9223372037000250000)\n")
   (print "ARM64 tests passed"))
 (test-arm64)

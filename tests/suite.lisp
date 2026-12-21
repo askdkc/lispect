@@ -1,6 +1,7 @@
 (test-repl)
 (test-proofs)
 (test-cli)
+(test-dialects)
 (test-tail)
 (test-selfhost)
 (test-dependencies)

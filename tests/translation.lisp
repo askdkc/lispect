@@ -38,10 +38,11 @@
 (defun t-rule-mutation ((s str) (before str) (after str) (reason str)) unit
   (t-fail (t-run "run - compiler/lispect.h" (t-mutate s before after)) reason) (progn0))
 (defun test-translation () unit
-  (t-section "seed and sequential translation mutations")
+  (t-section "sequential translation fingerprint and mutations")
   (t-ok (t-build "build proof/translation.lisp" "" (t-path "validate")))
   (let ((c (t-cli "emit-c compiler/lispect.lisp" "")))
-    (t-equal c (read-file "bootstrap/seed.c"))
+    (let ((hash (t-ok (run-process (two "shasum" (node "-a") (node "256")) c))))
+      (t-equal (slice hash 0 64) (repl-trim (read-file "tests/translation.sha256"))))
     (t-write (t-path "input.lisp") (read-file "compiler/lispect.lisp"))
     (t-has (t-ok (t-validate c "1")) "translation checked")
     (t-corrupt c "1" "p_cat(a[1],a[2])" "p_cat(a[2],a[1])")
