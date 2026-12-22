@@ -72,6 +72,10 @@
             ((or (not (found f)) (= (tag f) "builtin"))
              (cf-call s env (if (= (tag f) "builtin") (get f 0) (ci-key fn)) vs))
             (else (ci-type-error s "expected function designator"))))))
+(defun ce-qq-tail-form? ((x node)) bool
+  (let ((head (ci-car x)))
+    (and (= (tag head) "sym") (= (get head 2) "lispect-reader")
+         (or (= (ci-name head) "unquote") (= (ci-name head) "quasiquote")))))
 (defun ce-qq ((s node) (env node) (x node) (depth i64)) node
   (let ((op (ci-name (ci-car x))))
     (cond ((not (ci-pair x)) x)
@@ -81,12 +85,14 @@
           ((= op "quasiquote") (ci-two (ci-car x) (ce-qq s env (ci-first x 1) (+ depth 1))))
           (else
             (let ((items (node "args")) (cur (dl-box x)))
-              (while (and (ci-more cur) (ci-ok s))
+              (while (and (ci-more cur) (not (ce-qq-tail-form? (at cur 0))) (ci-ok s))
                 (let* ((a (ci-pop cur)) (v (ce-qq s env a depth)))
                   (if (and (= depth 1) (= (ci-name (ci-car a)) "unquote-splicing"))
                     (let ((ys (ci-pack s v))) (each ys (lambda ((y node)) unit (push! items y))))
                     (push! items v))))
-              (fold (i 0 (size items)) (v (at cur 0)) (dl-pair (at items (- (- (size items) 1) i)) v)))))))
+              (fold (i 0 (size items)) (v (if (ce-qq-tail-form? (at cur 0))
+                                             (ce-qq s env (at cur 0) depth) (at cur 0)))
+                (dl-pair (at items (- (- (size items) 1) i)) v)))))))
 (defun ce-let ((s node) (env node) (forms node) (serial bool)) node
   (let ((saved (at s 4)) (cur (dl-box (ci-car forms))) (e (dl-box env)) (deferred (node "")))
     (while (and (ci-more cur) (ci-ok s))

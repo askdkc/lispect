@@ -108,12 +108,21 @@
     (let ((v (if (ci-ok s) (ce-eval s (ci-bind s env key (if count i (ci-nil))) (ci-first spec 2)) (ci-nil))))
       (set-at! s 4 saved) (ce-end-block s (ci-nil) v))))
 (defun co-peek ((p node)) str (ci-name (ci-car (at p 0))))
+; A DO/DOING clause owns every consecutive compound form. The next
+; non-compound token belongs to the surrounding LOOP grammar.
+(defun co-do-forms ((p node) (first node)) node
+  (let ((forms (one "args" first)))
+    (while (and (ci-more p) (ci-pair (ci-car (at p 0))))
+      (push! forms (ci-pop p)))
+    (dl-suffix forms 0)))
 (defun co-action ((s node) (p node)) node
   (let* ((op (ci-name (ci-pop p))) (form (ci-pop p)))
     (cond
       ((or (= op "when") (= op "if") (= op "unless"))
        (two op form (co-action s p)))
-      ((ci-has " do doing collect collecting sum summing count counting append appending nconc nconcing while until return always never thereis minimize maximize " op)
+      ((or (= op "do") (= op "doing"))
+       (one "do-body" (co-do-forms p form)))
+      ((ci-has " collect collecting sum summing count counting append appending nconc nconcing while until return always never thereis minimize maximize " op)
        (one op form))
       (else (ci-unsupported s (cat "loop action " op))))))
 (defun co-driver ((s node) (env node) (p node)) node
@@ -162,7 +171,11 @@
             (set-at! d 1 (if (and (ci-pair v) (> (size d) 2))
              (dl-primary (ce-call s env (at d 2) (one "args" v))) (ci-cdr v))) (if (= (tag d) "on") v (ci-car v))))))
 (defun co-effect ((s node) (env node) (act node) (state node)) unit
-  (let* ((op (tag act)) (v (if (= op "into") (ci-nil) (ce-one s env (at act 0)))) (yes (dl-truth v)))
+  (let* ((op (tag act))
+         (v (cond ((= op "into") (ci-nil))
+                  ((= op "do-body") (ce-body s env (at act 0)))
+                  (else (ce-one s env (at act 0)))))
+         (yes (dl-truth v)))
     (when (ci-ok s)
       (cond
         ((= op "into")
