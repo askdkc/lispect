@@ -34,6 +34,18 @@ target/checksum 100000000
 [ブートストラップ](docs/self-hosting.md)ではランタイムとコンパイラを2世代分ビルドし、
 バイナリが1バイト単位で一致することを確認します。証明と区間の自動最適化には Z3 が必要です。
 
+## 変更後も仕様と実行結果を確認する
+
+ソース版の [validate](docs/validation.md) は、基準版の定理や契約が残っているかを調べ、
+検証付きで新しくビルドしたプログラムを実行します。基準版と期待値は修正対象から独立して管理します。
+終了コードが 0 で、JSON の `complete` が `true` の場合に、指定した検査がすべて通っています。
+
+```sh
+cp examples/clamp.lisp target/candidate.lisp
+target/arm64/lispect --json validate --baseline-file examples/clamp.lisp \
+  --requirements examples/clamp.checks --reference target/candidate.lisp
+```
+
 ## 今のエージェントと回答を推敲する
 
 チャットで「`$lispect-reasoning` を使って回答を検証して」と依頼すると、今のエージェントが

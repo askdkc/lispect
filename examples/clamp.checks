@@ -1,0 +1,5 @@
+(theorem already-in-range)
+(case negative ("-1") "0\n")
+(case passthrough ("37") "37\n")
+(case upper ("140") "100\n")
+(mutant discard-valid clamp lo already-in-range)

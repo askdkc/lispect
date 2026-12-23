@@ -147,6 +147,7 @@
     echo \"(answer \\\"$answer\\\" (> (+ x 1) x) (premise \\\"sum\\\" (> (+ x 1) x)))\"")
   (let ((out (t-ok (t-isolated "--json reasoning --loops 5 --prover lean --model local:1 example"))))
     (t-has out "\"scope\":\"listed_formulas\"")
+    (t-has out "\"task_completion_checked\":false")
     (t-equal (decimal (t-count out "\"round\":")) "6")
     (t-equal (decimal (t-count out "\"name\":\"conclusion\",\"status\":\"proved\"")) "6")
     (t-has out "\"round\":5,\"answer\":\"last\""))

@@ -34,6 +34,18 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
+## Validate a change
+
+The source build can [compare contracts and check the executable](docs/validation.md)
+against a reviewed baseline. The following command runs the candidate. Keep the
+baseline and expected outputs independent of the edits.
+
+```sh
+cp examples/clamp.lisp target/candidate.lisp
+target/arm64/lispect --json validate --baseline-file examples/clamp.lisp \
+  --requirements examples/clamp.checks --reference target/candidate.lisp
+```
+
 ## Revise an answer with your current agent
 
 Ask the agent already in your chat to use `$lispect-reasoning`. It writes

@@ -50,7 +50,7 @@ test-hosted:
 # Link the compiler definitions into the suite for reader and editor tests.
 # The last line is the CLI's (main) invocation.
 TEST_SOURCES = tests/harness.lisp tests/repl.lisp tests/proofs.lisp tests/cli.lisp tests/dialects.lisp tests/tail.lisp \
-               tests/translation.lisp tests/reasoning.lisp tests/backends.lisp tests/suite.lisp
+               tests/translation.lisp tests/validation.lisp tests/reasoning.lisp tests/backends.lisp tests/suite.lisp
 ifneq ($(APPLE_ARM64),)
 test: arm64
 TEST_HOST = $(ARM_OUT)/lispect
@@ -630,3 +630,21 @@ benchmark-sbcl-port: sbcl-port
 	"$$work/first" image >>"$$work/times.tsv"; \
 	$(ARM_OUT)/lispect run bench/sbcl/compare.lisp "$$work/times.tsv"; \
 	cp "$$work/times.tsv" "$(SBCL_WORK)/times.tsv"
+
+.PHONY: check-validation-source sync-validation
+check-kernel: check-validation-source
+check-validation-source:
+	mkdir -p $(OUT)/proof
+	sed -n '/^; BEGIN VALIDATION$$/,/^; END VALIDATION$$/p' $(SOURCE) > $(OUT)/proof/validation.lisp
+	cmp compiler/validation.lisp $(OUT)/proof/validation.lisp
+
+sync-validation:
+	mkdir -p $(OUT)/proof
+	sed '/^; BEGIN VALIDATION$$/,$$d' $(SOURCE) > $(OUT)/proof/with-validation.lisp
+	cat compiler/validation.lisp >> $(OUT)/proof/with-validation.lisp
+	sed '1,/^; END VALIDATION$$/d' $(SOURCE) >> $(OUT)/proof/with-validation.lisp
+	cp $(OUT)/proof/with-validation.lisp $(SOURCE)
+
+.PHONY: test-validation-tools
+test-validation-tools: arm64
+	python3 tests/validation_tools.py "$(ARM_OUT)/lispect"

@@ -1,0 +1,174 @@
+#!/usr/bin/env python3
+"""Batch validation, incremental proof previews, and executable differential tests."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DEFAULT = ROOT / ("lispect" if (ROOT/"lispect").is_file() else "target/arm64/lispect")
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def run(argv, data=b"", timeout=60):
+    p = subprocess.run(argv, input=data, capture_output=True, timeout=timeout)
+    return {"exit": p.returncode, "stdout": p.stdout.decode(), "stderr": p.stderr.decode()}
+
+
+def preview(opts, source):
+    # Never use this cache for completion. The native gate always rebuilds.
+    raw = source.read_bytes()
+    z3 = shutil.which("z3")
+    if not z3:
+        raise ValueError("missing z3")
+    key = sha(json.dumps([sha(raw), sha(opts.compiler.read_bytes()),
+                          sha(Path(z3).read_bytes()), "verify-v1"]).encode())
+    cache = opts.cache / key
+    if cache.exists():
+        proof = json.loads(cache.read_text())
+        if proof.get("ok") is True:
+            return dict(ok=True, cached=True, proof=proof, key=key)
+    result = run([opts.compiler, "--json", "verify", "-"], raw)
+    if result["exit"]:
+        return dict(ok=False, cached=False, error=result)
+    proof = json.loads(result["stdout"])
+    if proof.get("ok") is not True:
+        raise ValueError("no proof result")
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=cache.parent, delete=False) as f:
+        f.write(result["stdout"].encode())
+    os.replace(f.name, cache)
+    return dict(ok=True, cached=False, proof=proof, key=key)
+
+
+def validate(opts, source):
+    proc = run([opts.compiler, "--json", "validate", "--baseline", opts.baseline,
+                "--requirements", source.with_suffix(".checks"), "--reference", source], timeout=300)
+    if not proc["stdout"]:
+        return dict(ok=False, error=proc)
+    report = json.loads(proc["stdout"])
+    return dict(ok=proc["exit"] == 0 and report["complete"] is True, report=report)
+
+
+def cl_compare(opts, source):
+    # The same bytes go through both frontends. Only for self-contained scripts.
+    with tempfile.TemporaryDirectory() as work:
+        script, exe = Path(work)/"source.cl", Path(work)/"candidate"
+        raw = source.read_bytes()
+        script.write_bytes(raw)
+        build = run([opts.compiler, "build", script, "-o", exe])
+        if build["exit"]:
+            return dict(ok=False, build=build)
+        oracle = run(["sbcl","--noinform","--no-sysinit","--no-userinit","--script",script])
+        actual = run([exe])
+        return dict(ok=oracle["exit"] == 0 and not oracle["stderr"] and
+                    bool(oracle["stdout"]) and oracle == actual,
+                    source_sha256=sha(raw), sbcl=oracle, native=actual)
+
+
+def mismatch(oracle, exe, args):
+    expected = run([oracle, *args], timeout=10)
+    if expected["exit"] or expected["stderr"]:
+        raise ValueError(f"oracle failed on {args}: {expected}")
+    actual = run([exe, *args], timeout=10)
+    return None if expected == actual else (expected, actual)
+
+
+def shrink(oracle, exe, args, failure):
+    # Greedy single-coordinate reductions. Preserve the original failure mode.
+    args = list(args)
+    for i, arg in enumerate(args):
+        n = int(arg)
+        choices = [0, 1 if n > 0 else -1]
+        while abs(n) > 1:
+            n = (1 if n > 0 else -1) * (abs(n) // 2)
+            choices.append(n)
+        for v in sorted(set(choices), key=lambda x: (abs(x), x)):
+            if abs(v) >= abs(int(arg)):
+                break
+            trial = args.copy()
+            trial[i] = str(v)
+            found = mismatch(oracle, exe, trial)
+            if found and found[1]["exit"] == failure[1]["exit"] and bool(found[1]["stderr"]) == bool(failure[1]["stderr"]):
+                args, failure = trial, found
+                break
+    return args, failure
+
+
+def differential(opts, source):
+    raw = source.read_bytes()
+    with tempfile.TemporaryDirectory() as work:
+        exe = Path(work)/"candidate"
+        build = run([opts.compiler, "build", "--verified", "-", "-o", exe], raw)
+        if build["exit"]:
+            return dict(ok=False, build=build)
+        for i, inputs in enumerate(opts.vectors):
+            args = list(map(str, inputs))
+            found = mismatch(opts.oracle, exe, args)
+            if found:
+                small, failure = shrink(opts.oracle, exe, args, found)
+                expected, actual = failure
+                if mismatch(opts.oracle, exe, small) != failure:
+                    raise ValueError("non-reproducible failure")
+                quote = lambda v: json.dumps(v, ensure_ascii=False)
+                case = "(case regression-{} ({}) {})".format(
+                    i, " ".join(map(quote, small)), quote(expected["stdout"]))
+                return dict(ok=False, original=args, replay=small, actual=actual,
+                            expected=expected, regression=case, source_sha256=sha(raw))
+        return dict(ok=True, samples=len(opts.vectors), source_sha256=sha(raw))
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--compiler", type=Path, default=DEFAULT)
+    ap.add_argument("--jobs", type=int, default=1)
+    sub = ap.add_subparsers(dest="mode", required=True)
+    for name in ("preview", "validate", "cl", "diff"):
+        cmd = sub.add_parser(name)
+        if name == "preview":
+            cmd.add_argument("--cache", type=Path, default=Path("target/proof-cache"))
+        if name == "validate":
+            cmd.add_argument("--baseline", required=True)
+        if name == "diff":
+            cmd.add_argument("--oracle", required=True, type=Path)
+            cmd.add_argument("--inputs", type=Path, required=True)
+        cmd.add_argument("files", type=Path, nargs="+")
+    opts = ap.parse_args()
+    if opts.jobs < 1:
+        ap.error("jobs must be positive")
+    opts.compiler = opts.compiler.resolve()
+    if opts.mode == "diff":
+        opts.oracle = opts.oracle.resolve()
+        opts.vectors = json.loads(opts.inputs.read_text())
+        if not (isinstance(opts.vectors, list) and opts.vectors and all(
+                isinstance(r, list) and all(type(x) is int and -(1<<63) <= x < (1<<63) for x in r)
+                for r in opts.vectors)):
+            ap.error("inputs must be a nonempty array of arrays of signed 64-bit integers")
+    action = dict(preview=preview, validate=validate, cl=cl_compare, diff=differential)[opts.mode]
+
+    def check(path):
+        try:
+            if (path.suffix == ".cl") != (opts.mode == "cl") or path.suffix == ".el":
+                raise ValueError("expected .cl for cl mode or typed Lispect for other modes")
+            return dict(file=str(path), **action(opts, path))
+        except (ValueError, OSError, subprocess.TimeoutExpired, KeyError) as e:
+            return dict(file=str(path), ok=False, error=str(e))
+
+    with ThreadPoolExecutor(max_workers=opts.jobs) as pool:
+        rows = list(pool.map(check, opts.files))
+    ok = all(row["ok"] for row in rows)
+    print(json.dumps(dict(scope=opts.mode, ok=ok, complete=ok and opts.mode=="validate",
+                          results=rows), ensure_ascii=False))
+    return int(not ok)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
