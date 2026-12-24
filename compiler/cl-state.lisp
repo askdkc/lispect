@@ -161,6 +161,12 @@
     (push! s (sp-unicode)) (push! s (node "load-time-values")) (push! s (ci-table 255)) (push! s (ci-nil))
     ; Direct-mapped cache of the most recently used Unicode ranges.
     (push! s (ci-table 255))
+    ; Optional trusted host build directory, empty for ordinary image execution.
+    (put s "")
+    ; Per-top-level-form evaluation budget, configurable for trusted bootstraps.
+    (put s "100000000")
+    ; Dynamically active RESTART-CASE / WITH-SIMPLE-RESTART targets.
+    (push! s (ci-nil))
     (let ((cl (ci-new-pkg s "common-lisp")) (user (ci-new-pkg s "common-lisp-user")))
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)

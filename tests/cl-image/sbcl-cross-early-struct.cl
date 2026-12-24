@@ -1,0 +1,41 @@
+(defpackage "PORT-SB-IMPL" (:use "CL") (:shadow "FLOAT" "FLOATP" "SINGLE-FLOAT"))
+(in-package "PORT-SB-IMPL")
+(defstruct (target-num (:constructor nil)))
+(defstruct (float (:include target-num)
+                  (:conc-name "FLONUM-")
+                  (:constructor nil)
+                  (:predicate floatp))
+  ;; the bits are canonical as regards hash-consing
+  (bits (error "unspecified BITS") :type integer :read-only t))
+(defstruct (single-float (:include float
+                          (bits (error "unspecified %BITS") :type (signed-byte 32)))
+                         (:constructor %%make-single-float (bits))))
+
+(defmethod cl:make-load-form ((obj single-float) &optional env)
+  (declare (ignore env))
+  `(make-single-float ,(single-float-bits obj)))
+
+(defvar *interned-single-floats* (make-hash-table))
+
+(defun make-single-float (bits)
+  (declare (type (signed-byte 32) bits))
+  (let ((table *interned-single-floats*))
+    (or (gethash bits table)
+        (setf (gethash bits table) (%%make-single-float bits)))))
+
+(let ((x (make-single-float -2147483648)))
+  (assert (target-num-p x))
+  (assert (floatp x))
+  (assert (single-float-p x))
+  (assert (typep x 'float))
+  (assert (typep x 'target-num))
+  (assert (not (cl:floatp x)))
+  (assert (= (flonum-bits x) -2147483648))
+  (assert (= (single-float-bits x) -2147483648))
+  (assert (eq x (make-single-float -2147483648)))
+  (assert (equal (cl:make-load-form x) '(make-single-float -2147483648)))
+  (assert (equal (cl:make-load-form x nil) '(make-single-float -2147483648))))
+(assert (not (fboundp 'make-target-num)))
+(assert (not (fboundp 'make-float)))
+(assert (not (fboundp 'make-single-float-unknown)))
+t

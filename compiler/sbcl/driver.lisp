@@ -58,7 +58,9 @@
          (common (read-file "compiler/dialect-common.lisp"))
          (rest (slice common (anchor common "(defun dl-random-state ") (bytes common))))
     (unless (= (slice src end (bytes src)) "(main)\n") (error "unexpected compiler trailer"))
-    (print (slice src 0 end))
+    ; Keep the compiler and dialect helpers in the 4 MiB image. The
+    ; reasoning, command-line and validation entry points belong to Lispect.
+    (print (slice src 0 (anchor src "; END DIALECTS")))
     (print (slice runtime 0 (anchor runtime "(defun dl-pair ")))
     (print "(defun dl-pair ((x node) (y node)) node (sb-cons-raw x y))")
     (print (slice runtime (anchor runtime "(defun dl-part ") (bytes runtime)))

@@ -1,0 +1,12 @@
+(eval-when (:compile-toplevel)
+  (defparameter *compile-marker* 17)
+  (defmacro emit-value () '(defparameter *expanded* 42)))
+(eval-when (:compile-toplevel :load-toplevel)
+  (defparameter *nested* 4)
+  (eval-when (:execute) (setf *nested* (+ *nested* 1))))
+(eval-when (:load-toplevel) (defparameter *load-marker* 99))
+(eval-when (:execute) (error "execute-only form must not be emitted"))
+(emit-value)
+(progn
+  (eval-when (:compile-toplevel) (assert (= *compile-marker* 17)))
+  (eval-when (:load-toplevel) (defparameter *from-progn* 88)))

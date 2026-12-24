@@ -78,6 +78,18 @@
 (defun cn-minus-zero ((x node)) bool
   (and (dl-float? x) (> (size x) 1) (= (get x 1) "negative-zero")))
 ; Float nodes are immutable. Cache their exact decomposition once.
+; SBCL src/code/float.lisp FLOAT-SIGN: transfer the sign bit including
+; negative zero, retaining the magnitude and float contagion of operand 2.
+(defun cn-float-sign ((s node) (args node)) node
+  (let* ((n (size args)) (x (ci-arg args 0))
+         (y (if (= n 1) (one (tag x) (iv-num 1)) (ci-arg args 1))))
+    (cond ((or (< n 1) (> n 2)) (ci-bad s "float-sign"))
+          ((or (not (dl-float? x)) (not (dl-float? y))) (ci-type-error s "float-sign"))
+          (else (let* ((negative (or (cn-minus-zero x) (dl-neg? (tag (dl-num x)))))
+                       (kind (dl-promote x y)) (mag (dl-abs-exact y)))
+                  (if (and negative (= (tag mag) "0"))
+                    (two kind (iv-num 0) (node "negative-zero"))
+                    (dl-to-float (if negative (dl-exact-op (iv-num -1) mag "*") mag) kind)))))))
 (defun cn-decode ((s node) (x node)) node
   (if (not (dl-float? x)) (ci-type-error s "decode-float")
     (let ((i (if (cn-minus-zero x) 2 1)))

@@ -1,5 +1,5 @@
 ; Runtime file overlay. The host filesystem supplies read-only inputs.
-; Writes, removals and directory creation are confined to this image.
+; Writes remain image-local unless an explicit trusted --build-root was selected.
 ; Stream layout: buffer, cursor, absolute path, element type, open flag.
 (defun sf-object ((s node) (path str)) node (ci-get (at s 31) path))
 (defun sf-file? ((stream node)) bool
@@ -9,6 +9,32 @@
 (defun sf-binary? ((type node)) bool
   (let ((name (ci-name (if (ci-pair type) (ci-car type) type))))
     (or (= name "signed-byte") (= name "unsigned-byte") (= name "bit") (= name "integer"))))
+(defun sf-octet-type? ((type node)) bool
+  (and (ci-pair type) (= (ci-name (ci-car type)) "unsigned-byte")
+       (= (tag (ci-first type 1)) "8")))
+(defun sf-hex-byte ((n i64)) str
+  (let ((digits "0123456789abcdef") (hi (/ n 16)) (lo (rem n 16)))
+    (cat (slice digits hi (+ hi 1)) (slice digits lo (+ lo 1)))))
+(defun sf-hex-text ((text str)) str
+  (let ((out (node "")))
+    (fold (i 0 (bytes text)) (next 0)
+      (cond ((< i next) next)
+            ((and (= (byte-at text i) 192) (= (peek text (+ i 1)) 128))
+             (put out "00") (+ i 2))
+            (else (put out (sf-hex-byte (byte-at text i))) (+ i 1))))
+    (join out "")))
+(defun sf-hex-octets ((s node) (data node)) str
+  (let ((out (node "")))
+    (each data (lambda ((x node)) unit
+      (if (and (integer? (tag x)) (>= (pos x) 0) (<= (pos x) 255))
+        (put out (sf-hex-byte (pos x)))
+        (progn (ci-type-error s "not an octet") (progn0)))))
+    (join out "")))
+(defun sf-host-output ((s node) (v node)) unit
+  (let ((hex (if (= (tag v) "binary-output") (sf-hex-octets s (at v 0))
+                 (sf-hex-text (join (at v 0) "")))))
+    (when (ci-ok s) (cp-host-io s "write" (get v 2) "" hex)
+      (when (ci-ok s) (cp-invalidate-path s (get v 2))) (progn0))))
 (defun sf-open ((s node) (args node)) node
   (let* ((spec (ci-arg args 0)) (path (cp-name s spec))
          (dir (ci-kw (ci-opt args 1 "direction" (ci-keyword s "input"))))
@@ -25,6 +51,13 @@
               (or bad (not (ci-has " direction element-type if-exists if-does-not-exist external-format allow-other-keys "
                                     (ci-kw (at args (+ 1 (* i 2))))))))) (ci-bad s "unknown open keyword"))
       ((not (or probe output (= dir "input"))) (ci-unsupported s "open direction"))
+      ((and output present (/= (cp-host-root s) "") (not (ci-null existing))
+            (not (ci-has " new-version supersede error append " (ci-kw existing))))
+       (ci-unsupported s "build-root if-exists mode"))
+      ((and output (/= (cp-host-root s) "") binary (not (sf-octet-type? type)))
+       (ci-unsupported s "build-root output requires unsigned octets"))
+      ((and output (/= (cp-host-root s) "")
+            (ci-ok s) (not (= (tag (cp-host-io s "check" path "" "")) "0"))) (ci-nil))
       ((and (not present) (ci-null missing-file)) (ci-nil))
       ((and (not present) (/= (ci-kw missing-file) "create")) (ci-error s "file-error" path))
       ((and output present (ci-null existing)) (ci-nil))
@@ -36,6 +69,8 @@
                    (output (let ((buf (node (if binary "binary" "buffer"))))
                      (when (and present (= (ci-kw existing) "append"))
                        (cond ((and binary (found old)) (each old (lambda ((b node)) unit (push! buf b))))
+                             ((and binary (/= (cp-host-root s) ""))
+                              (each (sf-octets s path type) (lambda ((b node)) unit (push! buf b))))
                              (binary (ci-unsupported s "append binary host data") (progn0))
                              (else (put buf (if (found old) (cp-text old) (ca-source s path)))))) buf))
                    (probe (dl-text ""))
@@ -43,7 +78,9 @@
                    ((found old) old)
                    ((and present binary) (sf-octets s path type))
                    (present (dl-text (ca-source s path)))
-                   (else (ci-put (at s 31) path (if binary (node "binary") (dl-text ""))))))
+                   (else (let ((empty (if binary (node "binary") (dl-text ""))))
+                           (if (= (cp-host-root s) "") (ci-put (at s 31) path empty)
+                             (progn (cp-host-io s "write" path "" "") empty))))))
                (kind (if output (if binary "binary-output" "output-stream")
                                 (if binary "binary-input" "input-stream"))))
           (add (add (add (two kind data (iv-num 0)) (node path)) type) (dl-bool (not probe))))))))
@@ -51,7 +88,9 @@
   (cond
     ((sf-open? v)
      (when (and (not abort) (or (= (tag v) "output-stream") (= (tag v) "binary-output")))
-       (ci-put (at s 31) (get v 2) (if (= (tag v) "binary-output") (at v 0) (dl-text (join (at v 0) "")))) (progn0))
+       (if (= (cp-host-root s) "")
+         (progn (ci-put (at s 31) (get v 2) (if (= (tag v) "binary-output") (at v 0) (dl-text (join (at v 0) "")))) (progn0))
+         (sf-host-output s v)))
      (set-at! v 4 (ci-nil)) (ci-yes))
     ((sf-file? v) (ci-yes))
     ((or (= (tag v) "input-stream") (= (tag v) "output-stream")) (set-tag! v "closed-stream") (ci-yes))
@@ -76,8 +115,11 @@
   (cond
     ((= op "ensure-directories-exist")
      (let ((dir (cp-dir (cp-name s x))))
-       (if (or (cp-present dir) (found (sf-object s dir))) (cf-dual x false)
-         (progn (ci-put (at s 31) dir (node "directory")) (cf-dual x true)))))
+       (if (/= (cp-host-root s) "")
+         (let ((r (cp-host-io s "mkdir" dir "" "")))
+           (if (ci-ok s) (cf-dual x (= (get r 0) "1")) (ci-nil)))
+         (if (or (cp-present dir) (found (sf-object s dir))) (cf-dual x false)
+         (progn (ci-put (at s 31) dir (node "directory")) (cf-dual x true))))))
     ((= op "open") (sf-open s args))
     ((or (= op "read-sequence") (= op "write-sequence")) (sf-transfer s op args x y))
     ((= op "file-length")

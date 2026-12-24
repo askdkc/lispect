@@ -112,6 +112,49 @@
                      (if (or (< n 0) (>= n base)) (progn (ci-error s "reader-error" digits) v)
                        (dl-add (dl-mul v (iv-num base)) (iv-num n)))))))
       (if neg (dl-neg value) value))))
+; SBCL src/code/sharpm.lisp SHARP-EQUAL, SHARP-SHARP and CIRCLE-SUBST.
+; Register a wrapper before reading the labelled object, then substitute
+; resolved wrappers while visiting each compound object once.
+(defun cr-label-value ((v node)) node
+  (if (and (= (tag v) "reader-label") (found (at v 0))) (at v 0) v))
+(defun cr-label-compound? ((v node)) bool
+  (ci-has " pair vector array " (tag v)))
+(defun cr-label-seen? ((visited node) (v node)) bool
+  (fold (i 0 (size visited)) (seen false) (or seen (same-node? (at visited i) v))))
+(defun cr-label-queue ((visited node) (v node)) unit
+  (when (and (cr-label-compound? v) (not (cr-label-seen? visited v))) (push! visited v)))
+(defun cr-label-substitute ((s node) (root node)) node
+  (let ((visited (node "visited")) (cursor (iv-num 0)) (v (cr-label-value root)))
+    (cr-label-queue visited v)
+    (while (and (ci-ok s) (< (pos cursor) (size visited)))
+      (let ((parent (at visited (pos cursor))))
+        (fold (i 0 (size parent)) (dummy 0)
+          (let* ((old (at parent i)) (new (cr-label-value old)))
+            (when (= (tag old) "reader-label") (set-at! parent i new))
+            (cr-label-queue visited new)) 0))
+      (move cursor (+ 1 (pos cursor))))
+    v))
+(defun cr-label-reference ((s node) (prefix str)) node
+  (if (= prefix "") (ci-error s "reader-error" "missing reader label")
+    (let ((v (ci-get (at s 7) (tag (cr-int prefix)))))
+      (if (found v) (cr-label-value v) (ci-error s "reader-error" "unknown label")))))
+(defun cr-label-definition ((s node) (src str) (p node) (level i64) (prefix str) (off bool)) node
+  (if off (progn (cr-required s src p level true) (ci-nil))
+    (if (= prefix "") (ci-error s "reader-error" "missing reader label")
+      (let* ((key (tag (cr-int prefix))) (labels (at s 7)))
+        (if (found (ci-get labels key)) (ci-error s "reader-error" "duplicate reader label")
+          (let ((wrapper (one "reader-label" (missing))))
+            (ci-put labels key wrapper)
+            (let ((value (cr-required s src p level false)))
+              (cond ((not (ci-ok s)) (ci-nil))
+                    ((same-node? value wrapper) (ci-error s "reader-error" "label references itself"))
+                    (else (set-at! wrapper 0 value) (cr-label-substitute s value))))))))))
+(defun cr-stream-object ((s node) (text str) (idx node) (suppress bool) (recursive bool)) node
+  (let ((prior (at s 7)))
+    (unless recursive (set-at! s 7 (ci-table 7)))
+    (let ((v (cr-required s text idx 0 suppress)))
+      (unless recursive (set-at! s 7 prior))
+      (if suppress (ci-nil) v))))
 (defun cr-dispatch ((s node) (src str) (p node) (level i64) (off bool)) node
   (let ((start (pos p)))
     (while (and (>= (peek src (pos p)) 48) (<= (peek src (pos p)) 57)) (move p (+ 1 (pos p))))
@@ -141,7 +184,8 @@
          (cr-radix s (cr-token s src p false) (cond ((= op "b") 2) ((= op "x") 16) ((= op "o") 8)
                                                     ((integer? prefix) (integer prefix)) (else 10))))
         ((and off (= op "#")) (ci-nil))
-        ((= op "#") (let ((v (ci-get (at s 7) prefix))) (if (found v) v (ci-error s "reader-error" "unknown label"))))
+        ((= op "#") (cr-label-reference s prefix))
+        ((= op "=") (cr-label-definition s src p level prefix off))
         (else
           (let ((v (cr-required s src p level off)))
             (cond (off (ci-nil))
@@ -149,7 +193,6 @@
                   ((and (= op "p") (= (tag v) "text")) (one "path" (at v 0)))
                   ((and (= op "c") (dl-real? (ci-car v)) (dl-real? (ci-first v 1)))
                    (dl-complex (ci-car v) (ci-first v 1)))
-                  ((= op "=") (ci-put (at s 7) prefix v))
                   ((= op "a") (cf-literal-array s prefix v))
                   (else (ci-unsupported s (cat "reader dispatch #" op))))))))))
 (defun cr-read ((s node) (src str) (p node) (level i64) (off bool)) node

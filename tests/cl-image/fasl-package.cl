@@ -1,0 +1,7 @@
+(defpackage :fasl-example (:use :cl) (:export #:value) (:shadow #:list))
+(in-package :fasl-example)
+(defparameter value 71)
+(defparameter list '(1 2))
+(in-package :cl-user)
+(defparameter *seen-package-value* fasl-example:value)
+(defparameter *shadow-symbol* (quote fasl-example::list))

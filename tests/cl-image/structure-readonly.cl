@@ -1,0 +1,11 @@
+(defstruct base (x 1 :read-only t) (y 2))
+(defstruct (child (:include base (x 3)) (:constructor make-child* (y))) z)
+(let ((v (make-child* 8)))
+  (assert (= 3 (base-x v) (child-x v)))
+  (assert (= 8 (base-y v) (child-y v)))
+  (setf (base-y v) 9)
+  (assert (= (child-y v) 9))
+  (assert (handler-case (progn (setf (base-x v) 99) nil) (error () t)))
+  (assert (handler-case (progn (setf (child-x v) 99) nil) (error () t)))
+  (assert (= 3 (base-x v) (child-x v))))
+t

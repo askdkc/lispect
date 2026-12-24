@@ -101,19 +101,21 @@
            (dialect-binary "progn" (sx-hook pool (node "restore") "constants") "answer")))
          (dialect-call "progn" (join actions " "))))
       (else (sx-hook pool x "constants")))))
-(defun sx-code ((text str)) node
+(defun sx-code-words ((text str)) str
   ; One private entry with a fixed signature and no external relocations.
   (let* ((forms (read-all text)) (params (at (read-all "((dispatch (fn (i64 node) node)) (constants node))") 0))
          (lib (library)) (m (add (add (two "arm64" lib (node "")) (node "")) (node ""))))
     (put m "0") (put m "1") (push! m (arm-unit)) (push! m (name-index lib))
     (emit-function m "entry" params (node "node") forms 0 (node ""))
-    (sb-link-raw (arm-link (at m 6)))))
+    (arm-link (at m 6))))
 (defun sx-lambda ((s node) (f node)) node
   (let* ((pool (node "args")) (forms (at f 1))
          (ir (sx-sequence s (at f 2) (ci-cdr forms) 0)))
     (if (not (ci-ok s)) (ci-nil)
-      (let* ((text (sx-lower pool ir)) (code (sx-code text)))
-        (if (= (tag code) "machine-code") (two "compiled" f (two "unit" code pool))
+      (let* ((text (sx-lower pool ir)) (words (sx-code-words text))
+             (code (sb-link-raw words)))
+        (if (= (tag code) "machine-code")
+          (two "compiled" f (add (two "unit" code pool) (node words)))
           (ci-error s "error" (tag code)))))))
 (defun sx-execute ((s node) (frame node) (index i64) (args node)) node
   (let* ((env (at frame 0)) (record (at (at frame 2) index)) (op (tag record)))
@@ -152,6 +154,44 @@
       (= (tag f) "expander") (= (tag f) "access") (= (tag f) "formatter") (= (tag f) "constant-fn") (= (tag f) "complement")))
 ; The file compiler prepares a native code component without changing
 ; the global function binding until LOAD visits that top-level form.
+; Port SBCL src/compiler/main.lisp PARSE-EVAL-WHEN-SITUATIONS
+; and PROCESS-TOPLEVEL-FORM's CT/LT/E transitions. Compile-time-only
+; effects are never written to the FASL; load-only bodies are emitted.
+(defun sx-when-flags ((s node) (situations node)) node
+  (let ((flags (add (two "flags" (ci-nil) (ci-nil)) (ci-nil))))
+    (each (ci-pack s situations) (lambda ((item node)) unit
+      (let ((key (ci-key item)) (kw (ci-kw item)))
+        (cond ((or (= kw "compile-toplevel") (= key "compile")) (set-at! flags 0 (ci-yes)))
+              ((or (= kw "load-toplevel") (= key "load")) (set-at! flags 1 (ci-yes)))
+              ((or (= kw "execute") (= key "eval")) (set-at! flags 2 (ci-yes)))
+              (else (ci-bad s "invalid eval-when situation") (progn0))))))
+    flags))
+(defun sx-auto-compile-effect? ((op str)) bool
+  (ci-has " in-package defpackage defmacro defconstant deftype defstruct define-condition declaim " op))
+(defun sx-process-top-body ((s node) (forms node) (out node) (compile-too bool) (depth i64)) unit
+  (each (ci-pack s forms) (lambda ((form node)) unit
+    (when (ci-ok s) (sx-process-top s form out compile-too (+ depth 1))))))
+(defun sx-process-top ((s node) (form node) (out node) (compile-too bool) (depth i64)) unit
+  (if (> depth 128) (progn (ci-unsupported s "top-level expansion depth") (progn0))
+    (let ((op (ci-key (ci-car form))))
+      (cond
+        ((= op "progn") (sx-process-top-body s (ci-cdr form) out compile-too depth))
+        ((= op "eval-when")
+         (let* ((situations (ci-first form 1)) (body (ci-cdr (ci-cdr form)))
+                (flags (sx-when-flags s situations))
+                (ct (or (dl-truth (at flags 0)) (and compile-too (dl-truth (at flags 2))))))
+           (when (ci-ok s)
+             (if (dl-truth (at flags 1)) (sx-process-top-body s body out ct depth)
+               (when ct (ce-body s (missing) body) (progn0))))))
+        ((and (ci-pair form) (found (ce-function s (missing) (ci-car form) true))
+              (not (sx-auto-compile-effect? op)))
+         (let* ((macro (ce-function s (missing) (ci-car form) true))
+                (expanded (dl-primary (sh-expand s (missing) macro form))))
+           (when (ci-ok s) (sx-process-top s expanded out compile-too (+ depth 1)))))
+        (else
+          (when (or compile-too (sx-auto-compile-effect? op))
+            (ce-eval s (missing) form) (progn0))
+          (when (ci-ok s) (push! out (sx-toplevel s form))))))))
 (defun sx-toplevel ((s node) (x node)) node
   (if (and (ci-pair x) (= (ci-key (ci-car x)) "defun")
            (= (tag (ci-first x 1)) "sym") (dl-kind (ci-first x 2) "listp"))
@@ -166,6 +206,10 @@
     (ce-eval s (missing) form)))
 (defun sx-install ((s node)) unit
   (let ((pkg (ci-new-pkg s "lispect")))
+    (each (read-all "ucd-normalize-stream ucd-split-string") (lambda ((n node)) unit
+      (let ((sym (ci-intern pkg (tag n))))
+        (ci-put (at pkg 1) (cat "." (tag n)) sym)
+        (ci-put (at s 18) (ci-key sym) (node "ucd")) (progn0))))
     (each (read-all "gc heap-statistics representation code-info") (lambda ((n node)) unit
       (let ((sym (ci-intern pkg (tag n))))
         (ci-put (at pkg 1) (cat "." (tag n)) sym)

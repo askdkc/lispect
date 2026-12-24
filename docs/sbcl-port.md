@@ -127,6 +127,12 @@ constant pool. The file compiler converts direct, symbol-named top-level
 Other top-level forms remain in the in-memory load sequence. This format
 does not persist across processes.
 
+`RENAME-FILE` adapts the pathname defaulting and three-value contract in
+SBCL's `src/code/filesys.lisp`. By default, it transfers stream-overlay or
+compiled-cache objects and refuses host files, wild pathnames and open
+streams. The cold-build helper can promote temporary files on disk when
+the caller supplies a trusted `--build-root`.
+
 ## Heap and object layout
 
 `lispect-sbcl --tags SRC` reads the 64-bit lowtag and widetag enumerations
@@ -185,11 +191,73 @@ The host stage did not produce a cross-compiler or core.
 
 The cross-compiler, Genesis, core loader, complete CLOS implementation,
 C/assembly runtime, full IR1 and IR2 passes and SBCL machine backends
-remain incomplete. There is no SBCL core or FASL compatibility. The
+remain incomplete. There is no SBCL core or SBCL FASL compatibility. The
 [stream layer](../compiler/sbcl/streams.lisp) uses a process-local overlay
-for writes and imports read-only inputs from the host.
+for writes by default and imports read-only inputs from the host. An explicitly
+selected existing trusted build directory (`--build-root=/absolute/path`) enables
+physical character/unsigned-octet output, directory creation, rename and delete.
+Output is published on successful close; abort does not publish. Paths escaping the root and symlink components are rejected. Internal parent components are permitted for SBCL's actual UCD output directory. The Unix adapter invokes Perl with literal
+argv and hex input; it is intended for a private build tree, not an adversarial
+concurrently modified filesystem. The default image behavior is unchanged.
+The pinned `tools-for-build/ucd.lisp` output macros use precisely these
+character/octets modes. Physical FILE-WRITE-DATE uses the platform's stat
+format and reports missing/wild pathname errors; overlay-only dates remain
+incomplete.
+
+With the same explicit trusted root, COMPILE-FILE writes a private LPCF2
+file containing a versioned LPCG1 object table, using the SBCL unsigned
+32-bit variable integer and little-endian word codecs. Supported objects
+include shared/circular conses and vectors, strings, characters, integers,
+declared-package symbols, uninterned symbols, finite floats/ratios/complex values, arrays and bit vectors; unhandled objects are
+rejected. ARM64 instruction words and the constant pool are stored
+separately, not as process addresses or a printable source substitute.
+The object table is bounded (8192 objects, 4096 edges per object, 16 MiB
+payload). Integrity is checked on the canonical hex encoding; the checksum
+is corruption detection, not authentication. Loading physical LPCF2 files
+requires the explicit trusted root. This is **not SBCL FASL compatibility**.
+
+`make test-cl-image` compiles data and native ARM64 functions, removes the
+sources, and loads the files in a fresh process. It also checks rejection
+of corrupted files and loads without a trusted root.
+`make test-sbcl-fasl-object-table` checks shared and circular object identity
+across processes. The full SBCL host build remains incomplete.
 
 See the [test and execution results](../bench/sbcl/README.md) for scope.
 The source notices are in [COPYING](../compiler/sbcl/COPYING),
 [LICENSE-cityhash](../compiler/sbcl/LICENSE-cityhash) and
 [LICENSE-unicode](../compiler/sbcl/LICENSE-unicode).
+
+### Explicit UCD source port
+
+`make port-sbcl-ucd-source` writes a separate, SHA-verified copy of the
+pinned UCD source into `target/sbcl-port/ucd-port/tools-for-build`.
+The byte loop in `WITH-INPUT-UTF8-FILE` is translated to
+`lispect:ucd-normalize-stream`, and `SPLIT-STRING` to the single-scan
+`lispect:ucd-split-string` (including empty fields and UTF-8 separators). The five replacement counters, malformed
+continuations, and the original #xc2 behavior are retained. All other
+SBCL source forms remain verbatim. The upstream checkout is not modified.
+The original and adapted source must each be tested against the reference
+UCD output manifest; this is not evidence of a completed SBCL host build.
+
+### Cold-host structural prerequisites
+
+The pinned `src/code/cross-early.lisp` target numeric type definitions now
+exercise inherited slots, named/suppressed constructors, required-argument
+BOA constructors, inherited predicates/accessors, read-only slot protection
+and the actual `CL:MAKE-LOAD-FORM` method with an optional environment.
+The tests use the original definitions with a separate package name for
+comparison against stock SBCL. This is a subset of DEFSTRUCT and CLOS, not
+a claim of full ANSI or cross-compiler support. The method call is tested;
+serializing arbitrary instances through MAKE-LOAD-FORM is still open.
+For large trusted source forms, `--step-limit=N` sets the positive integer
+per-form evaluation limit; the default remains 100,000,000.
+
+The initial named/unconditional restart support follows the pinned
+`restart.lisp` nonlocal transfer semantics. It preserves normal multiple
+values, returns NIL/T for an invoked simple restart, handles nested
+activation and unwind-protect, and signals a control error for inactive
+names. Interactive/debugger and conditional restart associations are not
+yet implemented. The host's temporary LPCF2 output suffixes are accepted;
+a successful physical rename/delete invalidates stale in-image path caches.
+A fresh process can load a promoted compiled data file after the source
+has been removed.

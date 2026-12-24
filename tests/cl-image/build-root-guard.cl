@@ -1,0 +1,12 @@
+(defun file-rejected (f) (handler-case (progn (funcall f) nil) (file-error () t)))
+(assert (file-rejected (lambda () (with-open-file (s "root/../out/sentinel" :direction :output :if-exists :supersede) (write-line "bad" s)))))
+(assert (file-rejected (lambda () (with-open-file (s "root/symlink/sentinel" :direction :output :if-exists :supersede) (write-line "bad" s)))))
+(assert (file-rejected (lambda () (with-open-file (s "root/link.txt" :direction :output :if-exists :supersede) (write-line "bad" s)))))
+(assert (file-rejected (lambda () (delete-file "root/link.txt"))))
+(assert (file-rejected (lambda () (ensure-directories-exist "root/symlink/no-dir/test.txt"))))
+(assert (file-rejected (lambda () (rename-file "root/link.txt" "x.txt"))))
+(with-open-file (s "root/abort.txt" :direction :output :if-exists :supersede)
+  (write-string "never publish" s)
+  (close s :abort t))
+(assert (not (probe-file "root/abort.txt")))
+t

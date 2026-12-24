@@ -151,6 +151,18 @@
             (and (found old) (/= (tag old) "generic") (/= (tag old) "access")))
       (ci-bad s "name already denotes a non-generic function, macro or special operator")
       (cg-install s env name tail method key old))))
+ ; Only required parameters are specialized. Optional parameters and
+; keyword/rest arguments remain in the method's ordinary lambda list.
+(defun cg-method-parameters ((params node)) node
+  (let ((vars (node "args")) (types (node "types")) (variable (iv-num 0)))
+    (each params (lambda ((p node)) unit
+      (when (and (not (ci-pair p)) (begins (ci-name p) "&")) (move variable 1))
+      (if (= (pos variable) 0)
+        (progn
+          (push! vars (if (ci-pair p) (ci-car p) p))
+          (push! types (if (ci-pair p) (ci-first p 1) (ci-yes))))
+        (push! vars p))))
+    (add (two "parameters" vars types) (dl-bool (= (pos variable) 1)))))
 (defun cg-install ((s node) (env node) (name node) (tail node) (method bool) (key str) (old node)) node
   (let* (
          (g (if (= (tag old) "generic") old (ci-put (at s 1) key (node "generic")))))
@@ -158,18 +170,16 @@
       (let* ((raw (dl-box tail))
              (ps (progn (while (and (ci-more raw) (not (dl-kind (ci-car (at raw 0)) "listp"))) (ci-next raw))
                         (ci-pop raw)))
-             (params (ci-pack s ps)) (vars (node "args")) (types (node "types")))
-        (each params (lambda ((p node)) unit
-          (push! vars (if (ci-pair p) (ci-car p) p))
-          (push! types (if (ci-pair p) (ci-first p 1) (ci-yes)))))
-        (push! g (two "method" types (ce-fn env name (dl-pair (dl-suffix vars 0) (at raw 0))))))
+             (params (cg-method-parameters (ci-pack s ps))) (vars (at params 0)) (types (at params 1)))
+        (push! g (add (two "method" types (ce-fn env name (dl-pair (dl-suffix vars 0) (at raw 0)))) (at params 2))))
       (each (ci-pack s (ci-cdr tail)) (lambda ((option node)) unit
         (when (= (ci-kw (ci-car option)) "method")
           (cg-define s env name (ci-cdr option) true) (progn0))))) g))
 (defun cg-select ((s node) (g node) (args node) (classes bool)) node
   (fold (i 0 (size g)) (choice (missing))
     (let* ((m (at g i)) (types (at m 0)))
-      (if (and (= (size args) (size types))
+      (if (and (or (= (size args) (size types))
+                   (and (not classes) (dl-truth (at m 2)) (> (size args) (size types))))
                (fold (j 0 (size types)) (ok true)
                  (and ok (if classes
                      (and (= (get args j) "class") (= (get (at args j) 0) (ci-name (at types j))))

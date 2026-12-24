@@ -528,7 +528,7 @@ test-compat-integers: arm64
 	cmp "$(COMPAT_OUT)/sbcl.out" "$(COMPAT_OUT)/lispect.out"
 
 # Stateful Common Lisp evaluation with shared numeric and value operations.
-CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp compiler/sbcl/lists.lisp compiler/sbcl/compiler.lisp \
+CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp compiler/sbcl/lists.lisp compiler/sbcl/compiler.lisp compiler/sbcl/fasl.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
            compiler/cl-state.lisp compiler/cl-reader.lisp compiler/cl-eval.lisp \
            compiler/cl-control.lisp compiler/cl-functions.lisp compiler/cl-data.lisp \
            compiler/cl-objects.lisp compiler/cl-math.lisp compiler/cl-symbols.lisp \
@@ -556,6 +556,15 @@ test-cl-heap: $(CL_DRIVER) $(CL_HEAP) tests/cl-heap.lisp
 test-cl-image: cl-image test-cl-heap
 	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/sbcl-cross-early-struct.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/structure-readonly.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/restart-case.cl
+	sh tests/cl-image/build-root.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-persistence.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/ucd-normalize.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-split.cl
+	sh tests/cl-image/step-limit.sh "$(abspath $(ARM_OUT))/lispect-cl"
 ansi-image-report: cl-image
 	cd "$(ANSI_ROOT)" && "$(abspath $(ARM_OUT))/lispect-cl" --continue-load --require-true doit.lsp
 
@@ -588,11 +597,31 @@ sync-sbcl-port: generate-sbcl-port
 check-sbcl-port: generate-sbcl-port
 	cmp "$(SBCL_WORK)/arm64.tags" compiler/sbcl/arm64.tags
 	cmp "$(SBCL_WORK)/generated.lisp" $(SBCL_TRANSLATION)
-test-sbcl-port: test-cl-image check-sbcl-port
+test-sbcl-port: test-cl-image check-sbcl-port test-sbcl-fasl-object-table
+	cat compiler/sbcl/fasl.lisp tests/sbcl-fasl-codec.lisp > "$(SBCL_WORK)/fasl-codec.lisp"
+	$(ARM_OUT)/lispect run "$(SBCL_WORK)/fasl-codec.lisp" > "$(SBCL_WORK)/fasl-codec.actual"
+	sbcl --noinform --no-userinit --no-sysinit --non-interactive --load tests/sbcl-fasl-codec.cl > "$(SBCL_WORK)/fasl-codec.expected"
+	cmp "$(SBCL_WORK)/fasl-codec.expected" "$(SBCL_WORK)/fasl-codec.actual"
 	sbcl --noinform --no-userinit --no-sysinit --non-interactive --eval '(setq *print-pretty* nil)' --load tests/sbcl-port.cl > "$(SBCL_WORK)/expected.txt"
 	$(ARM_OUT)/lispect-cl tests/sbcl-port.cl > "$(SBCL_WORK)/actual.txt"
 	cmp "$(SBCL_WORK)/expected.txt" "$(SBCL_WORK)/actual.txt"
 	$(ARM_OUT)/lispect run tests/sbcl-port.lisp "$(abspath $(SBCL_TOOL))" "$(abspath $(SBCL_SOURCE))/src" "$(abspath $(ARM_OUT))/lispect-cl"
+.PHONY: test-sbcl-fasl-object-table
+test-sbcl-fasl-object-table: cl-image
+	@set -eu; work=$$(mktemp -d "$(abspath $(ARM_OUT))/fasl-table.XXXXXXXX"); \
+	trap 'rm -rf "$$work"' EXIT; \
+	sed '/^(cp-main)$$/d' "$(ARM_OUT)/cl-image.lisp" > "$$work/test.lisp"; \
+	cat tests/sbcl-fasl-objects.lisp >> "$$work/test.lisp"; \
+	"$(CL_DRIVER)" build "$$work" "$$work/test.lisp"; \
+	"$$work/first" write "$$work"; "$$work/first" read "$$work"
+
+.PHONY: port-sbcl-ucd-source
+port-sbcl-ucd-source: $(ARM_OUT)/lispect
+	mkdir -p "$(SBCL_WORK)/ucd-port/tools-for-build" "$(SBCL_WORK)/ucd-port/output/ucd"
+	cp -R "$(SBCL_SOURCE)/tools-for-build/." "$(SBCL_WORK)/ucd-port/tools-for-build/"
+	$(ARM_OUT)/lispect run compiler/sbcl/ucd-port.lisp "$(abspath $(SBCL_SOURCE))/tools-for-build/ucd.lisp" > "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp.tmp"
+	mv "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp.tmp" "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp"
+
 .PHONY: sbcl-program
 SBCL_PROGRAM ?= $(SBCL_WORK)/suite.cl
 SBCL_APP ?= $(SBCL_WORK)/suite
