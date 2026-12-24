@@ -73,3 +73,52 @@
              (> (bytes (get delimiter 0)) 0))
       (su-split-fields (get text 0) (get delimiter 0))
       (ci-type-error s "UCD split string/character"))))
+
+; Port OUTPUT-UCD-DATA: the upstream unique-entry set is used only to
+; distinguish one uniform page from a nonuniform page. Compare its two
+; slots directly and stream the identical big-endian words.
+(defun su-ucd-word ((s node) (out node) (n i64)) unit
+  (if (and (>= n 0) (<= n 65535))
+    (progn (push! out (iv-num (/ n 256))) (push! out (iv-num (rem n 256))))
+    (progn (ci-error s "error" "UCD output word out of range") (progn0))))
+(defun su-ucd-page-entry ((s node) (table node) (cp i64)) node
+  (let ((v (cf-hash-value s table (iv-num cp))))
+    (if (and (and (= (tag v) "struct") (= (size v) 3)) (integer? (get v 1)) (integer? (get v 2))) v
+      (ci-error s "error" "UCD missing or invalid page entry"))))
+(defun su-ucd-uniform-page? ((s node) (table node) (base i64) (first node)) bool
+  (let ((i (iv-num 1)) (same (node "yes")))
+    (while (and (ci-ok s) (= (tag same) "yes") (< (pos i) 256))
+      (let ((v (su-ucd-page-entry s table (+ base (pos i)))))
+        (unless (and (= (get v 1) (get first 1)) (= (get v 2) (get first 2)))
+          (set-tag! same "no")))
+      (move i (+ (pos i) 1)))
+    (and (ci-ok s) (= (tag same) "yes"))))
+(defun su-ucd-page-output ((s node) (table node) (base i64) (high node) (low node) (index node)) unit
+  (let ((first (su-ucd-page-entry s table base)))
+    (when (ci-ok s)
+      (if (su-ucd-uniform-page? s table base first)
+        (progn (when (/= (pos (at first 2)) 0) (ci-error s "error" "UCD uniform decomposing page") (progn0))
+               (when (ci-ok s) (su-ucd-word s high (+ 32768 (pos (at first 1))))))
+        (progn
+          (fold (i 0 256) (unused 0)
+            (when (ci-ok s)
+              (let ((v (su-ucd-page-entry s table (+ base i))))
+                (su-ucd-word s low (pos (at v 1)))
+                (su-ucd-word s low (pos (at v 2))))) 0)
+          (when (ci-ok s) (su-ucd-word s high (pos index)) (move index (+ (pos index) 1))))))))
+(defun su-ucd-output-pages ((s node) (args node)) node
+  (let ((last (ci-arg args 0)) (table (ci-arg args 1)) (hi (ci-arg args 2)) (lo (ci-arg args 3)))
+    (if (or (/= (size args) 4) (not (and (integer? (tag last)) (<= 0 (pos last)) (<= (pos last) 1114111))) (/= (rem (pos last) 256) 255)
+            (/= (tag table) "hash") (not (sf-open? hi)) (not (sf-open? lo))
+            (/= (tag hi) "binary-output") (/= (tag lo) "binary-output")
+            (not (sf-octet-type? (at hi 3))) (not (sf-octet-type? (at lo 3))))
+      (ci-type-error s "UCD page output inputs")
+      (let ((high (node "bytes")) (low (node "bytes")) (index (iv-num 0)))
+        (fold (i 0 (+ 1 (/ (pos last) 256))) (unused 0)
+          (when (and (ci-ok s) (ci-budget s))
+            (su-ucd-page-output s table (* i 256) high low index)) 0)
+        (when (>= (pos index) 32768) (ci-error s "error" "UCD low-page index overflow") (progn0))
+        (when (ci-ok s)
+          (each high (lambda ((b node)) unit (push! (at hi 0) b)))
+          (each low (lambda ((b node)) unit (push! (at lo 0) b))))
+        (iv-num (pos index))))))

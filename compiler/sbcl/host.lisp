@@ -302,11 +302,13 @@
         (else (let* ((saved (at s 23))
            (expanded (progn (set-at! s 23 env) (sx-run-whole s macro (ci-pack s (ci-cdr form)) form))))
       (set-at! s 23 saved) expanded))))
+(defun sh-standard-macro? ((op str)) bool
+  (ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-standard-io-syntax with-input-from-string with-output-to-string with-open-file restart-case handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
 (defun sh-macro ((s node) (env node) (sym node)) node
   (let ((m (ce-function s env sym true)) (op (ci-key sym)))
     (cond ((= (tag m) "macro-hook") (at m 0))
           ((found m) (one "expander" m))
-          ((ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-standard-io-syntax with-input-from-string with-output-to-string with-open-file restart-case handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant when unless and or cond case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op)
+          ((sh-standard-macro? op)
            (one "expander" (node op)))
           (else (ci-nil)))))
 (defun sh-apply-macro ((s node) (f node) (args node)) node
@@ -322,7 +324,7 @@
           (else (dl-pair (ci-sym key (cat "%special:" key) "lispect") (ci-cdr form))))))
 (defun sh-macroexpand-step ((s node) (env node) (form node)) node
   (cond ((= (tag form) "sym")
-         (let ((cell (ci-symbol-macro-cell env (ci-key form))))
+         (let ((cell (ci-symbol-macro-cell s env (ci-key form))))
            (if (found cell) (two "values" (at cell 0) (ci-yes))
              (two "values" form (ci-nil)))))
         ((ci-pair form)

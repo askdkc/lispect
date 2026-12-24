@@ -116,7 +116,7 @@
 (defun sn-invalid ((s node) (op str)) node
   (ci-bad s op) (sx-reference "constant" (ci-nil)))
 (defun sn-control? ((op str)) bool
-  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet destructuring-bind define-compiler-macro define-method-combination deftype defsetf define-setf-expander with-standard-io-syntax defstruct loop-finish loop multiple-value-setq ccase ctypecase case ecase typecase etypecase handler-case handler-bind ignore-errors assert " op))
+  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet define-symbol-macro destructuring-bind define-compiler-macro define-method-combination deftype defsetf define-setf-expander with-standard-io-syntax defstruct loop-finish loop multiple-value-setq ccase ctypecase case ecase typecase etypecase handler-case handler-bind ignore-errors assert " op))
 (defun sn-intrinsic ((op str) (xs node)) node (two "intrinsic" (node op) xs))
  ; SBCL src/code/defstruct.lisp DSD-PRIMITIVES pairs a boxed slot
 ; reader with an instance write. Capture the object once before the
@@ -220,7 +220,7 @@
                 (sx-convert s env (if (= op "return") a b) next)))
           ((or (= op "let") (= op "let*")) (sx-let s env a tail (= op "let*") depth))
           ((and (= op "setq") (= (tag a) "sym") (ci-pair tail) (ci-null (ci-cdr tail))
-                (not (found (ci-symbol-macro-cell env (ci-key a)))))
+                (not (found (ci-symbol-macro-cell s env (ci-key a)))))
            (two "set" a (sx-convert s env b next)))
           ((= op "lambda") (one "closure" (sn-template s env (ci-nil) args)))
           ((= op "function")
@@ -482,7 +482,7 @@
       ((= op "multiple-value-list") (dl-suffix (dl-values (at args 0)) 0))
       ((= op "second-values") (sx-second-values s env (at record 0) (at args 0)))
       ((= op "variable") (sn-variable s env (at record 0)))
-      ((= op "set") (ci-store s env (ci-key (at record 0)) (dl-primary (at args 0))))
+      ((= op "set") (co-write s env (co-capture-place s env (at record 0)) (dl-primary (at args 0))))
       ((= op "bind")
        (fold (i 0 (size args)) (n 0)
          (set-at! frame 0 (ce-let-bind s (at frame 0) (ci-key (at (at record 0) i)) (dl-primary (at args i)) (at (at record 0) (size args)))) 0)
@@ -541,10 +541,13 @@
         (sn-enter s (at component 0) (missing) (missing) (at s 4))))))
 (defun sx-install ((s node)) unit
   (let ((pkg (ci-new-pkg s "lispect")))
-    (each (read-all "ucd-normalize-stream ucd-split-string") (lambda ((n node)) unit
+    (each (read-all "ucd-normalize-stream ucd-split-string ucd-output-pages") (lambda ((n node)) unit
       (let ((sym (ci-intern pkg (tag n))))
         (ci-put (at pkg 1) (cat "." (tag n)) sym)
         (ci-put (at s 18) (ci-key sym) (node "ucd")) (progn0))))
+    (let ((sym (ci-intern pkg "xc-read-list")))
+      (ci-put (at pkg 1) ".xc-read-list" sym)
+      (ci-put (at s 18) (ci-key sym) (node "xc-reader")) (progn0))
     (each (read-all "gc heap-statistics representation code-info") (lambda ((n node)) unit
       (let ((sym (ci-intern pkg (tag n))))
         (ci-put (at pkg 1) (cat "." (tag n)) sym)

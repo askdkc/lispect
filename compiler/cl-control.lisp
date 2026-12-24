@@ -206,7 +206,7 @@
     (while (and (ci-ok s) (not (found done)) (ci-budget s))
       (let ((form (dl-load expanded)))
         (if (= (tag form) "sym")
-          (let ((m (ci-symbol-macro-cell env (ci-key form))))
+          (let ((m (ci-symbol-macro-cell s env (ci-key form))))
             (if (found m) (progn (dl-store expanded (at m 0)) (progn0)) (set-tag! done "yes")))
           (let ((packet (sh-macroexpand s env form false)))
             (dl-store expanded (at packet 0))

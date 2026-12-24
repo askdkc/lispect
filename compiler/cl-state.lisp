@@ -93,14 +93,21 @@
         (else (ci-local (at env 1) key))))
  ; Lexical symbol macros compete with lexical variables at the same
 ; scope boundary. Global and dynamic values cannot shadow a nearer macro.
-(defun ci-symbol-macro-cell ((env node) (key str)) node
+(defun ci-symbol-macro-cell ((s node) (env node) (key str)) node
   (let ((cur (dl-box env)) (macro-key (cat "symbol-macro:" key)) (answer (dl-box (missing))) (done (node "")))
     (while (and (> (size (dl-load cur)) 0) (not (found done)))
       (let ((frame (dl-load cur)))
         (cond ((= (tag frame) key) (set-tag! done "yes"))
               ((= (tag frame) macro-key) (dl-store answer (at frame 0)) (set-tag! done "yes"))
               (else (dl-store cur (at frame 1)) (progn0)))))
-    (dl-load answer)))
+    (if (or (found done) (found (ci-local (at s 4) key))) (dl-load answer)
+      (ci-get (at s 21) macro-key))))
+(defun ci-define-symbol-macro ((s node) (sym node) (expansion node)) node
+  (let ((key (ci-key sym)))
+    (if (or (/= (tag sym) "sym") (ci-keyword? sym)
+            (found (ci-find (at s 12) key)) (found (ci-get (at s 21) (cat "constant:" key))))
+      (ci-bad s "invalid global symbol macro")
+      (progn (ci-put (at s 21) (cat "symbol-macro:" key) (sb-cell-raw expansion)) sym))))
 (defun ci-bind ((s node) (env node) (key str) (v node)) node
   (if (found (ci-find (at s 12) key))
     (progn (set-at! s 4 (ci-env (at s 4) key v)) env)

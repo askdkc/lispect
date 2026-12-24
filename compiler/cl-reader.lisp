@@ -141,21 +141,44 @@
       (if (= op "not") (not (cr-feature s (ci-first x 1))) (dl-truth ok)))
     (let ((xs (ci-pack s (ci-var s "*features*"))))
       (fold (i 0 (size xs)) (yes false) (or yes (= (ci-name x) (ci-name (at xs i))))))))
-(defun cr-list ((s node) (src str) (p node) (level i64) (off bool) (vec bool)) node
+(defun cr-list-dot ((s node) (src str) (p node) (level i64) (off bool) (marker node)) node
+  (let ((v (cr-required s src p level off)))
+    (cr-space s src p)
+    ; A reader macro may return zero values after the dotted tail.
+    (while (and (found marker) (ci-ok s) (< (pos p) (bytes src)) (/= (peek src (pos p)) 41))
+      (when (found (cr-read s src p level off)) (ci-error s "reader-error" "multiple objects after dot") (progn0))
+      (cr-space s src p))
+    v))
+(defun cr-list-body ((s node) (src str) (p node) (level i64) (off bool) (vec bool) (marker node)) node
   (let ((items (node "vector")) (tail (dl-box (ci-nil))))
     (cr-space s src p)
-    (while (and (< (pos p) (bytes src)) (/= (peek src (pos p)) 41))
+    (while (and (ci-ok s) (< (pos p) (bytes src)) (/= (peek src (pos p)) 41))
       (let ((v (cr-read s src p level off)))
         (cond ((not (found v)) (progn0))
-              ((= (tag v) "dot")
-               (dl-store tail (cr-required s src p level off))
+              ((or (= (tag v) "dot") (and (found marker) (same-node? v marker)))
+               (dl-store tail (cr-list-dot s src p level off marker))
                (cr-space s src p)
                (unless (and (> (size items) 0) (= (peek src (pos p)) 41))
                  (ci-error s "reader-error" "malformed dotted list") (progn0)))
               (else (push! items v))))
       (cr-space s src p))
-    (if (< (pos p) (bytes src)) (move p (+ (pos p) 1)) (progn (ci-error s "reader-error" "unclosed list") (progn0)))
+    (when (ci-ok s)
+      (if (< (pos p) (bytes src)) (move p (+ (pos p) 1)) (progn (ci-error s "reader-error" "unclosed list") (progn0))))
     (if vec (dl-vector items) (fold (i 0 (size items)) (rest (at tail 0)) (dl-pair (at items (- (- (size items) i) 1)) rest)))))
+(defun cr-list ((s node) (src str) (p node) (level i64) (off bool) (vec bool)) node
+  (cr-list-body s src p level off vec (missing)))
+; Port of SBCL src/cold/shebang.lisp READ-LIST. Keep the dot token
+; scoped to this list and delegate other characters to the live readtable.
+; The explicit XC callback is selected by the pinned source translator.
+(defun cr-xc-list ((s node) (src str) (p node) (level i64) (off bool)) node
+  (let ((saved (at s 4)) (marker (ci-one (ci-nil))))
+    (set-at! s 4 (ci-env saved (ci-key (ci-intern (ci-package s "sb-cold") "*consing-dot*")) marker))
+    (let ((value (cr-list-body s src p level off false marker)))
+      (set-at! s 4 saved)
+      (if off (ci-nil) value))))
+(defun cr-xc-list-hook? ((hook node)) bool
+  (and (= (tag hook) "reader-entry") (= (tag (at hook 0)) "builtin")
+       (= (get (at hook 0) 0) "lispect::xc-read-list")))
 (defun cr-required ((s node) (src str) (p node) (level i64) (off bool)) node
   (let ((v (dl-box (cr-read s src p level off))))
     (while (and (< (pos p) (bytes src)) (not (found (at v 0))))
@@ -258,6 +281,7 @@
          (hook (if (or off (< c 0) (ci-null (at s 32))) (missing) (sh-lookup-reader s (slice src i (+ i 1)) false))))
     (when (>= c 0) (move p (+ i 1)))
     (cond ((< c 0) (missing))
+          ((and (= c 40) (cr-xc-list-hook? hook)) (cr-xc-list s src p d off))
           ((found hook) (sh-invoke-reader s src p hook (slice src i (+ 1 i)) ""))
           ((= c 40) (cr-list s src p d off false))
           ((= c 41) (ci-error s "reader-error" "unexpected closing parenthesis"))

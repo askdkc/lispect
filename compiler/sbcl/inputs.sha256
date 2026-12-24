@@ -58,3 +58,4 @@ f98bf5cf8e112f6ee522525696654f3d271ad92ad633489dba0dd254444fa060  src/code/targe
 e3c386645546d1334708df1b0f8cfa5967e84ac98a9116b2eaa5d5fdc5a062cf  src/code/load.lisp
 3d8547ec87fb577ae504b240a817742cca31c0cb673ef78ae66bb2b98302eed0  src/runtime/gc-common.c
 281c71abc5030fbf1b083524664bbf07c302f6aa4cabb5f79ed9fdd86da9a8ac  src/code/specializable-array.lisp
+f5c05c271f88410df17f8cc8b8e82986bae194bc21558123da00a617fcbc0575  src/cold/shebang.lisp

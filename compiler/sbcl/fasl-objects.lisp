@@ -29,13 +29,13 @@
 (defun fo-graph-kind ((v node)) str
   (let ((k (tag v)))
     (cond ((= k "") "missing") ((or (= k "nil") (= k "t")) k)
-          ((fo-decimal? k) "integer") ((= k "sym") "symbol")
+          ((fo-decimal? k) "integer") ((= k "sym") "symbol") ((= k "pkg") "package")
           ((or (> (nf-float-code v) 0) (sa-packed-storage? v)) "numeric-fop")
           ((ci-has " ratio single double " k) "real") ((= k "complex") "complex")
           ((or (= k "text") (= k "char") (= k "pair") (= k "vector") (= k "code-bytes") (= k "bits") (= k "path")) k)
           ((fo-raw-tag? k) "raw") (else "unsupported"))))
 (defun fo-identity? ((kind str)) bool
-  (ci-has " symbol text pair vector raw code-bytes bits path numeric-fop " kind))
+  (ci-has " symbol text pair vector raw code-bytes bits path numeric-fop package " kind))
 (defun fo-index ((objects node) (value node)) i64
   (let ((kind (fo-graph-kind value)))
     (fold (i 0 (size objects)) (idx -1)
@@ -50,9 +50,20 @@
     (if (>= idx 0) (iv-num idx)
       (if (>= (size objects) 8192) (ci-unsupported s "FASL object table limit")
         (let ((ref (iv-num (size objects)))) (push! objects value) ref)))))
+ ; Port SBCL DUMP-PACKAGE: save the primary name, not the live symbol table.
+(defun fo-package-record ((s node) (pkg node)) node
+  (let ((name (get pkg 0)))
+    (if (and (fo-package-name? name) (same-node? pkg (ci-package s name)))
+      (one "package" (node name))
+      (ci-error s "file-error" "cannot dump deleted or unregistered package"))))
+(defun fo-package-object ((s node) (record node)) node
+  (let* ((name (get record 0)) (pkg (ci-package s name)))
+    (if (and (found pkg) (= (get pkg 0) name)) pkg
+      (ci-error s "file-error" (cat "FASL package missing: " name)))))
 (defun fo-record ((s node) (objects node) (value node)) node
   (let ((kind (fo-graph-kind value)))
     (cond ((= kind "unsupported") (ci-unsupported s (cat "FASL object " (tag value))))
+          ((= kind "package") (fo-package-record s value))
           ((= kind "symbol")
            (add (two kind (node (get value 2)) (node (cs-spelling value))) (node (ci-key value))))
           ((= kind "code-bytes")
@@ -108,18 +119,32 @@
           ((= kind "char") (and (= len 1) (> (bytes (get record 0)) 0)
                                (= (fo-utf8-width (get record 0) 0) (bytes (get record 0)))))
           ((= kind "symbol") (= len 3))
+          ((= kind "package") (and (= len 1) (fo-package-name? (get record 0))))
           ((ci-has " nil t missing " kind) (= len 0))
           (else false))))
 (defun fo-symbol ((s node) (record node)) node
   (let ((home (get record 0)) (spelling (get record 1)) (key (get record 2)))
-    (if (= home "")
-      (let ((fresh (ci-gen s (lower spelling))))
-        (ci-exact-sym (lower spelling) (ci-key fresh) "" spelling))
-      (let ((pkg (ci-package s home)))
-        (if (not (found pkg)) (ci-error s "file-error" (cat "FASL package missing: " home))
-          (let ((symbol (cs-intern pkg spelling true)))
-            (if (and (= (ci-key symbol) key) (= (get symbol 2) home)) symbol
-              (ci-error s "file-error" "FASL symbol identity changed"))))))))
+    (cond ((= home "")
+           (let ((fresh (ci-gen s (lower spelling))))
+             (ci-exact-sym (lower spelling) (ci-key fresh) "" spelling)))
+          ; The parser uses three private pseudo-symbols, not an actual
+          ; user package. Restore only their exact canonical identities.
+          ((= home "lispect-reader")
+           (if (and (ci-has " quasiquote unquote unquote-splicing " key)
+                    (= spelling (dialect-upper key)))
+             (ci-sym key key home)
+             (ci-error s "file-error" "invalid FASL reader token")))
+          ((and (= home "lispect") (begins key "%special:"))
+           (let ((name (slice key 9 (bytes key))))
+             (if (and (sh-standard-macro? name) (= spelling (dialect-upper name)))
+               (ci-sym name key home)
+               (ci-error s "file-error" "invalid FASL private special token"))))
+          (else
+            (let ((pkg (ci-package s home)))
+              (if (not (found pkg)) (ci-error s "file-error" (cat "FASL package missing: " home))
+                (let ((symbol (cs-intern pkg spelling true)))
+                  (if (and (= (ci-key symbol) key) (= (get symbol 2) home)) symbol
+                    (ci-error s "file-error" (cat4 "FASL symbol identity changed: " home ":" (cat3 spelling " expected " (cat3 key " got " (ci-key symbol)))))))))))))
 (defun fo-shell ((s node) (record node)) node
   (let ((kind (tag record)) (n (size record)))
     (cond ((= kind "missing") (missing))
@@ -138,6 +163,7 @@
           ((= kind "complex") (dl-complex (fo-real-from-fields record 0) (fo-real-from-fields record 4)))
           ((= kind "integer") (sx-integer (node (get record 0))))
           ((= kind "symbol") (fo-symbol s record))
+          ((= kind "package") (fo-package-object s record))
           ((= kind "text") (sb-string-raw (get record 0)))
           ((= kind "char") (one "char" (node (get record 0))))
           ((= kind "pair") (dl-pair (ci-nil) (ci-nil)))
@@ -173,7 +199,7 @@
 
 ; Private versioned object-table byte stream. References use the SBCL varint
 ; codec, never printable Lisp source or a host-pointer value.
-(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex numeric-fop text-fop"))
+(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex numeric-fop text-fop package"))
 (defun fo-opcode ((kind str)) i64
   (let ((kinds (fo-kinds)))
     (fold (i 0 (size kinds)) (idx -1) (if (= (get kinds i) kind) i idx))))
@@ -194,7 +220,7 @@
            (fo-put-u32 out (- (size record) (fo-edge-start record)))
            (fold (i (fo-edge-start record) (size record)) (dummy 0)
              (fo-put-u32 out (pos (at record i))) 0) (progn0))
-          ((ci-has " integer text char symbol bits path real complex " kind)
+          ((ci-has " integer text char symbol bits path real complex package " kind)
            (fold (i 0 (size record)) (dummy 0) (fo-put-text out (get record i)) 0) (progn0))
           (else (progn0)))))
 (defun fo-record-small? ((record node)) bool
@@ -270,7 +296,7 @@
              (if (> n 4096) (progn (ci-error s "file-error" "invalid FASL arity") (progn0))
                (progn (fold (i 0 n) (dummy 0)
                  (when (ci-ok s) (push! record (iv-num (fo-read-u32 s reader)))) 0) (progn0)))))
-          ((ci-has " integer text char symbol bits path real complex " kind)
+          ((ci-has " integer text char symbol bits path real complex package " kind)
            (fold (i 0 (cond ((= kind "symbol") 3) ((= kind "real") 4) ((= kind "complex") 8) (else 1))) (dummy 0)
              (when (ci-ok s) (push! record (node (fo-read-text s reader)))) 0) (progn0))
           (else (progn0)))

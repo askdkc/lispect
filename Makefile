@@ -569,6 +569,9 @@ test-cl-image: cl-image test-cl-heap
 	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-reader-list.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/global-symbol-macro.cl
+	sh tests/cl-image/ucd-output-pages.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/sbcl-cross-early-struct.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/structure-readonly.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/restart-case.cl
@@ -633,6 +636,12 @@ port-sbcl-ucd-source: $(ARM_OUT)/lispect
 	cp -R "$(SBCL_SOURCE)/tools-for-build/." "$(SBCL_WORK)/ucd-port/tools-for-build/"
 	$(ARM_OUT)/lispect run compiler/sbcl/ucd-port.lisp "$(abspath $(SBCL_SOURCE))/tools-for-build/ucd.lisp" > "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp.tmp"
 	mv "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp.tmp" "$(SBCL_WORK)/ucd-port/tools-for-build/ucd.lisp"
+
+.PHONY: port-sbcl-cold-reader-source
+port-sbcl-cold-reader-source: $(ARM_OUT)/lispect
+	mkdir -p "$(SBCL_WORK)/cold-reader-port/src/cold"
+	$(ARM_OUT)/lispect run compiler/sbcl/cold-reader-port.lisp "$(abspath $(SBCL_SOURCE))/src/cold/shebang.lisp" > "$(SBCL_WORK)/cold-reader-port/src/cold/shebang.lisp.tmp"
+	mv "$(SBCL_WORK)/cold-reader-port/src/cold/shebang.lisp.tmp" "$(SBCL_WORK)/cold-reader-port/src/cold/shebang.lisp"
 
 .PHONY: sbcl-program
 SBCL_PROGRAM ?= $(SBCL_WORK)/suite.cl

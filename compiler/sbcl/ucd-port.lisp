@@ -32,7 +32,14 @@
 
 "
               (slice src stop (bytes src))))))
-(defun up-port ((src str)) str (up-port-split (up-port-normalize src)))
+(defun up-port-pages ((src str)) str
+  (let* ((first "(defun output-ucd-data ()") (last "(defun output-decomposition-data ()")
+         (start (up-find src first 0)) (stop (up-find src last start)))
+    (assert (and (>= start 0) (> stop start) (= (up-find src first (+ start 1)) -1)))
+    (cat (slice src 0 start)
+         (cat "(defun output-ucd-data ()\n  (with-output-dat-file (high-pages \"ucdhigh\")\n    (with-output-dat-file (low-pages \"ucdlow\")\n      (let ((count (lispect:ucd-output-pages #x10FFFF *ucd-entries* high-pages low-pages)))\n        (when *load-print* (print count))))))\n\n"
+              (slice src stop (bytes src))))))
+(defun up-port ((src str)) str (up-port-pages (up-port-split (up-port-normalize src))))
 (assert (= (argc) 1))
 (up-verify (arg 0))
 (write (up-port (read-file (arg 0))))

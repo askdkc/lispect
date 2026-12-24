@@ -47,8 +47,8 @@
                  (lambda ((i i64) (packet node)) node (sx-execute s frame i packet)) pool)))
         (set-at! s 38 prior) v))))
 (defun sn-variable ((s node) (env node) (x node)) node
-  (let ((m (ci-symbol-macro-cell env (ci-key x))))
-    (if (found m) (ce-one s env (at m 0))
+  (let ((m (ci-symbol-macro-cell s env (ci-key x))))
+    (if (found m) (ce-one s env (dl-primary (sh-macroexpand s env x false)))
       (let ((cell (ci-cell s env (ci-key x))))
         (if (and (found cell) (found (at cell 0))) (at cell 0) (ci-cell-error s "unbound-variable" x))))))
 ; Some constructs supply new forms only at run time, e.g. EVAL, a reader
@@ -138,6 +138,10 @@
       ((or (= op "push") (= op "pop") (= op "incf") (= op "decf")) (co-update s env op a b))
       ((= op "remf") (co-remf s env xs))
       ((= op "quasiquote") (ce-qq s env a 1))
+      ((= op "define-symbol-macro") (ci-define-symbol-macro s a b))
+      ((and (ci-has " defvar defparameter defconstant " op)
+            (found (ci-get (at s 21) (cat "symbol-macro:" (ci-key a)))))
+       (ci-bad s "variable definition conflicts with symbol macro"))
       ((or (= op "defvar") (= op "defparameter") (= op "defconstant"))
        (when (= op "defconstant") (ci-put (at s 21) (cat "constant:" (ci-key a)) a) (progn0))
        (ci-put (at s 12) (ci-key a) (ci-yes))
@@ -345,7 +349,7 @@
                           (fo-file-entry s form))))
          (when (ci-ok s)
            (push! code component)
-           (when (or also (ci-has " in-package defmacro defpackage defconstant deftype defstruct define-condition declaim " op))
+           (when (or also (ci-has " in-package defmacro defpackage defconstant deftype defstruct define-condition define-symbol-macro declaim " op))
              (sx-load s component) (progn0))))))))
 
 ; src/code/restart.lisp RESTART-CASE. Retain each clause as a native
