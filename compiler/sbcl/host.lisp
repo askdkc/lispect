@@ -48,32 +48,55 @@
       ((= k "#")
        (let ((v (cr-dispatch s (cp-text (at stream 0)) (at stream 1) 1 (dl-truth (ci-var s "*read-suppress*")))))
          (if (found v) v (node "values"))))
-      ((= k "'") (ci-two (cr-atom s "quote") (cr-required s (cp-text (at stream 0)) (at stream 1) 1 false)))
+      ((= k "'") (ci-two (ci-cl-symbol s "quote") (cr-required s (cp-text (at stream 0)) (at stream 1) 1 false)))
       ((= k ")") (ci-error s "reader-error" "unmatched closing parenthesis"))
       (else (ci-unsupported s (cat "standard reader callback " k))))))
+ ; PARSE-INTEGER accepts active character vectors and returns character,
+ ; not UTF-8 byte, positions. ASCII input uses the same byte scanner.
+(defun sh-int-space? ((c i64)) bool
+  (or (= c 9) (= c 10) (= c 12) (= c 13) (= c 32)))
+(defun sh-int-byte-index ((text str) (index i64) (ascii bool)) i64
+  (if ascii index
+    (let ((p (iv-num 0)))
+      (fold (i 0 index) (n 0) (ct-skip-character text p) 0) (pos p))))
+(defun sh-int-char-index ((text str) (index i64) (ascii bool)) node
+  (if ascii (iv-num index) (dl-length (dl-text (slice text 0 index)))))
+(defun sh-int-digit? ((c i64) (base i64)) bool
+  (or (and (>= c 48) (< c (dt-min 58 (+ 48 base))))
+      (and (>= c 97) (< c (+ 87 base)))
+      (and (>= c 65) (< c (+ 55 base)))))
+(defun sh-int-scan ((s node) (text str) (lo i64) (hi i64) (base i64) (junk bool) (ascii bool)) node
+  (let ((p (iv-num lo)))
+    (while (and (< (pos p) hi) (sh-int-space? (peek text (pos p)))) (move p (+ 1 (pos p))))
+    (let ((start (pos p)))
+      (when (and (< start hi) (or (= (peek text start) 43) (= (peek text start) 45)))
+        (move p (+ 1 start)))
+      (let ((first (pos p)))
+        (while (and (< (pos p) hi) (sh-int-digit? (peek text (pos p)) base))
+          (move p (+ 1 (pos p))))
+        (let ((stop (pos p)))
+          (unless junk
+            (while (and (< (pos p) hi) (sh-int-space? (peek text (pos p))))
+              (move p (+ 1 (pos p)))))
+          (cond ((and junk (= first stop)) (two "values" (ci-nil) (sh-int-char-index text stop ascii)))
+                ((or (= first stop) (and (not junk) (< (pos p) hi))) (ci-error s "parse-error" "invalid integer"))
+                (else (two "values" (cr-radix s (lower (slice text start stop)) base)
+                                      (sh-int-char-index text (pos p) ascii)))))))))
 (defun sh-parse-int ((s node) (args node)) node
-  (let* ((x (ci-arg args 0)) (text (cp-text x)) (opts (dx-tail args 1)) (n (bytes text))
-         (lo (cq-limit s opts "start" 0 n)) (hi (cq-limit s opts "end" n n))
-         (base (ci-opt opts 0 "radix" (iv-num 10))) (junk (dl-truth (ci-opt opts 0 "junk-allowed" (ci-nil))))
-         (p (iv-num lo)))
-    (if (not (and (= (tag x) "text") (integer? (tag base)) (>= (pos base) 2) (<= (pos base) 36) (<= lo hi)))
-      (ci-type-error s "parse-integer")
-      (progn
-        (while (and (< (pos p) hi) (<= (peek text (pos p)) 32)) (move p (+ 1 (pos p))))
-        (let ((start (pos p)))
-          (when (or (= (peek text start) 43) (= (peek text start) 45)) (move p (+ 1 start)))
-          (let ((first (pos p)) (a (lower text)))
-            (while (and (< (pos p) hi)
-                     (let ((c (peek a (pos p))))
-                       (or (and (>= c 48) (< c (dt-min 58 (+ 48 (pos base)))))
-                           (and (>= c 97) (< c (+ 87 (pos base)))))))
-              (move p (+ 1 (pos p))))
-            (let ((stop (pos p)))
-              (unless junk (while (and (< (pos p) hi) (<= (peek text (pos p)) 32)) (move p (+ 1 (pos p)))))
-              (cond ((and junk (= first stop)) (two "values" (ci-nil) (iv-num start)))
-                    ((or (= stop first) (and (not junk) (< (pos p) hi))) (ci-error s "parse-error" "invalid integer"))
-                    (else (two "values" (cr-radix s (slice a start stop) (pos base)) p))))))))))
-
+  (if (not (sp-valid s args "parse-integer" 1 -1 "start end radix junk-allowed")) (ci-nil)
+    (let ((x (ci-arg args 0)))
+      (if (not (cf-string-object? x)) (ci-wrong s "parse-integer" x "string")
+        (let* ((str (cf-string-text s x)) (text (cp-text str)) (opts (dx-tail args 1))
+               (n (pos (dl-length str))) (ascii (= n (bytes text)))
+               (lo (cq-limit s opts "start" 0 n)) (hi (cq-limit s opts "end" n n))
+               (base (ci-opt opts 0 "radix" (iv-num 10)))
+               (junk (dl-truth (ci-opt opts 0 "junk-allowed" (ci-nil)))))
+          (cond ((not (ci-ok s)) (ci-nil))
+                ((not (and (integer? (tag base)) (>= (pos base) 2) (<= (pos base) 36)))
+                 (ci-wrong s "parse-integer radix" base "integer"))
+                ((> lo hi) (ci-type-error s "parse-integer bounds"))
+                (else (sh-int-scan s text (sh-int-byte-index text lo ascii)
+                         (sh-int-byte-index text hi ascii) (pos base) junk ascii))))))))
 
 (defun sh-packages ((s node) (only node)) node
   (let ((names (node "args")))
@@ -92,15 +115,90 @@
       (when (and (found (at b 0)) (if external (begins (tag b) ".")
                      (or (begins (tag b) "=") (begins (tag b) "exact:"))))
         (push! out (at b 0))))))))
+ ; Enumerate visible symbols by access status, not by their home package.
+(defun sh-iterator-status ((pkg node) (sym node)) str
+  (let* ((raw (cs-spelling sym)) (table (at pkg 1))
+         (own (ci-get table (if (= raw (dialect-upper raw)) (cat "=" (lower raw)) (cat "exact:" raw)))))
+    (cond ((found (cs-external pkg raw)) "external")
+          ((found own) "internal")
+          (else "inherited"))))
+(defun sh-iterator-row ((s node) (pkg node) (sym node) (types node) (rows node) (seen node)) unit
+  (let* ((raw (cs-spelling sym)) (status (sh-iterator-status pkg sym)))
+    (when (and (not (found (ci-get seen raw))) (ci-eql (cs-intern pkg raw false) sym)
+               (co-member types (ci-keyword s status)))
+      (ci-put seen raw (ci-yes))
+      (push! rows (add (add (two "values" (ci-yes) sym) (ci-keyword s status)) pkg)) (progn0))))
+(defun sh-iterator-package ((s node) (pkg node) (types node) (rows node)) unit
+  (let ((own (node "args")) (seen (ci-table 127)))
+    (sh-symbols pkg false own)
+    (each own (lambda ((sym node)) unit (sh-iterator-row s pkg sym types rows seen)))
+    (when (co-member types (ci-keyword s "inherited"))
+      (each (at pkg 2) (lambda ((used node)) unit
+        (let ((external (node "args")))
+          (sh-symbols used true external)
+          (each external (lambda ((sym node)) unit (sh-iterator-row s pkg sym types rows seen)))))))))
+(defun sh-iterator-types? ((types node)) bool
+  (and (> (size types) 0)
+       (fold (i 0 (size types)) (valid true)
+         (and valid (ci-has " internal external inherited " (ci-kw (at types i)))))))
+(defun sh-iterator-rows ((s node) (designators node) (types node)) node
+  (let ((rows (node "args")))
+    (each (if (or (ci-pair designators) (ci-null designators)) (ci-pack s designators) (one "args" designators))
+      (lambda ((designator node)) unit
+        (let ((pkg (cf-package-designator s designator)))
+          (cond ((not (ci-ok s)) (progn0))
+                ((not (found pkg)) (cs-missing-package s designator) (progn0))
+                (else (sh-iterator-package s pkg types rows)))))) rows))
+(defun sh-iterator-next ((s node) (iterator node)) node
+  (let ((rows (at iterator 0)) (index (at iterator 1)))
+    (if (>= (pos index) (size rows)) (ci-nil)
+      (let ((v (at rows (pos index)))) (move index (+ 1 (pos index))) v))))
+(defun sh-with-package-iterator ((s node) (env node) (spec node) (body node)) node
+  (let* ((name (ci-car spec)) (types (ci-cdr (ci-cdr spec))) (type-vector (ci-pack s types)))
+    (if (not (and (= (tag name) "sym") (ci-pair (ci-cdr spec)) (sh-iterator-types? type-vector)))
+      (ci-bad s "with-package-iterator")
+      (let* ((designators (ce-one s env (ci-first spec 1)))
+             (rows (if (ci-ok s) (sh-iterator-rows s designators types) (node "args")))
+             (iterator (two "package-iterator" rows (iv-num 0)))
+             (scope (ci-env env (cat "m:" (ci-key name)) iterator)))
+        (if (ci-ok s) (ce-body s scope body) (ci-nil))))))
+(defun sh-hash-iterator-entries ((s node) (table node)) node
+  (let ((entries (node "args")))
+    (each (at table 0) (lambda ((bucket node)) unit
+      (each bucket (lambda ((entry node)) unit
+        (when (and (ci-ok s) (found (at entry 0)) (ci-budget s))
+          (push! entries entry))))))
+    entries))
+(defun sh-hash-iterator-next ((s node) (iterator node)) node
+  (let ((entries (at iterator 0)) (index (at iterator 1)) (answer (dl-box (missing))))
+    (while (and (ci-ok s) (< (pos index) (size entries)) (not (found (at answer 0))))
+      (let ((entry (at entries (pos index))))
+        (move index (+ 1 (pos index)))
+        (when (found (at entry 0))
+          (dl-store answer (add (two "values" (dl-bool true) (at entry 1)) (at entry 0))) (progn0))))
+    (if (found (at answer 0)) (at answer 0) (ci-nil))))
+(defun sh-with-hash-table-iterator ((s node) (env node) (spec node) (body node)) node
+  (let ((name (ci-car spec)))
+    (if (not (and (= (tag name) "sym") (ci-pair (ci-cdr spec)) (ci-null (ci-cdr (ci-cdr spec)))))
+      (ci-bad s "with-hash-table-iterator")
+      (let ((table (ce-one s env (ci-first spec 1))))
+        (cond ((not (ci-ok s)) (ci-nil))
+              ((/= (tag table) "hash") (ci-wrong s "with-hash-table-iterator" table "hash-table"))
+              (else (let* ((entries (sh-hash-iterator-entries s table))
+                           (iterator (two "hash-iterator" entries (iv-num 0)))
+                           (scope (ci-env env (cat "m:" (ci-key name)) iterator)))
+                      (if (ci-ok s) (ce-body s scope body) (ci-nil)))))))))
 (defun sh-do-symbols ((s node) (env node) (op str) (spec node) (body node)) node
   (let* ((all (= op "do-all-symbols"))
-         (pkg (cond (all (ci-nil)) ((ci-null (ci-cdr spec)) (ci-var s "*package*"))
-                    (else (ci-package s (ci-name (ce-one s env (ci-first spec 1)))))))
+         (designator (cond (all (ci-nil)) ((ci-null (ci-cdr spec)) (ci-var s "*package*"))
+                           (else (ce-one s env (ci-first spec 1)))))
+         (pkg (if all (ci-nil) (cf-package-designator s designator)))
          (v (node "args")) (ret (ci-first spec (if all 1 2))))
     (cond
       (all
        (each (ci-pack s (sh-packages s (ci-nil))) (lambda ((p node)) unit (sh-symbols p false v))))
-      ((not (found pkg)) (ci-error s "package-error" op) (progn0))
+      ((not (ci-ok s)) (progn0))
+      ((not (found pkg)) (cs-missing-package s designator) (progn0))
       (else
        (sh-symbols pkg (= op "do-external-symbols") v)
        (when (= op "do-symbols")
@@ -108,9 +206,10 @@
            (let ((inherited (node "args")))
              (sh-symbols p true inherited)
              (each inherited (lambda ((sym node)) unit
-               (when (same-node? (ci-search pkg (ci-name sym)) sym) (push! v sym))))))))))
-    (co-iterate s env (dl-pair (ci-car spec) (ci-two (ci-two (cr-atom s "quote") (dl-suffix v 0)) ret))
-                (sh-iteration-body s body) false)))
+               (when (ci-eql (cs-intern pkg (cs-spelling sym) false) sym) (push! v sym))))))))))
+    (let ((ir (sn-iteration s env (dl-pair (ci-car spec) (ci-two (ci-nil) ret))
+                            (sh-iteration-body s body) "dolist" 0)))
+      (if (ci-ok s) (sn-iterate s env (at ir 0) (dl-suffix v 0)) (ci-nil)))))
 ; Resolve initial forward GO chains once, before entering the symbol loop.
 ; If there is a backward edge or any other executable form, keep TAGBODY
 ; intact to preserve local and nonlocal transfers.
@@ -128,7 +227,7 @@
                   (else (move next -1)))))
         (if (= (pos next) n) (ci-nil) (ci-one (dl-pair (cr-atom s "tagbody") body)))))))
 (defun sh-bit-vector? ((v node)) bool
-  (or (= (tag v) "bits") (and (= (tag v) "fill-vector") (= (get v 3) "bit"))))
+  (or (= (tag v) "bits") (and (= (tag v) "fill-vector") (= (get v 3) "bit")) (and (ca-vector-view? v) (= (cq-element v) "bit"))))
 
 ; Cache each load-time-value by the identity of its occurrence, not by its
 ; printed form. An evaluation that signalled an error must not be cached.
@@ -172,8 +271,8 @@
     (ci-type-error s "string element")))
 (defun sh-vector-op ((s node) (op str) (x node) (y node)) node
   (let* ((push (begins op "vector-push")) (v (if push y x)))
-    (cond ((= op "array-has-fill-pointer-p") (if (cf-array? x) (dl-bool (sh-pointer? x)) (ci-type-error s op)))
-          ((not (sh-pointer? v)) (ci-type-error s "expected a vector with a fill pointer"))
+    (cond ((= op "array-has-fill-pointer-p") (if (cf-array? x) (dl-bool (sh-pointer? x)) (ci-wrong s op x "array")))
+          ((not (sh-pointer? v)) (ca-fill-pointer-type-error s op v))
           ((= op "fill-pointer") (sh-count x))
           (else
             (let* ((n (sh-count v)) (i (pos n)) (data (at v 1)))
@@ -192,36 +291,53 @@
 ; A macro function accepts the whole form and the expansion environment.
 ; An ordinary DEFMACRO takes the destructured tail instead.
 (defun sh-expand ((s node) (env node) (macro node) (form node)) node
-  (if (= (tag macro) "macro-hook")
-    (ce-call s env (at macro 0) (two "args" form (one "environment" env)))
-    (let* ((saved (at s 23))
-           (expanded (progn (set-at! s 23 env) (ce-run s macro (ci-pack s (ci-cdr form)) form))))
-      (set-at! s 23 saved) expanded)))
+  (cond ((or (= (tag macro) "package-iterator") (= (tag macro) "hash-iterator"))
+         (if (ci-null (ci-cdr form))
+           (let ((op (if (= (tag macro) "hash-iterator") "hash-iterator-next" "package-iterator-next")))
+             (ci-two (ci-sym op (cat "%special:" op) "lispect")
+                     (ci-two (ci-cl-symbol s "quote") macro)))
+           (ci-bad s "iterator arguments")))
+        ((= (tag macro) "macro-hook")
+         (ce-call s env (at macro 0) (two "args" form (one "environment" env))))
+        (else (let* ((saved (at s 23))
+           (expanded (progn (set-at! s 23 env) (sx-run-whole s macro (ci-pack s (ci-cdr form)) form))))
+      (set-at! s 23 saved) expanded))))
 (defun sh-macro ((s node) (env node) (sym node)) node
   (let ((m (ce-function s env sym true)) (op (ci-key sym)))
     (cond ((= (tag m) "macro-hook") (at m 0))
           ((found m) (one "expander" m))
-          ((ci-has " defun defmacro defvar defparameter defconstant when unless and or cond return prog1 prog2 incf decf push pop setf dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op)
+          ((ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-standard-io-syntax with-input-from-string with-output-to-string with-open-file restart-case handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant when unless and or cond case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op)
            (one "expander" (node op)))
           (else (ci-nil)))))
 (defun sh-apply-macro ((s node) (f node) (args node)) node
   (let* ((m (at f 0)) (form (ci-arg args 0)) (e (ci-arg args 1)) (key (tag m))
          (a (ci-first form 1)) (rest (ci-cdr (ci-cdr form))))
     (cond ((or (/= (size args) 2) (not (ci-pair form))) (ci-bad s "macro expander arguments"))
-          ((= key "function") (sh-expand s (if (= (tag e) "environment") (at e 0) (missing)) m form))
+          ((or (= key "compiled") (= key "package-iterator") (= key "hash-iterator")) (sh-expand s (if (= (tag e) "environment") (at e 0) (missing)) m form))
+          ((= key "lambda") (ci-two (ci-cl-symbol s "function") form))
           ((or (= key "when") (= key "unless"))
-           (let ((body (dl-pair (cr-atom s "progn") rest)))
-             (dl-pair (cr-atom s "if") (dl-pair a (if (= key "when") (ci-one body) (ci-two (ci-nil) body))))))
-          ((= key "return") (dl-pair (cr-atom s "return-from") (ci-two (ci-nil) a)))
+           (let ((body (dl-pair (ci-cl-symbol s "progn") rest)))
+             (dl-pair (ci-cl-symbol s "if") (dl-pair a (if (= key "when") (ci-one body) (ci-two (ci-nil) body))))))
+          ((= key "return") (dl-pair (ci-cl-symbol s "return-from") (ci-two (ci-nil) a)))
           (else (dl-pair (ci-sym key (cat "%special:" key) "lispect") (ci-cdr form))))))
+(defun sh-macroexpand-step ((s node) (env node) (form node)) node
+  (cond ((= (tag form) "sym")
+         (let ((cell (ci-symbol-macro-cell env (ci-key form))))
+           (if (found cell) (two "values" (at cell 0) (ci-yes))
+             (two "values" form (ci-nil)))))
+        ((ci-pair form)
+         (let ((f (sh-macro s env (ci-car form))))
+           (if (ci-null f) (two "values" form (ci-nil))
+             (two "values" (dl-primary (ce-call s env f (two "args" form (one "environment" env)))) (ci-yes)))))
+        (else (two "values" form (ci-nil)))))
 (defun sh-macroexpand ((s node) (env node) (x node) (once bool)) node
   (let ((cur (dl-box x)) (expanded (node "nil")) (done (node "")) (depth (iv-num 0)))
-    (while (and (ci-ok s) (ci-pair (at cur 0)) (not (found done)))
-      (let ((f (sh-macro s env (ci-car (at cur 0)))))
-        (if (ci-null f) (set-tag! done "t")
+    (while (and (ci-ok s) (not (found done)))
+      (let ((step (sh-macroexpand-step s env (at cur 0))))
+        (if (not (dl-truth (at step 1))) (set-tag! done "t")
           (progn
             (move depth (+ (pos depth) 1))
             (when (> (pos depth) 128) (ci-unsupported s "macro expansion depth") (progn0))
-            (dl-store cur (dl-primary (ce-call s env f (two "args" (at cur 0) (one "environment" env)))))
+            (dl-store cur (at step 0))
             (set-tag! expanded "t") (when once (set-tag! done "t"))))))
     (two "values" (at cur 0) expanded)))

@@ -1,0 +1,24 @@
+lookup ci-var ci-cell ci-local ci-find ci-bucket
+sp-hmix cn-large cn-fit cn-op cn-complex ci-eql
+ci-null sp-next-char cn-word32? cn-isqrt-step
+cn-isqrt-floor cn-sqrt-shift cn-sqrt-round cn-complex-abs cn-log cn-log-value
+cn-log-base cn-ln cn-series ci-type-error cn-math ci-table
+ci-put ci-global ci-one ci-two cn-mask-form ci-pair
+ci-first ci-cdr ci-car add one two
+get put pos iv-num dt-min dt-max
+progn0 found missing move ci-nil ci-ok
+ci-error ci-exit ci-unsupported ci-budget cn-fields-call ci-bad
+sx-fixnum?
+cr-truncate-exponent cr-float-kind cr-make-float cr-float cr-decimal-token cr-target-float cr-int ci-name
+peek repl-contains dialect-digits? begins
+ci-has cat3
+xc-calculate
+ci-key ci-keyword? ci-more ci-next ci-pop cf-dual
+sp-words sp-inc-int sp-bits-at sp-combine-bits sp-op2
+copy each sx-name sx-setter? sx-block-name
+ca-element-kind cq-element
+ca-size-limit fp-varint-read fp-varint-write
+fo-read-u32 fo-read-blob fo-put-u32
+require
+ca-char-scalar ca-code-limit ca-text ca-alphabet cat4
+ci-get

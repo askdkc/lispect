@@ -1,0 +1,5 @@
+(let* ((v (dl-complex (dl-ratio (iv-num -3) (iv-num 5)) (dl-ratio (iv-num 8) (iv-num 13))))
+       (r (nf-dump-exact v)))
+  (assert (= (get r (- (size r) 1)) "71"))
+  (assert (dl-number-equal (nf-load-exact r) v))
+  (assert (not (found (nf-load-exact (add (two "numeric-fop" (iv-num 38) (iv-num 37)) (iv-num 70)))))))

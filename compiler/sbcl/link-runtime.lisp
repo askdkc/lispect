@@ -31,7 +31,7 @@
         (require (and (= (size row) 2) (integer? (get row 1))
                       (not (found (lookup tags (head row))))) "invalid VM tag table")
         (push! tags (one (head row) (at row 1)))))
-      (each (read-all "gc objects code layout") (lambda ((name node)) unit
+      (each (read-all "gc objects code lanes layout packed division") (lambda ((name node)) unit
         (each (read-all (read-file (cat3 "runtime/sbcl/" (tag name) ".lisp"))) (lambda ((form node)) unit
           (sb-resolve-tags tags form)
           (put out (repl-text form)))))))

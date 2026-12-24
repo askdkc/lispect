@@ -1,0 +1,8 @@
+(assert (= (sa-upgrade-number (ci-two (node "mod") (iv-num 1))) "bit"))
+(assert (= (sa-upgrade-number (ci-two (node "mod") (iv-num 256))) "(unsigned-byte 8)"))
+(assert (= (sa-interval-kind (iv-num -128) (iv-num 127)) "(signed-byte 8)"))
+(assert (= (sa-interval-kind (iv-num 0) (ci-one (iv-num 129))) "(unsigned-byte 8)"))
+(assert (= (sa-interval-kind (iv-num 42) (iv-num 1)) "nil"))
+(let ((a (sa-complex-kind (node "single-float"))) (b (sa-complex-kind (node "long-float"))))
+  (assert (sa-element-fits? a (sa-numeric-zero a)))
+  (assert (not (sa-element-fits? b (sa-numeric-zero a)))))

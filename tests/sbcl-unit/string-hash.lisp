@@ -1,0 +1,6 @@
+(let ((a (shx-truncating "αβγδε" 3)) (b (shx-truncating "ab" 8)))
+  (assert (and (= (get a 0) "53079059442654843") (= (get a 1) "2")))
+  (assert (and (= (get b 0) "27867360928278369") (= (get b 1) "0")))
+  (assert (= (shx-layout-symbol "LIST" "COMMON-LISP") 2374798032007101505))
+  (assert (= (shx-layout-symbol "NAME" "") 4331488054854861732))
+  (assert (>= (shx-layout-anonymous (dl-random-state)) 2305843009213693952)))

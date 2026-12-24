@@ -63,3 +63,59 @@
                (integer-length x) (logcount x) (logcount (lognot x))
                (1+ x) (1- x) (+ x x)))
   (terpri))
+
+;; Stock differential: the terminating arithmetic LOOP value remains visible.
+(terpri)
+(prin1 (loop for x from 10 above 0 do (progn) finally (return x)))
+(terpri)
+
+
+;; Compare field rendering and residual FORMATTER arguments on both engines.
+(dolist (n '(0 -1 12 19 20 -21 100 101 1000 1000001 12345678901234567890))
+  (prin1 (list (format nil "~R" n) (format nil "~:R" n)
+               (format nil "~20,'0,'_,4:@D" n)
+               (format nil "~:O" n) (format nil "~@B" n)
+               (format nil "~36,8,'0R" n)))
+  (terpri))
+(dolist (n '(1 9 14 49 499 1999 3999))
+  (prin1 (list (format nil "~@R" n) (format nil "~:@R" n)))
+  (terpri))
+(prin1 (list (format nil "~10,3,1,'*@A" "雨")
+             (format nil "~v,v,v,vS" 10 3 1 #\. "A")
+             (format nil "~? ~D" "~:D" '(1234) 22)
+             (format nil "~@? ~A" "~8,'0X" 42 5)
+             (with-output-to-string (s)
+               (let ((rest (funcall (formatter "~4,'0B") s 7 :tail)))
+                 (format s "~A" (car rest))))))
+(terpri)
+
+(defun probe-divide (a b)
+  (multiple-value-bind (q r) (truncate a b)
+    (assert (= a (+ (* q b) r)))
+    (assert (< (abs r) (abs b)))
+    (assert (or (zerop r) (eq (minusp a) (minusp r))))
+    (prin1 (list q r))
+    (terpri)))
+(dolist (a '(1000000000000000000 999999999999999999999999999
+             1000000000000000000000000000 9223372036854775808
+             1000000000000000001000000000000000001
+             538149026984036250918432080277690600095031372003841677679477198675200000000
+             999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999
+             340282366920938463463374607431768211455))
+  (dolist (b '(1 2 3 10 268435456 999999999 1000000000 1000000001
+               999999999999999999 1000000000000000000 1000000000000000001 4611686018427387904
+               9223372036854775808 999999999999999999999999999
+               500000000000000000000000001 500000000999999999000000001
+               99999999999999999999999999999999999999999999999999))
+    (probe-divide a b)
+    (probe-divide a (- b))
+    (probe-divide (- a) b)
+    (probe-divide (- a) (- b))))
+(let ((x 12345678901234567890123456789))
+  (dotimes (i 240)
+    (setq x (mod (+ (* x 15485863) 982451653) 1000000000000000000000000000000000000000000000000000000000001))
+    (let ((y (1+ (mod x (expt 10 (1+ (mod i 49)))))))
+      (probe-divide x y)
+      (probe-divide (- x) (- y)))))
+(probe-divide (1- (ash 1 2048)) (1+ (ash 1 997)))
+t

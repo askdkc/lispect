@@ -1,0 +1,13 @@
+(let* ((s (float-test-state)) (kind (ca-element-kind (ci-two (node "unsigned-byte") (iv-num 5))))
+       (data (two "vector" (iv-num 3) (iv-num 127))) (word (iv-num 0))
+       (v (two "array" (one "vector" (iv-num 2)) (one kind word)))
+       (write-lane (lambda ((i i64) (bits i64)) unit
+                     (move word (sb_lane_insert (pos word) (sb_lane_width (sa-data-tag kind)) i bits)))))
+  (sa-initialize s kind data write-lane)
+  (assert (= (cq-element v) "(unsigned-byte 7)"))
+  (assert (= (tag data) "vector"))
+  (assert (= (sb_lane_extract (pos word) 8 1) 127))
+  (assert (= (tag (sa-numeric-zero "double-float")) "double"))
+  (sa-initialize s kind (one "vector" (iv-num 128)) write-lane)
+  (assert (= (get (at s 5) 0) "type-error"))
+  (assert (= (sb_lane_extract (pos word) 8 0) 3)))

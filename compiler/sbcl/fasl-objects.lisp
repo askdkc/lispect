@@ -1,7 +1,7 @@
 ; Bounded object table adapted from SBCL's FASL eq-table/circularity-table
 ; in src/compiler/dump.lisp. Allocation and edge resolution are separate
 ; so shared and circular literals do not become duplicated trees.
-; This is the private Lispect object representation, not SBCL FOP format.
+; The private graph envelope carries numeric and text FOP payloads.
 (defun fo-raw-tag? ((kind str)) bool
   (ci-has " function args bindings variable interpret call set block return-from bind active primary save restore code compiled-entry array " kind))
 (defun fo-decimal? ((text str)) bool
@@ -10,11 +10,7 @@
          (or (/= (peek text start) 48) (and (= n 1) (= start 0)))
          (fold (i start n) (ok true)
            (and ok (>= (byte-at text i) 48) (<= (byte-at text i) 57))))))
-(defun fo-real-fields ((v node)) node
-  (let* ((kind (if (fo-decimal? (tag v)) "integer" (tag v))) (exact (dl-exact v)))
-    (add (add (two "real-fields" (node kind) (node (tag (dl-num exact))))
-              (node (tag (dl-den exact))))
-         (node (if (cn-minus-zero v) "negative-zero" "")))))
+; Decode the previous textual number records as well as numeric FOPs.
 (defun fo-real-fields-valid? ((r node) (start i64)) bool
   (let ((kind (get r start)) (num (get r (+ start 1))) (den (get r (+ start 2))) (sign (get r (+ start 3))))
     (and (ci-has " integer ratio single double " kind) (fo-decimal? num) (fo-decimal? den)
@@ -34,11 +30,12 @@
   (let ((k (tag v)))
     (cond ((= k "") "missing") ((or (= k "nil") (= k "t")) k)
           ((fo-decimal? k) "integer") ((= k "sym") "symbol")
+          ((or (> (nf-float-code v) 0) (sa-packed-storage? v)) "numeric-fop")
           ((ci-has " ratio single double " k) "real") ((= k "complex") "complex")
           ((or (= k "text") (= k "char") (= k "pair") (= k "vector") (= k "code-bytes") (= k "bits") (= k "path")) k)
           ((fo-raw-tag? k) "raw") (else "unsupported"))))
 (defun fo-identity? ((kind str)) bool
-  (ci-has " symbol text pair vector raw code-bytes bits path " kind))
+  (ci-has " symbol text pair vector raw code-bytes bits path numeric-fop " kind))
 (defun fo-index ((objects node) (value node)) i64
   (let ((kind (fo-graph-kind value)))
     (fold (i 0 (size objects)) (idx -1)
@@ -61,14 +58,13 @@
           ((= kind "code-bytes")
            (if (= (tag (fp-machine-unpack value)) "invalid-code")
              (ci-error s "file-error" "invalid compiled code section") value))
+          ((= kind "numeric-fop")
+           (if (sa-packed-storage? value) (sa-dump-storage value) (nf-dump-float value)))
           ((= kind "bits") (one kind (node (join value ""))))
           ((= kind "path") (one kind (node (get value 0))))
-          ((= kind "real") (let ((fields (fo-real-fields value))) (set-tag! fields "real") fields))
-          ((= kind "complex") (let ((fields (fo-real-fields (dl-realpart value))))
-             (set-tag! fields "complex")
-             (each (fo-real-fields (dl-imagpart value)) (lambda ((part node)) unit (push! fields part))) fields))
-          ((= kind "integer") (one kind (node (tag value))))
-          ((or (= kind "text") (= kind "char")) (one kind (node (get value 0))))
+          ((ci-has " integer real complex " kind) (nf-dump-exact value))
+          ((or (= kind "text") (= kind "char"))
+           (if (> (bytes (get value 0)) 1048576) (ci-unsupported s "FASL string limit") (tf-dump value)))
           ((or (= kind "nil") (= kind "t") (= kind "missing")) (node kind))
           ((> (size value) 4096) (ci-unsupported s "FASL object arity limit"))
           (else
@@ -98,6 +94,8 @@
                 (or (/= kind "raw") (and (> len 0) (fo-raw-tag? (get record 0))
                                        (or (/= (get record 0) "array") (= len 3))))
                 (fo-valid-edges? record n)))
+          ((= kind "numeric-fop") (nf-valid? record))
+          ((= kind "text-fop") (tf-valid? record))
           ((= kind "code-bytes") (/= (tag (fp-machine-unpack record)) "invalid-code"))
           ((= kind "bits")
            (and (= len 1) (fold (i 0 (bytes (get record 0))) (ok true)
@@ -127,6 +125,13 @@
     (cond ((= kind "missing") (missing))
           ((or (= kind "nil") (= kind "t")) (node kind))
           ((= kind "code-bytes") record)
+          ((= kind "numeric-fop")
+           (cond ((= (get record 0) "43") (sa-load-storage s record))
+                 ((<= (pos (at record 0)) 40) (sx-integer (nf-load-exact record)))
+                 (else (nf-load-float record))))
+          ((= kind "text-fop")
+           (let ((value (tf-load s record)))
+             (if (= (tag value) "text") (sb-string-raw (get value 0)) value)))
           ((= kind "bits") (sb-bits-raw (dl-bit-vector (get record 0))))
           ((= kind "path") (cp-path (get record 0)))
           ((= kind "real") (fo-real-from-fields record 0))
@@ -141,14 +146,15 @@
 (defun fo-array-valid? ((v node)) bool
   (if (/= (tag v) "array") true
     (let ((shape (at v 0)) (items (at v 1)))
-      (and (= (size v) 2) (= (tag shape) "vector") (= (tag items) "vector")
+      (and (= (size v) 2) (= (tag shape) "vector")
+           (or (= (tag items) "vector") (sa-packed-storage? items))
            (< (size shape) 64)
            (= (fold (i 0 (size shape)) (total 1)
                 (let ((dim (at shape i)))
                   (if (or (< total 0) (not (integer? (tag dim))) (< (pos dim) 0)
                           (> (pos dim) 1000000) (> (* total (pos dim)) 1000000))
                     -1 (* total (pos dim)))))
-              (size items))))))
+              (if (sa-packed-storage? items) (size (at items 0)) (size items)))))))
 (defun fo-thaw ((s node) (table node)) node
   (let ((n (size table)))
     (if (or (/= (tag table) "graph") (= n 0) (> n 8192)
@@ -167,7 +173,7 @@
 
 ; Private versioned object-table byte stream. References use the SBCL varint
 ; codec, never printable Lisp source or a host-pointer value.
-(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex"))
+(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex numeric-fop text-fop"))
 (defun fo-opcode ((kind str)) i64
   (let ((kinds (fo-kinds)))
     (fold (i 0 (size kinds)) (idx -1) (if (= (get kinds i) kind) i idx))))
@@ -180,7 +186,7 @@
 (defun fo-put-record ((out node) (record node)) unit
   (let ((kind (tag record)))
     (fo-put-u32 out (fo-opcode kind))
-    (cond ((= kind "code-bytes")
+    (cond ((or (= kind "code-bytes") (= kind "numeric-fop") (= kind "text-fop"))
            (fo-put-u32 out (size record))
            (each record (lambda ((b node)) unit (push! out b))))
           ((fo-edge-record? record)
@@ -192,7 +198,7 @@
            (fold (i 0 (size record)) (dummy 0) (fo-put-text out (get record i)) 0) (progn0))
           (else (progn0)))))
 (defun fo-record-small? ((record node)) bool
-  (or (fo-edge-record? record) (= (tag record) "code-bytes")
+  (or (fo-edge-record? record) (= (tag record) "code-bytes") (= (tag record) "numeric-fop") (= (tag record) "text-fop")
       (fold (j 0 (size record)) (ok true) (and ok (<= (bytes (get record j)) 1048576)))))
 (defun fo-emit-record ((s node) (out node) (record node)) unit
   (if (not (fo-record-small? record))
@@ -242,10 +248,10 @@
         (set-at! reader 1 (iv-num (+ at0 n)))
         (let ((text (join pieces "")))
           (if (fo-utf8? text) text (progn (ci-error s "file-error" "invalid FASL UTF-8") "")))))))
-(defun fo-read-code-bytes ((s node) (reader node) (record node)) unit
+(defun fo-read-blob ((s node) (reader node) (record node) (limit i64)) unit
   (let* ((n (fo-read-u32 s reader)) (start (pos (at reader 1))) (source (at reader 0)))
-    (if (or (> n 4194309) (> n (- (size source) start)))
-      (progn (ci-error s "file-error" "invalid FASL code length") (progn0))
+    (if (or (> n limit) (> n (- (size source) start)))
+      (progn (ci-error s "file-error" "invalid FASL data length") (progn0))
       (progn
         (fold (i start (+ start n)) (dummy 0)
           (push! record (at source i)) 0)
@@ -255,7 +261,9 @@
     (if (or (not (ci-ok s)) (>= code (size kinds))) (ci-error s "file-error" "unknown FASL opcode")
       (let* ((kind (get kinds code)) (record (node kind)))
         (cond
-          ((= kind "code-bytes") (fo-read-code-bytes s reader record))
+          ((= kind "code-bytes") (fo-read-blob s reader record 4194309))
+          ((= kind "numeric-fop") (fo-read-blob s reader record 16777216))
+          ((= kind "text-fop") (fo-read-blob s reader record 4194309))
           ((fo-edge-record? record)
            (when (= kind "raw") (push! record (node (fo-read-text s reader))))
            (let ((n (fo-read-u32 s reader)))
@@ -281,12 +289,28 @@
 ; File compiler record: keep the function's reader-resolved metadata and
 ; constant pool as an object graph, and the actual emitted code as packed
 ; 32-bit instructions. Never serialize an mmap pointer or reread Lisp source.
+; Only persistent DEFUNs need to retain the unlinked instruction words.
+; Slot 2 stays available to the live image for its operand cache.
+(defun fo-file-entry ((s node) (form node)) node
+  (if (and (ci-pair form) (= (ci-key (ci-car form)) "defun")
+           (= (tag (ci-first form 1)) "sym") (dl-kind (ci-first form 2) "listp"))
+    (let* ((name (ci-first form 1)) (forms (ci-cdr (ci-cdr form)))
+           (f (ce-fn (missing) name forms)) (pool (node "args"))
+           (ir (sx-sequence s (missing) (ci-cdr forms) 0)))
+      (if (not (ci-ok s)) (ci-nil)
+        (let* ((words (sx-code-words (sx-lower pool (sn-partition s ir 0))))
+               (code (sb-link-raw words)))
+          (if (= (tag code) "machine-code")
+            (two "install-compiled" name
+              (cg-compiled-function f (add (add (two "unit" code pool) (node "fragments")) (node words))))
+            (ci-error s "error" (tag code))))))
+    form))
 (defun fo-file-freeze-entry ((s node) (form node)) node
   (if (/= (tag form) "install-compiled") form
     (let* ((compiled (at form 1)) (unit-data (at compiled 1)))
-      (if (or (/= (tag compiled) "compiled") (/= (size unit-data) 3))
+      (if (or (/= (tag compiled) "compiled") (/= (size unit-data) 4))
         (ci-error s "file-error" "cannot persist compiled function")
-        (let ((packed (fp-machine-pack (get unit-data 2))))
+        (let ((packed (fp-machine-pack (get unit-data 3))))
           (if (/= (tag packed) "octets") (ci-error s "file-error" "cannot persist code section")
             (progn (set-tag! packed "code-bytes")
               (add (add (two "compiled-entry" (at form 0) (at compiled 0)) (at unit-data 1)) packed))))))))
@@ -389,7 +413,7 @@
     (let* ((words (tag (fp-machine-unpack (at form 3)))) (code (sb-link-raw words)))
       (if (/= (tag code) "machine-code") (ci-error s "file-error" "FASL code link failed")
         (two "install-compiled" (at form 0)
-             (two "compiled" (at form 1) (add (two "unit" code (at form 2)) (node words))))))))
+             (cg-compiled-function (at form 1) (add (two "unit" code (at form 2)) (node "fragments"))))))))
 (defun fo-file-thaw ((s node) (octets node)) node
   (let* ((payload (fo-unseal s octets)) (data (if (ci-ok s) (fo-read-file-payload s payload) (ci-nil))))
     (if (not (ci-ok s)) (ci-nil)

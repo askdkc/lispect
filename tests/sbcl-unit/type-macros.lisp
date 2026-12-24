@@ -1,0 +1,8 @@
+(let* ((cl (lambda ((name str)) node (node name))) (left (ci-two (node "a") (node "b")))
+       (right (ci-two (node "c") (node "d"))) (x (ci-one (node "effect1"))) (y (ci-one (node "effect2")))
+       (neg (se-not-type cl left x)) (both (se-and-type cl left right x y)) (branch (ci-first both 3)))
+  (assert (and (same-node? (ci-first neg 2) x) (= (tag (ci-first (ci-first neg 3) 1)) "b")))
+  (assert (same-node? (ci-first both 2) x))
+  (assert (= (tag (ci-car branch)) "if"))
+  (assert (= (tag (ci-first (ci-first branch 2) 2)) "t"))
+  (assert (same-node? (ci-first (ci-first branch 3) 2) y)))

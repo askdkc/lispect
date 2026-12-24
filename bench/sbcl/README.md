@@ -49,8 +49,7 @@ loading, warm-up, checksum verification and printing are excluded.
 The [SBCL harness](steady.cl) reads `get-internal-real-time`. The
 [Lispect harness](steady.lisp) uses a [private timing service](clock.lisp)
 backed by the macOS monotonic raw clock. The benchmark builds its own
-runtime with that one extra service. The production executable has no
-timing dependency.
+runtime with that one extra service. The current image also uses the Darwin clock API for Common Lisp internal time functions.
 
 ### What each call does
 
@@ -73,6 +72,36 @@ Common Lisp performance. The [typed differential fixture](../../tests/sbcl-typed
 also covers boxed overflow, Unicode, wider fields and negative values.
 
 ## ANSI tests
+
+### Intermediate native image diagnostics
+
+These two diagnostic runs started before the decision to reserve further
+full ANSI runs for final validation. Both used the upstream driver and
+the same inventory. Both failed. Do not use these counts as a completion
+gate or compare the two limits as an implementation improvement.
+
+| Snapshot | Per-EVAL cap | Passed | Failed | First reported value was the step limit |
+|---|---:|---:|---:|---:|
+| [Native division](native-image.tsv) | 50,000 | 16,225 | 5,726 | 358 |
+| [Later snapshot with documentation changes](native-image-bounded.tsv) | 2,000 | 15,558 | 6,393 | 1,097 |
+
+Both used `--step-limit=1000000000` for top-level processing and
+`--eval-step-limit` as shown. Neither changed any upstream test. The
+inventory had 21,953 entries. The upstream driver removed the same two
+load-context tests, leaving 21,951. The initial attempt to measure the
+pre-change workspace timed out and supplies no comparison.
+
+The executable SHA-256 digests, in row order, were
+`159d31b2d758a38d368c04d6450bd7b88453571ca7ad465598d5430904bf2c20`
+and `5e855a1d36c4a8cf1860aa1083d97d74687d0f6f901959000acfd658b6f07beb`.
+The later bootstrap changes have not undergone final ANSI validation.
+
+The optional `--details` output of
+[check-image.lisp](../compat/check-image.lisp) records the first printed
+condition class or `other`. This describes the first observed value,
+not a root-cause analysis. It checks the individual failure headings,
+printed failure list, final RT variables and independent inventory.
+All limit failures stay in the failed column.
 
 ### Generational heap and in-process ARM64 compiler
 

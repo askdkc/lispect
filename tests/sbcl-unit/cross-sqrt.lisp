@@ -1,0 +1,5 @@
+(let ((s (float-test-state)))
+  (set-at! s 8 (iv-num 100))
+  (assert (= (cn-float-bits (xc-sqrt s (iv-num 2))) 1068827891))
+  (assert (cn-minus-zero (xc-sqrt s (xc-zero "double" true))))
+  (assert (ci-ok s)))

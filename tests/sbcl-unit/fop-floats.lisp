@@ -1,0 +1,8 @@
+(let* ((q (cn-make-float "single" -4194303)) (bits (nf-dump-float q))
+       (nz (cn-make-double -2147483648 0)) (z (two "complex" nz (cn-infinity "double" false)))
+       (r (nf-dump-float z)))
+  (assert (and (nf-valid? bits) (= (get bits 0) "46") (= (get bits 1) "1") (= (get bits 4) "255")))
+  (assert (= (cn-float-bits (nf-load-float bits)) -4194303))
+  (assert (and (nf-valid? r) (= (get r 0) "73") (= (get r 8) "128")))
+  (assert (and (cn-minus-zero (at (nf-load-float r) 0)) (cn-infinite? (at (nf-load-float r) 1))))
+  (assert (not (nf-valid? (one "numeric-fop" (iv-num 47))))))

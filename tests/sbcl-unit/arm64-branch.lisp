@@ -1,0 +1,8 @@
+(let ((a (two "words" (iv-num 2483027968) (iv-num 1409286145))))
+  (s64-fixup a 4096 0 4104 "uncond-branch" 0)
+  (s64-fixup a 4096 4 4096 "cond-branch" 0)
+  (assert (= (get a 0) "2483027970"))
+  (assert (= (get a 1) "1426063329"))
+  (assert (not (s64-fits-signed? 262144 19)))
+  (assert (s64-fits-signed? -262144 19))
+  (assert (= (s64-move-wide 3531603969 65535) 3533701089)))

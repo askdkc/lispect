@@ -413,7 +413,7 @@
     (each (read-all "
       (code/list.lisp defmacro apply-key satisfies-the-test nsublis-macro)
       (code/list.lisp defun tree-equal-test tree-equal-test-not tree-equal-eql tree-equal
-                      subst-if subst-if-not nsubst nsubst-if nsubst-if-not sublis nsublis)
+                      subst-if subst-if-not nsubst nsubst-if nsubst-if-not nsublis)
       (code/funutils.lisp defun constantly complement)
       (compiler/main.lisp defun compile compile-file-pathname)")
       (lambda ((row node)) unit
@@ -426,6 +426,109 @@
               (let ((raw (slice src j (pos p))))
                 (put out (if (= (get row i) "compile") (sc-compile-entry raw) raw))) 0)) (progn0))))
     (join out "\n")))
+
+; Compile the destructuring signatures of SBCL's Common Lisp IR1
+; translators. Read the lambda list alone: never evaluate reader code
+; in the implementation bodies or activate a host Common Lisp image.
+(defun sc-ir1-signature ((source str) (op str)) str
+  (let* ((prefix (cat "\n(def-ir1-translator " op))
+         (posn (+ (cc-find source prefix 0) (bytes prefix)))
+         (cursor (one (decimal posn) (node "common-lisp")))
+         (header (read-one source cursor 0)) (params (at header 0))
+         (required (iv-num 0)) (maximum (iv-num 0)) (mode (node "required")))
+    (require (and (delimiter (peek source posn)) (group? params)
+                  (>= (size header) 4) (= (get header 1) "start") (= (get header 2) "next"))
+             (cat "unknown IR1 convention " op))
+    (each params (lambda ((param node)) unit
+      (let ((name (tag param)))
+        (cond ((= name "&whole") (set-tag! mode "whole"))
+              ((= (tag mode) "whole") (set-tag! mode "required"))
+              ((= name "&optional") (set-tag! mode "optional"))
+              ((or (= name "&rest") (= name "&body")) (set-tag! mode "rest") (move maximum -1))
+              ((= (tag mode) "rest") (set-tag! mode "done"))
+              (else
+               (require (and (not (begins name "&")) (/= (tag mode) "done")) "invalid IR1 parameters")
+               (when (= (tag mode) "required") (move required (+ 1 (pos required))))
+               (move maximum (+ 1 (pos maximum))))))))
+    (cat4 "    ((= op " (dialect-literal op) ") "
+      (cat (dialect-call "sn-arity" (cat4 "args " (tag required) " " (tag maximum))) ")"))))
+(defun sc-ir1-emit ((root str)) unit
+  (let ((rules (node "")))
+    (each (read-all "
+       (compiler/ir1-translators.lisp progn if block return-from tagbody go eval-when
+         macrolet symbol-macrolet quote function let let* locally flet labels the setq
+         throw catch unwind-protect multiple-value-call multiple-value-prog1)
+       (compiler/ir2tran.lisp progv)
+       (compiler/ltv.lisp load-time-value)")
+      (lambda ((row node)) unit
+        (let ((src (read-file (sc-path root (head row)))))
+          (fold (i 1 (size row)) (unused 0)
+            (put rules (sc-ir1-signature src (get row i))) 0) (progn0))))
+    (require (= (size rules) 25) "incomplete Common Lisp special operator table")
+    (print (cat3 "(defun sp-valid-operands ((op str) (args node)) bool\n  (cond\n"
+                 (join rules "\n") "\n    (else true)))"))))
+
+; Translate the actual string vectors used by SBCL FORMAT ~R. Retain
+; NIL entries as empty strings, since the tens/ones selectors do not
+; output anything for those indexes.
+(defun sc-format-tables ((root str)) unit
+  (let ((src (read-file (sc-path root "code/target-format.lisp"))))
+    (each (read-all "(cardinal-ones .cardinal-ones. 10)
+                     (cardinal-teens +cardinal-teens+ 10)
+                     (cardinal-tens +cardinal-tens+ 10)
+                     (cardinal-periods .cardinal-periods. 22)
+                     (ordinal-ones .ordinal-ones. 10)
+                     (ordinal-tens .ordinal-tens. 10)")
+      (lambda ((row node)) unit
+        (let* ((idx (cc-find src "#(" (cc-find src (get row 1) 0)))
+               (literal (read-one src (one (decimal idx) (node "common-lisp")) 0))
+               (data (at literal 1))
+               (parts (node "")))
+          (require (and (= (head literal) "vector-literal") (= (size data) (pos (at row 2))))
+                   (cat "unexpected FORMAT table " (head row)))
+          (fold (i 0 (size data)) (unused 0)
+            (let* ((v (at data i)) (word (if (= (tag v) "nil") "" (get v 0))))
+              (require (or (= (tag v) "nil") (= (tag v) "\"")) "invalid FORMAT word")
+              (put parts (cat4 "((= n " (decimal i) ") " (cat (dialect-literal word) ")"))) 0))
+          (print (cat4 "(defun sp-" (head row) " ((n i64)) str (cond "
+                    (cat (join parts " ") " (else \"\")))"))))))))
+
+
+; Decode BOOLE selectors from the source, rather than using their truth
+; table bit patterns as external symbol values.
+(defun sc-boole-names ((forms node)) node
+  (let ((names (node "")))
+    (each forms (lambda ((form node)) unit
+      (when (and (= (head form) "defconstant") (begins (get form 1) "boole-"))
+        (require (= (pos (at form 2)) (size names)) "non-contiguous BOOLE selectors")
+        (put names (get form 1)))))
+    (require (= (size names) 16) "incomplete BOOLE selectors") names))
+(defun sc-host-identity ((root str)) unit
+  (let* ((src (read-file (sc-path root "code/misc.lisp")))
+         (type (sc-read-def src "lisp-implementation-type"))
+         (version (sc-read-def src "lisp-implementation-version"))
+         (identity (cc-between (read-file "compiler/lispect.lisp") "\"-V\")) (print \"lispect " "\")")))
+    (require (and (= (get (at type 3) 0) "SBCL") (= (size (at version 2)) 0)
+                  (= (head (at version (- (size version) 1))) "lisp-implementation-version"))
+             "unsupported host identity definition")
+    (print "(defun sp-implementation-type () str \"Lispect\")")
+    (print (cat3 "(defun sp-implementation-version () str " (dialect-literal identity) ")"))))
+(defun sc-early-constants ((root str)) unit
+  (let* ((early (read-file (sc-path root "code/early-constants.lisp")))
+         (start (cc-find early "'(" (cc-find early "(defconstant-eqx lambda-list-keywords" 0)))
+         (keywords (at (read-one early (iv-num start) 0) 1))
+         (clock (read-file (sc-path root "code/early-time.lisp")))
+         (where (cc-find clock "#+64-bit" (cc-find clock "(defconstant internal-time-units-per-second" 0)))
+         (ops (sc-boole-names (read-all early)))
+         (epoch (read-one clock (iv-num (cc-find clock "(defconstant unix-to-universal-time " 0)) 0))
+         (ticks (read-one clock (iv-num (+ where 8)) 0)) (keys (node "")))
+    (each keywords (lambda ((key node)) unit (put keys (tag key))))
+    (require (and (= (size keys) 9) (integer? (get epoch 2)) (integer? (tag ticks))
+                  (> (pos ticks) 0) (= (rem 1000000000 (pos ticks)) 0)) "unknown early constants")
+    (print (cat3 "(defun sp-epoch () i64 " (get epoch 2) ")"))
+    (print (cat3 "(defun sp-boole-names () str " (dialect-literal (join ops " ")) ")"))
+    (print (cat3 "(defun sp-lambda-keys () str " (dialect-literal (join keys " ")) ")"))
+    (print (cat3 "(defun sp-ticks () i64 " (tag ticks) ")"))))
 (defun sc-build ((root str) (units node)) unit
   (let* ((exports (sc-exports root)) (defs (node "")) (functions (node "")) (install (node ""))
          (ctx (two "compiler" (iv-num 0) defs)))
@@ -448,6 +551,13 @@
     (print "; Derived from CMUCL, Carnegie Mellon University. No warranty.")
     (print (cat3 "(defun ci-builtins () str " (dialect-literal (join exports " ")) ")"))
     (print (cat3 "(defun sp-library () str " (dialect-literal (sc-image-library root)) ")"))
+    (let* ((src (read-file (sc-path root "../tools-for-build/ucd.lisp")))
+           (form (sc-source-defun src "ordered-ranges-member")))
+      (print (cat3 "(defun sp-range-source () str " (dialect-literal form) ")")))
+    (sc-host-identity root)
+    (sc-early-constants root)
+    (sc-ir1-emit root)
+    (sc-format-tables root)
     (print (sc-mix root))
     (su-emit root)
     (print (join functions "\n"))
@@ -499,9 +609,26 @@
     (fold (i 0 (size names)) (unused 0)
       (print (repl-text (two "(" (at names i) (iv-num (+ 17 (* (pos (at spec 4)) i)))))) 0)
     (progn0)))
+ ; Extract exact top-level definitions for small differential probes.
+; Keep reader syntax intact. No host Lisp is executed by the converter.
+(defun sc-source-defun ((src str) (name str)) str
+  (let* ((prefix (cat "\n(defun " name))
+         (start (+ 1 (cc-find src prefix 0)))
+         (cursor (one (decimal start) (node "common-lisp")))
+         (form (read-one src cursor 0)))
+    (require (and (= (head form) "defun") (= (get form 1) name))
+             (cat "wrong source declaration " name))
+    (slice src start (pos cursor))))
+(defun sc-probe-source ((src str)) unit
+  (let ((forms (node "definitions")))
+    (fold (i 2 (argc)) (n 0)
+      (put forms (sc-source-defun src (arg i))) 0)
+    (print ";;;; Derived from SBCL. See compiler/sbcl/COPYING and CREDITS.")
+    (print (join forms "\n"))))
 (cond
+  ((and (>= (argc) 3) (= (arg 0) "--defuns")) (sc-probe-source (read-file (arg 1))))
   ((and (= (argc) 2) (= (arg 0) "--tags")) (sc-vm-tags (arg 1)))
   ((and (= (argc) 3) (or (= (arg 0) "--program") (= (arg 0) "--library")))
    (sc-program (read-file (arg 1)) (read-file (arg 2)) (= (arg 0) "--library")))
   ((or (= (argc) 1) (= (argc) 2)) (sc-build (arg 0) (if (> (argc) 1) (read-all (read-file (arg 1))) (sc-units))))
-  (else (error "usage: lispect-sbcl SRC [UNITS] | --tags SRC | --program|--library IMAGE.lisp PROGRAM.cl")))
+  (else (error "usage: lispect-sbcl SRC [UNITS] | --defuns SOURCE NAME... | --tags SRC | --program|--library IMAGE.lisp PROGRAM.cl")))

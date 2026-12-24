@@ -13,12 +13,12 @@
   (let ((i (cp-after path 46))) (if (<= i (cp-after path 47)) path (slice path 0 (- i 1)))))
 (defun cp-merge ((path str) (base str)) str
   (if (= (peek path 0) 47) path (cat (cp-dir base) path)))
-(defun cp-name ((s node) (x node)) str (cp-merge (cp-text x) (cp-text (ci-var s "*default-pathname-defaults*"))))
+(defun cp-name ((s node) (x node)) str (cp-merge (cp-text (cf-text-view s x)) (cp-text (cf-text-view s (ci-var s "*default-pathname-defaults*")))))
 (defun cp-present ((name str)) bool
   (= (tag (run-process (two "/bin/test" (node "-e") (node name)) "")) "0"))
 ; Explicit build-tree writes. The OS adapter receives literal argv and hex bytes,
 ; not evaluated Lisp or shell text. Root must be an existing, trusted directory.
-(defun cp-host-root ((s node)) str (get s 34))
+(defun cp-host-root ((s node)) str (get s 49))
 (defun cp-host-script () str
   "use strict; use warnings; use Cwd qw(abs_path); use File::Basename qw(dirname); use File::Temp qw(tempfile);
 my ($op,$root,$a,$b)=@ARGV;
@@ -58,7 +58,7 @@ die 'unknown operation';")
   (let ((r (cp-host-run "root" root "" "" "")))
     (require (= (tag r) "0") "invalid --build-root")
     (require (= (cp-host-root s) "") "duplicate --build-root")
-    (set-at! s 34 (node (get r 0)))))
+    (set-at! s 49 (node (get r 0)))))
 ; SBCL FILE-WRITE-DATE delegates to QUERY-FILE-SYSTEM and signals
 ; FILE-ERROR on nonexistent/wild paths. Darwin and GNU stat differ.
 (defun cp-stat-date ((path str) (format str) (option str)) node
@@ -71,7 +71,7 @@ die 'unknown operation';")
   (let* ((darwin (cp-stat-timestamp (cp-stat-date path "%m" "-f")))
          (value (if (= darwin "") (cp-stat-timestamp (cp-stat-date path "%Y" "-c")) darwin)))
     (if (= value "") (ci-error s "file-error" path)
-      (dl-add (node value) (node "2208988800")))))
+      (dl-add (node value) (iv-num (sp-epoch))))))
 (defun cp-directory-part ((s node) (part str)) node
   (cond ((= part "..") (ci-keyword s "up"))
         ((= part "*") (ci-keyword s "wild"))
@@ -87,11 +87,13 @@ die 'unknown operation';")
             (when (> i (pos start)) (push! parts (cp-directory-part s (slice dir (pos start) i))))
             (move start (+ i 1))) 0)
         (dl-suffix parts 0)))))
-(defun cp-directory-component ((x node)) str
-  (let ((key (ci-kw x)))
-    (cond ((or (= key "up") (= key "back")) "..")
-          ((= key "wild") "*") ((= key "wild-inferiors") "**")
-          (else (cp-text x)))))
+ ; Unix mapping of relative :UP components. Preserve .. in namestrings
+; as src/code/target-pathname.lisp MERGE-DIRECTORIES does for :UP.
+(defun cp-directory-component ((s node) (value node)) str
+  (cond ((or (= (ci-kw value) "up") (= (ci-kw value) "back")) "..")
+        ((= (ci-kw value) "wild") "*")
+        ((= (ci-kw value) "wild-inferiors") "**")
+        (else (cp-text (cf-text-view s value)))))
 (defun cp-make ((s node) (args node)) node
   (let* ((defaults (cp-text (ci-opt args 0 "defaults" (ci-nil)))) (dir (ci-opt args 0 "directory" (ci-nil)))
          (name (ci-opt args 0 "name" (dl-text (cp-file (cp-stem defaults)))))
@@ -101,7 +103,7 @@ die 'unknown operation';")
                        ((ci-pair dir)
                         (let ((parts (ci-pack s (ci-cdr dir))))
                           (fold (i 0 (size parts)) (v (if (= (ci-kw (ci-car dir)) "absolute") "/" ""))
-                            (cat3 v (cp-directory-component (at parts i)) "/"))))
+                            (cat3 v (cp-directory-component s (at parts i)) "/"))))
                        (else (cp-dir defaults)))))
     (cp-path (cat3 prefix (if (= (ci-kw name) "wild") "*" (cp-text name))
               (if (ci-null typ) "" (cat "." (cp-text typ)))))))
@@ -116,12 +118,15 @@ die 'unknown operation';")
     (when (not (found cache)) (cr-space s src p))
     (while (and (ci-ok s) (if (found cache) (< (pos p) (size cache)) (< (pos p) (bytes src))))
       (let ((i (pos p)))
-        (set-tag! (at s 8) (get s 35))
+        (set-tag! (at s 8) (get s 34))
         (set-at! s 7 (ci-table 7))
         (let ((form (if (found cache) (progn (move p (+ 1 i)) (at cache i)) (cr-read s src p 0 false))))
           (when (and (ci-ok s) (found form))
-            (if compile (sx-process-top s form code false 0)
+            (if compile
+              (sn-process-file s code form false 0)
               (progn (dl-store v (sx-load s form)) (progn0))))
+          (when (and (not (ci-ok s)) (= (tag s) "trace") (= (get s 5) "error"))
+            (console "stderr" (cat4 (if (found cache) "component " "byte ") (decimal i) " in " (cat name "\n"))))
           (when (and (not (ci-ok s)) (= (get s 15) "1") (= (get s 5) "error"))
             (cp-diagnose s name i)))
         (unless (found cache) (cr-space s src p))))
@@ -287,10 +292,21 @@ die 'unknown operation';")
                                (else (ci-error s "file-error" full))))
                         ((or (found code) (found (sf-object s full)) (cp-present full)) (cp-path full))
                         ((= op "probe-file") (ci-nil)) (else (ci-error s "file-error" full))))))))
-(defun cp-budget-config ((s node) (value str)) unit
-  (require (and (integer? value) (> (integer value) 0))
-           "--step-limit must be a positive integer")
-  (set-at! s 35 (node (decimal (integer value)))))
+; A caller may request a larger finite budget for a trusted build or a
+; smaller one for a diagnostic. The default and nested LOAD semantics stay.
+(defun cp-step-limit ((text str)) str
+  (require (and (> (bytes text) 0) (<= (bytes text) 10)
+                (fold (i 0 (bytes text)) (ok true)
+                  (and ok (<= 48 (byte-at text i)) (<= (byte-at text i) 57))))
+           "step limit must be a positive decimal integer")
+  (let ((limit (pos (node text))))
+    (require (and (> limit 0) (<= limit 1000000000)) "step limit must be between 1 and 1000000000")
+    (decimal limit)))
+; A host invocation receives a sequence of Common Lisp forms on the
+; standard input stream. These do not establish a file load context.
+(defun cp-standard-input ((s node)) unit
+  (let ((v (cp-forms s "<stdin>" (read-file "-") false (missing))))
+    (set-at! s 25 (dl-primary v))))
 (defun cp-main () unit
   ; Match the physical paths used by the build root, including macOS /var.
   (let* ((s (ci-image)) (input (node "")) (check (node "")) (evals (node ""))
@@ -302,18 +318,24 @@ die 'unknown operation';")
         (cond ((= a "--continue-load") (set-tag! (at s 15) "1"))
               ((= a "--require-true") (set-tag! check "t"))
               ((= a "--trace") (set-tag! s "trace"))
-              ((begins a "--step-limit=") (cp-budget-config s (slice a 13 (bytes a))))
+              ((begins a "--eval-step-limit=") (set-tag! (at s 43) (cp-step-limit (slice a 18 (bytes a)))))
+              ((begins a "--step-limit=") (set-tag! (at s 34) (cp-step-limit (slice a 13 (bytes a)))))
               ((begins a "--build-root=") (cp-host-config s (slice a 13 (bytes a))))
               ((begins a "--eval=") (put evals (slice a 7 (bytes a))))
               (else (require (not (found input)) "expected one entry file") (set-tag! input a))) 0))
-    (require (or (found input) (> (size evals) 0)) "usage: lispect-cl [--trace] [--continue-load] [--require-true] [--build-root=DIR] [--step-limit=N] FILE [--eval=FORM]")
-    (when (found input) (cp-load s (cp-merge (tag input) (cat pwd "/")) false) (progn0))
+    (require (or (found input) (> (size evals) 0)) "usage: lispect-cl [--trace] [--continue-load] [--require-true] [--build-root=DIR] [--step-limit=N] [--eval-step-limit=N] [FILE | --stdin] [--eval=FORM]")
+    (when (found input)
+      (if (or (= (tag input) "--stdin") (= (tag input) "-"))
+        (cp-standard-input s)
+        (progn (cp-load s (cp-merge (tag input) (cat pwd "/")) false) (progn0))))
     (each evals (lambda ((form node)) unit
       (when (ci-ok s)
         (let ((v (cp-forms s "<eval>" (tag form) false (missing))))
-          (when (ci-ok s) (print (ci-show (dl-primary v) true 0)))))))
+          (when (ci-ok s) (print (ci-print-value s (dl-primary v) true 0)))))))
     (unless (ci-ok s) (cp-diagnose s (tag input) 0))
     (when (= (tag s) "trace") (console "stderr" (cat4 "files " (get s 17) " errors " (cat (get s 10) "\n"))))
+    (when (= (tag s) "trace")
+      (console "stderr" (cat4 "native components " (get s 44) " dynamic operand sites " (cat (get s 45) "\n"))))
     (unless (= (get s 10) "0") (error (cat "image errors: " (get s 10))))
     (when (and (found check) (ci-null (at s 25))) (error "entry file returned NIL"))))
 (cp-main)

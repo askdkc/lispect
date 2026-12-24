@@ -27,20 +27,34 @@
   (let ((r (sp-ucd s v)))
     (if (and (found r) (= (get r 2) "13"))
       (iv-num (- (pos (dl-char-code v)) (pos (at r 5)))) (ci-nil))))
-(defun sp-case-info ((s node) (v node)) node
-  (let ((r (sp-ucd s v)))
+(defun sp-code-case ((s node) (n i64)) node
+  (let ((r (sp-char-range s n)))
     (if (or (not (found r)) (and (= (get r 3) "0") (= (get r 4) "0"))) (ci-nil)
-      (let* ((n (pos (dl-char-code v))) (upper (+ n (pos (at r 3)))) (lower (+ n (pos (at r 4))))
+      (let* ((upper (+ n (pos (at r 3)))) (lower (+ n (pos (at r 4))))
              (up (sp-char-range s upper)) (down (sp-char-range s lower)))
         ; Common Lisp pairs reversible, single-character case mappings.
         (if (and (found up) (found down)
                  (= lower (+ upper (pos (at up 4)))) (= upper (+ lower (pos (at down 3)))))
           (two "vector" (iv-num lower) (iv-num upper)) (ci-nil))))))
+(defun sp-case-info ((s node) (v node)) node
+  (let ((code (sp-char-code s v))) (if (ci-ok s) (sp-code-case s (pos code)) (ci-nil))))
+; SBCL src/code/target-char.lisp EQUAL-CHAR-CODE uses the lower member
+; of a case pair for ordering, including when comparing with punctuation.
+(defun sp-equal-char-code ((s node) (n i64)) i64
+  (if (< n 128) (if (and (>= n 65) (<= n 90)) (+ n 32) n)
+    (let ((info (sp-code-case s n))) (if (ci-null info) n (pos (at info 0))))))
 (defun sp-order-code ((s node) (v node) (fold-case bool)) i64
-  (let ((n (pos (dl-char-code v))))
-    (cond ((not fold-case) n)
-          ((< n 128) (if (and (>= n 97) (<= n 122)) (- n 32) n))
-          (else (let ((info (sp-case-info s v))) (if (ci-null info) n (pos (at info 1))))))))
+  (let ((n (pos (dl-char-code v)))) (if fold-case (sp-equal-char-code s n) n)))
+; TWO-ARG-CHAR-EQUAL-INLINE uses the base-char XOR test before looking
+; up Unicode. A titlecase letter may differ from both members of its pair.
+(defun sp-two-char-equal ((s node) (a i64) (b i64)) bool
+  (cond ((= a b) true)
+        ((< a 128) (and (< b 128) (= (logxor a b) 32) (> (+ a b) 161) (< (+ a b) 213)))
+        ((< b 128) false)
+        (else (let ((pair (sp-code-case s a)))
+          (and (not (ci-null pair))
+               (or (= (pos (at pair 0)) b) (= (pos (at pair 1)) b)
+                   (= (pos (at pair 0)) (sp-equal-char-code s b))))))))
 (defun sp-char ((s node) (v node) (idx node)) node
   (cond ((sh-buffer? v) (cf-index s (at v 1) idx))
         ((/= (tag v) "text") (ci-wrong s "char" v "string"))
@@ -55,9 +69,45 @@
     (while (and (< (pos p) (bytes text)) (= (logand (byte-at text (pos p)) 192) 128))
       (move p (+ 1 (pos p)))) (pos p)))
 (defun sp-text ((s node) (v node)) node
-  (cond ((= (tag v) "text") v) ((= (tag v) "char") (dl-text (get v 0)))
+  (cond ((cf-string-object? v) (cf-string-text s v)) ((= (tag v) "char") (dl-text (get v 0)))
         ((dl-kind v "symbolp") (dl-text (cs-spelling v)))
         (else (ci-wrong s "string designator" v "string-designator") (dl-text ""))))
+ ; Transform one character using the same reversible case pairs as
+; character comparison. Uncased Unicode characters remain unchanged.
+(defun sp-case-character ((s node) (c node) (upper bool)) node
+  (let ((info (sp-case-info s c)))
+    (if (ci-null info) c (ca-char s (at info (if upper 1 0))))))
+; Each word starts at the first alphanumeric character in the selected
+; range; a leading digit belongs to that word.
+(defun sp-case-range ((s node) (items node) (lo i64) (hi i64) (op str)) node
+  (let ((out (copy items)) (capitalize (or (= op "string-capitalize") (= op "nstring-capitalize"))) (new-word (iv-num 1)))
+    (fold (i lo hi) (dummy 0)
+      (let* ((c (at items i)) (category (pos (sp-category s c)))
+             (alpha (or (< category 5) (= category 13))))
+        (set-at! out i (sp-case-character s c (if capitalize (= (pos new-word) 1) (or (= op "string-upcase") (= op "nstring-upcase")))))
+        (move new-word (if alpha 0 1))) 0)
+    out))
+(defun sp-string-case-bounds ((s node) (args node) (n i64)) node
+  (let* ((a (ci-opt args 1 "start" (iv-num 0))) (end (ci-opt args 1 "end" (ci-nil)))
+         (b (if (ci-null end) (iv-num n) end)))
+    (if (and (integer? (tag a)) (integer? (tag b)) (>= (dl-cmp a (iv-num 0)) 0)
+             (<= (dl-cmp a b) 0) (<= (dl-cmp b (iv-num n)) 0))
+      (two "bounds" a b) (ci-type-error s "string bounds"))))
+(defun sp-string-case ((s node) (op str) (args node)) node
+  (if (= (size args) 0) (ci-bad s op)
+    (let* ((x (ci-arg args 0)) (destructive (begins op "nstring-"))
+           (allowed (two "keys" (ci-keyword s "start") (ci-keyword s "end")))
+           (empty-nil (and (ca-vector-view? x) (= (cq-element x) "nil") (= (pos (ca-view-length x)) 0))))
+      (ce-validate-key-tail s allowed false args 1)
+      (cond ((not (ci-ok s)) (ci-nil))
+            ((and destructive (not (or (cf-string-object? x) empty-nil))) (ci-wrong s op x "string"))
+            (else
+              (let* ((v (if empty-nil (dl-text "") (sp-text s x)))
+                     (items (cf-sequence s v)) (bounds (sp-string-case-bounds s args (size items))))
+                (if (not (ci-ok s)) (ci-nil)
+                  (let ((out (sp-case-range s items (pos (at bounds 0)) (pos (at bounds 1)) op)))
+                    (if (not (ci-ok s)) (ci-nil)
+                      (if destructive (cq-output s x out true) (ca-text s out)))))))))))
 (defun sp-relation ((op str) (cmp i64)) bool
   (cond ((or (= op "=") (= op "-equal")) (= cmp 0))
         ((or (= op "/=") (= op "-not-equal")) (/= cmp 0))
@@ -66,17 +116,22 @@
         ((or (= op "<=") (= op "-not-greaterp")) (<= cmp 0))
         ((or (= op ">=") (= op "-not-lessp")) (>= cmp 0))
         (else false)))
+(defun sp-compare-codes ((op str) (codes node) (distinct bool)) bool
+  (fold (i 1 (size codes)) (ok true)
+    (and ok (fold (j (if distinct 0 (- i 1)) i) (match true)
+      (and match (sp-relation op (- (pos (at codes j)) (pos (at codes i)))))))))
 (defun sp-char-order ((s node) (name str) (args node)) node
-  (let* ((op (slice name 4 (bytes name))) (fold-case (begins op "-"))
-         (distinct (or (= op "/=") (= op "-not-equal"))) (n (size args)) (codes (node "")))
+  (let* ((op (slice name 4 (bytes name))) (n (size args)) (codes (node ""))
+         (distinct (or (= op "/=") (= op "-not-equal")))
+         (pair (and (= n 2) (or (= op "-equal") (= op "-not-equal"))))
+         (fold-case (and (not pair) (begins op "-"))))
     (when (= n 0) (ci-bad s name) (progn0))
     (each args (lambda ((v node)) unit
       (if (= (tag v) "char") (push! codes (iv-num (sp-order-code s v fold-case)))
         (progn (ci-wrong s name v "character") (progn0)))))
     (dl-bool (and (ci-ok s)
-      (fold (i 1 n) (ok true)
-        (and ok (fold (j (if distinct 0 (- i 1)) i) (match true)
-          (and match (sp-relation op (- (pos (at codes j)) (pos (at codes i))))))))))))
+      (if pair (/= distinct (sp-two-char-equal s (pos (at codes 0)) (pos (at codes 1))))
+        (sp-compare-codes op codes distinct))))))
 (defun sp-string-order ((s node) (name str) (a node) (b node) (start1 node) (end1 node) (start2 node) (end2 node)) node
   (let* ((x (sp-text s a)) (y (sp-text s b)) (op (slice name 6 (bytes name)))
          (equal (or (= op "=") (= op "-equal"))) (ignore (begins op "-")))
@@ -107,3 +162,19 @@
                     (or yes (ci-eql (at chars j) (at items (- (pos hi) 1))))))
         (move hi (- (pos hi) 1))))
     (cf-seq-op s "subseq" v lo hi)))
+
+; SB-INT exports in src/cold/exports.lisp. SB-XC uses its own character
+; functions so host ASCII checks do not change the target Unicode API.
+(defun sp-install-character-ops ((s node)) unit
+  (let ((pkg (ci-package s "sb-int")) (xc (ci-new-pkg s "sb-xc")))
+    (each (read-all "char-code code-char")
+      (lambda ((name node)) unit
+        (let ((key (ci-key (ci-export-name xc (tag name)))))
+          (ci-put (at s 18) key (one "cross-character" name)) (progn0))))
+    (each (read-all "char-equal char-not-equal char-lessp char-greaterp char-not-lessp char-not-greaterp")
+      (lambda ((name node)) unit
+        (let ((key (ci-key (ci-export-name pkg (cat "two-arg-" (tag name))))))
+          (ci-put (at s 18) key (one "two-characters" name)) (progn0))))))
+(defun sp-cross-character ((s node) (op str) (args node) (x node)) node
+  (cond ((/= (size args) 1) (ci-bad s op))
+        ((= op "code-char") (sc-code-char s x)) (else (sc-char-code s x))))

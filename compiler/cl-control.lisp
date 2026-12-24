@@ -3,44 +3,145 @@
     (while (and (ci-more p) (< (pos n) 100000) (not (ci-eql (ci-car (at p 0)) x)))
       (ci-next p) (move n (+ 1 (pos n))))
     (and (ci-more p) (< (pos n) 100000))))
+ ; A fixed-position list place resolves its owning cons once, before
+; evaluating the replacement. All ordinal names share one index map.
+(defun co-ordinal-index ((op str)) i64
+  (cond ((= op "car") 0) ((= op "cadr") 1)
+        (else
+          (let ((names (read-all "first second third fourth fifth sixth seventh eighth ninth tenth")))
+            (fold (i 0 (size names)) (n -1) (if (= (get names i) op) i n))))))
+(defun co-ordinal-place? ((place node)) bool
+  (and (ci-pair place) (>= (co-ordinal-index (ci-key (ci-car place))) 0)
+       (ci-pair (ci-cdr place)) (ci-null (ci-cdr (ci-cdr place)))))
+(defun co-ordinal-cell ((s node) (op str) (value node)) node
+  (cf-nthcdr s (iv-num (co-ordinal-index op)) value))
+ ; A C[AD]{1,4}R place owns the cons reached by its inner selectors.
+; Resolve that cons before the value form, then lower to CAR/CDR.
+(defun co-cxr-name? ((op str)) bool
+  (let ((n (bytes op)))
+    (and (>= n 3) (<= n 6) (= (byte-at op 0) 99) (= (byte-at op (- n 1)) 114)
+      (fold (i 1 (- n 1)) (ok true)
+        (and ok (or (= (byte-at op i) 97) (= (byte-at op i) 100)))))))
+(defun co-cxr-place? ((place node)) bool
+  (and (ci-pair place) (co-cxr-name? (ci-key (ci-car place)))
+       (ci-pair (ci-cdr place)) (ci-null (ci-cdr (ci-cdr place)))))
+(defun co-cxr-cell ((s node) (op str) (x node)) node
+  (fold (i 2 (- (bytes op) 1)) (cell x)
+    (let ((at-index (- (bytes op) i)))
+      (cond ((not (ci-ok s)) (ci-nil))
+            ((not (dl-kind cell "listp")) (ci-wrong s op cell "list"))
+            ((= (byte-at op at-index) 97) (ci-car cell))
+            (else (ci-cdr cell))))))
+(defun co-capture-cxr ((s node) (env node) (place node)) node
+  (let* ((op (ci-key (ci-car place))) (x (ce-one s env (ci-first place 1)))
+         (cell (co-cxr-cell s op x)) (fn (ci-cl-symbol s (if (= (byte-at op 1) 97) "car" "cdr"))))
+    (ci-two fn (ci-two (ci-cl-symbol s "quote") cell))))
+(defun co-list-car-write ((s node) (cell node) (value node)) node
+  (cond ((not (ci-ok s)) (ci-nil))
+        ((ci-pair cell) (set-at! cell 0 value) value)
+        (else (ci-type-error s "expected pair"))))
+(defun co-assign-ordinal ((s node) (env node) (place node) (value-form node)) node
+  (let* ((cell (co-ordinal-cell s (ci-key (ci-car place)) (ce-one s env (ci-first place 1))))
+         (value (ce-one s env value-form)))
+    (co-list-car-write s cell value)))
+(defun co-list-elt-write ((s node) (list node) (index node) (value node)) node
+  (let ((items (ci-pack s list)))
+    (if (not (ci-ok s)) (ci-nil)
+      (if (ca-subscript? index (iv-num (size items)))
+        (co-list-car-write s (cf-nthcdr s index list) value)
+        (ca-index-error s "setf elt" index (size items))))))
+ ; ELT writes operate within the active sequence, including fill pointers,
+; and retain the original invalid index in the type-error.
+(defun co-elt-write ((s node) (args node) (value node)) node
+  (let ((x (ci-arg args 0)) (index (ci-arg args 1)))
+    (cond ((/= (size args) 2) (ci-bad s "elt"))
+          ((not (cf-type s x (node "sequence"))) (ci-wrong s "elt" x "sequence"))
+          ((or (ci-pair x) (ci-null x)) (co-list-elt-write s x index value))
+          (else
+            (let ((len (cond ((ca-vector-view? x) (ca-view-length x))
+                             ((sh-pointer? x) (sh-count x))
+                             (else (at (cq-shape x) 0)))))
+              (if (ca-subscript? index len) (ca-linear-write s x index value)
+                (ca-index-error s "setf elt" index (pos len))))))))
+(defun co-field-place? ((place node)) bool
+  (and (ci-pair place) (ci-has " ldb mask-field " (ci-key (ci-car place)))
+       (ci-pair (ci-cdr place)) (ci-pair (ci-cdr (ci-cdr place)))
+       (ci-null (ci-cdr (ci-cdr (ci-cdr place))))))
+(defun co-field-write ((s node) (env node) (place node) (v node)) node
+  (let* ((spec (ce-one s env (ci-first place 1))) (base (ci-first place 2))
+         (old (ce-one s env base))
+         (merged (sp-byte-op s (if (= (ci-key (ci-car place)) "ldb") "dpb" "deposit-field")
+                   (add (two "args" v spec) old))))
+    (if (ci-ok s) (progn (co-write s env base merged) v) (ci-nil))))
+(defun co-write-slot ((s node) (reader node) (object node) (value node)) node
+  (let ((index (pos (at reader 2))))
+    (if (and (cf-structure-instance? s object (get reader 1))
+             (> index 0) (< index (size object)))
+      (if (cf-structure-readonly? s (get reader 1) (- index 1) 0)
+        (ci-error s "undefined-function" "read-only structure slot")
+        (progn (set-at! object index value) value))
+      (ci-type-error s (get reader 1)))))
 (defun co-write ((s node) (env node) (place node) (v node)) node
   (cond ((not (ci-ok s)) (ci-nil))
         ((= (tag place) "sym") (ci-store s env (ci-key place) v))
+        ((co-getf-place? place) (co-write-getf s env place v))
+        ((co-field-place? place) (co-field-write s env place v))
         (else
           (let* ((op (ci-name (ci-car place))) (vs (ce-args s env (ci-cdr place) false))
-                 (x (ci-arg vs 0)) (y (ci-arg vs 1)) (fn (ce-function s env (ci-car place) false)))
+                 (x (ci-arg vs 0)) (y (ci-arg vs 1)) (fn (ce-function s env (ci-car place) false))
+                 (setter (ce-function s env (ci-two (ci-cl-symbol s "setf") (ci-car place)) false))
+                 (update (ci-get (at s 21) (cat "short-setter:" (ci-key (ci-car place))))))
             (cond ((not (ci-ok s)) (ci-nil))
+                  ((found update) (ce-call s env update (add vs v)))
+                  ((found setter)
+                   (ce-call s env setter (fold (i 0 (size vs)) (args (one "args" v)) (add args (at vs i)))))
+                  ((= op "elt") (co-elt-write s vs v))
+                  ((or (= op "bit") (= op "sbit")) (ca-bit-access-write s op vs v))
+                  ((and (= (tag x) "array") (ci-has " aref row-major-aref elt bit sbit char " op))
+                   (ca-store-array s op vs v))
                   ((and (sh-buffer? x) (or (= op "aref") (= op "char") (= op "row-major-aref"))) (sh-put-char s x y v))
-                  ((and (= (tag x) "text") (or (= op "char") (= op "aref") (= op "elt") (= op "subseq")))
+                  ((= op "subseq")
                    (ca-replace s x y (ci-arg vs 2) v))
-                  ((= op "fill-pointer") (sh-fill s x v))
+                  ((and (= (tag x) "text") (ci-has " char schar aref row-major-aref elt " op))
+                   (if (= (size vs) 2) (ca-store-string s x y v) (ci-bad s op)))
+                  ((and (= (tag x) "bits") (ci-has " aref row-major-aref bit sbit elt " op))
+                   (if (= (size vs) 2) (ca-store-bit s x y v) (ci-bad s op)))
+                  ((= op "fill-pointer") (if (ca-view? x) (ca-view-set-fill s x v) (sh-fill s x v)))
                   ((and (= (tag x) "fill-vector") (or (= op "aref") (= op "row-major-aref") (= op "elt")))
                    (if (and (integer? (tag y)) (>= (pos y) 0) (< (pos y) (if (= op "elt") (pos (at x 0)) (size (at x 1)))))
                      (progn (set-at! (at x 1) (pos y) v) v) (ci-type-error s "index")))
                   ((= op "readtable-case")
                    (if (and (= (tag x) "readtable") (ci-has " upcase downcase preserve invert " (ci-kw v)))
                      (progn (set-at! x 0 v) v) (ci-type-error s "readtable case")))
+                  ((= op "class-name") (cg-set-class-name s vs v))
+                  ((= op "find-class") (cg-set-find-class s vs v))
                   ((= op "slot-value") (cg-slot s x y "store" v))
                   ((and (= (tag fn) "access") (= (get fn 0) "accessor")) (cg-slot s x (at fn 1) "store" v))
                   ((= op "macro-function")
                    (if (and (= (tag x) "sym") (cf-type s v (node "function")))
                      (progn (ci-put (at s 2) (ci-key x) (one "macro-hook" v)) v)
                      (ci-type-error s "macro-function")))
+                  ((co-ordinal-place? place) (co-list-car-write s (co-ordinal-cell s (ci-key (ci-car place)) x) v))
                   ((= op "gethash") (cf-hash-set s y x v))
-                  ((= op "symbol-value") (ci-store s (missing) (ci-key x) v))
+                  ((= op "get") (cf-put-symbol-property s vs v))
+                  ((= op "symbol-plist")
+                   (cond ((/= (size vs) 1) (ci-bad s op))
+                         ((not (dl-kind x "symbolp")) (ci-wrong s op x "symbol"))
+                         ((not (dl-kind v "listp")) (ci-wrong s op v "list"))
+                         (else (ci-put (at s 9) (ci-key x) v))))
+                  ((= op "symbol-value")
+                   (cond ((/= (size vs) 1) (ci-bad s op))
+                         ((not (dl-kind x "symbolp")) (ci-wrong s op x "symbol"))
+                         (else (ci-store s (missing) (ci-key x) v))))
                   ((or (= op "symbol-function") (= op "fdefinition"))
-                   (cond ((not (or (dl-kind x "symbolp") (and (= op "fdefinition") (sx-setter? x))))
+                   (cond ((not (or (dl-kind x "symbolp") (and (= op "fdefinition") (se-simple-writer? x))))
                           (ci-wrong s op x "symbol"))
                          ((not (cf-type s v (node "function"))) (ci-wrong s op v "function"))
                          (else (ci-put (at s 1) (sx-name x) v))))
-                  ((and (= (tag fn) "structure-op") (= (get fn 0) "get") (= (tag x) "struct")
-                        (cf-structure-instance? s x (get fn 1)) (< (pos (at fn 2)) (size x)))
-                   (if (cf-structure-readonly? s (get fn 1) (- (pos (at fn 2)) 1) 0)
-                     (ci-error s "undefined-function" "read-only structure slot")
-                     (progn (set-at! x (pos (at fn 2)) v) v)))
-                  ((and (or (= op "aref") (= op "svref") (= op "elt")) (= (tag x) "vector")
-                        (integer? (tag y)) (<= 0 (pos y)) (< (pos y) (size x)))
-                   (set-at! x (pos y) v) v)
+                  ((and (= (tag fn) "structure-op") (= (get fn 0) "get"))
+                   (co-write-slot s fn x v))
+                  ((and (or (= op "aref") (= op "row-major-aref") (= op "svref") (= op "elt")) (= (tag x) "vector"))
+                   (if (= (size vs) 2) (ca-store-index s x y v) (ci-bad s op)))
                   (else
                     (let ((pair (cond ((= op "nth") (cf-nthcdr s x y)) ((= op "cadr") (ci-cdr x))
                                       ((or (= op "car") (= op "cdr") (= op "first") (= op "rest")) x)
@@ -48,46 +149,247 @@
                       (if (ci-pair pair)
                         (progn (set-at! pair (if (or (= op "cdr") (= op "rest")) 1 0) v) v)
                         (ci-type-error s "expected pair")))))))))
+ ; GETHASH place operands, including the optional default, precede
+; the new value. A malformed place keeps the general writer path.
+(defun co-hash-place-arity ((place node)) i64
+  (if (and (ci-pair place) (= (ci-key (ci-car place)) "gethash")
+           (ci-pair (ci-cdr place)) (ci-pair (ci-cdr (ci-cdr place))))
+    (let ((tail (ci-cdr (ci-cdr (ci-cdr place)))))
+      (cond ((ci-null tail) 2)
+            ((and (ci-pair tail) (ci-null (ci-cdr tail))) 3)
+            (else 0)))
+    0))
+(defun co-hash-place? ((place node)) bool (> (co-hash-place-arity place) 0))
+(defun co-hash-place-write ((s node) (key node) (table node) (v node)) node
+  (if (ci-ok s) (cf-hash-set s table key v) (ci-nil)))
+(defun co-assign-hash ((s node) (env node) (place node) (value-form node)) node
+  (let* ((key (ce-one s env (ci-first place 1)))
+         (table (ce-one s env (ci-first place 2))))
+    (when (= (co-hash-place-arity place) 3)
+      (ce-one s env (ci-first place 3)) (progn0))
+    (co-hash-place-write s key table (ce-one s env value-form))))
+ ; ELT evaluates its sequence and index before the value; resolve the
+; selected element at store time, because the value may mutate the spine.
+(defun co-elt-place? ((place node)) bool
+  (and (ci-pair place) (= (ci-key (ci-car place)) "elt")
+       (ci-pair (ci-cdr place)) (ci-pair (ci-cdr (ci-cdr place)))
+       (ci-null (ci-cdr (ci-cdr (ci-cdr place))))))
+(defun co-capture-elt ((s node) (env node) (place node)) node
+  (let* ((sequence (ce-one s env (ci-first place 1)))
+         (index (ce-one s env (ci-first place 2)))
+         (quote (ci-cl-symbol s "quote")))
+    (dl-pair (ci-car place) (ci-two (ci-two quote sequence) (ci-two quote index)))))
+ ; Capture place operands left-to-right before evaluating the new value.
+(defun co-argument-place? ((place node)) bool
+  (and (ci-pair place)
+       (ci-has " aref row-major-aref bit sbit fill-pointer symbol-plist symbol-value get class-name find-class nth " (ci-key (ci-car place)))))
+(defun co-capture-place-arguments ((s node) (env node) (place node)) node
+  (let ((quote (ci-cl-symbol s "quote"))
+        (args (ce-args s env (ci-cdr place) false)))
+    (dl-pair (ci-car place)
+      (dl-suffix (fold (i 0 (size args)) (forms (node "args"))
+        (add forms (ci-two quote (at args i)))) 0))))
+(defun co-getf-place? ((place node)) bool
+  (and (ci-pair place) (= (ci-key (ci-car place)) "getf")))
+(defun co-values-place? ((place node)) bool
+  (and (ci-pair place) (= (ci-key (ci-car place)) "values")))
+(defun co-capture-values ((s node) (env node) (place node)) node
+  (let ((items (ci-pack s (ci-cdr place))))
+    (dl-pair (ci-car place)
+      (dl-suffix (fold (i 0 (size items)) (captured (node "args"))
+        (add captured (if (ci-ok s) (co-capture-place s env (at items i)) (ci-nil)))) 0))))
+(defun co-capture-field ((s node) (env node) (place node)) node
+  (let* ((spec (ce-one s env (ci-first place 1))) (base (co-capture-place s env (ci-first place 2))))
+    (dl-pair (ci-car place) (ci-two (ci-two (ci-cl-symbol s "quote") spec) base))))
+(defun co-expand-place ((s node) (env node) (place node)) node
+  (let ((expanded (dl-box place)) (done (node "")))
+    (while (and (ci-ok s) (not (found done)) (ci-budget s))
+      (let ((form (dl-load expanded)))
+        (if (= (tag form) "sym")
+          (let ((m (ci-symbol-macro-cell env (ci-key form))))
+            (if (found m) (progn (dl-store expanded (at m 0)) (progn0)) (set-tag! done "yes")))
+          (let ((packet (sh-macroexpand s env form false)))
+            (dl-store expanded (at packet 0))
+            (unless (dl-truth (at packet 1)) (set-tag! done "yes"))))))
+    (dl-load expanded)))
+(defun co-capture-ordinal ((s node) (env node) (place node)) node
+  (let ((cell (co-ordinal-cell s (ci-key (ci-car place)) (ce-one s env (ci-first place 1)))))
+    (ci-two (ci-cl-symbol s "car") (ci-two (ci-cl-symbol s "quote") cell))))
+(defun co-capture-place ((s node) (env node) (place node)) node
+  (let ((expanded (co-expand-place s env place)))
+    (cond ((co-getf-place? expanded) (co-capture-getf s env expanded))
+          ((co-field-place? expanded) (co-capture-field s env expanded))
+          ((co-values-place? expanded) (co-capture-values s env expanded))
+          ((co-ordinal-place? expanded) (co-capture-ordinal s env expanded))
+          ((co-cxr-place? expanded) (co-capture-cxr s env expanded))
+          ((ci-pair expanded) (co-capture-place-arguments s env expanded))
+          (else expanded))))
+(defun co-capture-getf ((s node) (env node) (place node)) node
+  (let ((forms (ci-pack s (ci-cdr place))) (quote (ci-cl-symbol s "quote")))
+    (if (and (>= (size forms) 2) (<= (size forms) 3))
+      (let* ((base (co-capture-place s env (at forms 0)))
+             (indicator (ce-one s env (at forms 1)))
+             (fallback (if (= (size forms) 3) (ce-one s env (at forms 2)) (ci-nil))))
+        (dl-pair (ci-car place) (dl-suffix (add (two "args" base (ci-two quote indicator)) (ci-two quote fallback)) 0)))
+      (ci-bad s "getf place"))))
+(defun co-write-getf ((s node) (env node) (place node) (v node)) node
+  (let* ((base (ci-first place 1)) (indicator (ce-one s env (ci-first place 2)))
+         (plist (ce-one s env base)) (modified (cf-putf s plist indicator v)))
+    (when (ci-ok s) (co-write s env base modified) (progn0)) v))
 (defun co-assign ((s node) (env node) (forms node) (parallel bool)) node
   (let ((p (dl-box forms)) (v (dl-box (ci-nil))) (pending (node "")))
     (while (and (ci-more p) (ci-ok s))
-      (let ((place (ci-pop p)))
+      (let ((place (co-expand-place s env (ci-pop p))))
         (unless (ci-more p) (ci-bad s "missing value") (progn0))
-        (let ((value (ce-one s env (ci-pop p))))
-          (if parallel (push! pending (two "" place value))
-            (progn (dl-store v (co-write s env place value)) (progn0))))))
-    (each pending (lambda ((p node)) unit (co-write s env (at p 0) (at p 1)) (progn0))) (at v 0)))
+        (let ((value-form (ci-pop p)))
+          (cond
+            ((and (not parallel) (co-hash-place? place))
+             (dl-store v (co-assign-hash s env place value-form)) (progn0))
+            ((and (not parallel) (co-ordinal-place? place))
+             (dl-store v (co-assign-ordinal s env place value-form)) (progn0))
+            (else
+              (let* ((store-place (co-capture-place s env place))
+                     (value (if (co-values-place? store-place) (sn-operand s env value-form) (ce-one s env value-form))))
+                (if parallel (push! pending (two "" store-place value))
+                  (progn (dl-store v (co-store-packet s env store-place value)) (progn0)))))))))
+    (each pending (lambda ((pair node)) unit (co-store-packet s env (at pair 0) (at pair 1)) (progn0)))
+    (if parallel (ci-nil) (at v 0))))
+ ; Capture every operand before reading any place, and read before any store.
+; A VALUES place gets one value per component, padding with NIL.
+(defun co-store-packet ((s node) (env node) (place node) (v node)) node
+  (if (co-values-place? place)
+    (let ((parts (ci-pack s (ci-cdr place))) (packet (dl-values v)))
+      (fold (i 0 (size parts)) (stored (node "values"))
+        (if (ci-ok s)
+          (let ((value (dl-get packet i))) (co-write s env (at parts i) value) (add stored value))
+          stored)))
+    (co-write s env place (dl-primary v))))
+(defun co-shift-places ((s node) (env node) (forms node) (rotate bool)) node
+  (let* ((args (ci-pack s forms)) (n (- (size args) (if rotate 0 1))))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((and (not rotate) (< n 1)) (ci-bad s "shiftf"))
+          ((= n 0) (ci-nil))
+          (else
+            (let* ((places (fold (i 0 n) (acc (node "args"))
+                             (add acc (if (ci-ok s) (co-capture-place s env (at args i)) (ci-nil)))))
+                   (old (fold (i 0 n) (acc (node "args"))
+                          (let ((place (at places i)))
+                            (add acc (if (ci-ok s) (if (co-values-place? place) (sn-operand s env place)
+                                                       (ce-one s env place)) (ci-nil))))))
+                   (last-value (if rotate (at old 0) (if (ci-ok s) (sn-operand s env (at args n)) (ci-nil)))))
+              (fold (i 0 n) (dummy 0)
+                (when (ci-ok s) (co-store-packet s env (at places i)
+                                   (if (= i (- n 1)) last-value (at old (+ i 1)))) (progn0)) 0)
+              (if rotate (ci-nil) (at old 0)))))))
 (defun co-update ((s node) (env node) (op str) (a node) (b node)) node
   (cond
-    ((= op "pop") (let ((x (ce-one s env a))) (co-write s env a (ci-cdr x)) (ci-car x)))
-    ((or (= op "push") (= op "pushnew"))
-     (let* ((x (ce-one s env a)) (ls (ce-one s env b)))
-       (co-write s env b (if (and (= op "pushnew") (co-member ls x)) ls (dl-pair x ls)))))
+    ((= op "pop") (let* ((place (co-capture-place s env a))
+                         (x (ce-one s env place))) (co-write s env place (ci-cdr x)) (ci-car x)))
+    ((= op "push")
+     (let* ((x (ce-one s env a)) (place (co-capture-place s env b))
+            (ls (ce-one s env place)))
+       (co-write s env place (dl-pair x ls))))
     (else
-      (let ((x (ce-one s env a)) (y (if (ci-null b) (iv-num 1) (ce-one s env b))))
+      (let* ((place (co-capture-place s env a))
+             (y (if (ci-null b) (iv-num 1) (ce-one s env b))) (x (ce-one s env place)))
         (if (and (dl-numeric? x) (dl-numeric? y))
-          (co-write s env a (dl-qmath x y (if (= op "incf") "+" "-"))) (ci-type-error s op))))))
-(defun co-bind-values ((s node) (env node) (names node) (vals node) (body node) (assign bool)) node
-  (let* ((vars (ci-pack s names)) (saved (at s 4))
-         (e (fold (i 0 (size vars)) (e env)
-              (let ((key (ci-key (at vars i))) (v (ci-arg vals i)))
-                (if assign (progn (when (ci-ok s) (ci-store s e key v) (progn0)) e) (ci-bind s e key v)))))
-         (v (if assign (ci-arg vals 0) (ce-body s e body))))
-    (set-at! s 4 saved) v))
+          (let ((v (cn-op s x y (if (= op "incf") "+" "-"))))
+            (if (ci-ok s) (co-write s env place v) (ci-nil)))
+          (ci-type-error s op))))))
+ ; PUSHNEW evaluates ITEM, captures the place once, reads its current value,
+; and evaluates the keyword operands in order. ADJOIN owns the comparison.
+(defun co-pushnew ((s node) (env node) (xs node)) node
+  (if (not (and (ci-pair xs) (ci-pair (ci-cdr xs)))) (ci-bad s "pushnew")
+    (let* ((item (ce-one s env (ci-car xs)))
+           (place (co-capture-place s env (ci-first xs 1)))
+           (old (ce-one s env place))
+           (opts (ce-args s env (ci-cdr (ci-cdr xs)) false))
+           (args (two "args" item old)))
+      (each opts (lambda ((v node)) unit (push! args v) (progn0)))
+      (if (ci-ok s) (co-write s env place (sl-set s env "adjoin" args)) (ci-nil)))))
+ ; REMF evaluates place operands, then the indicator, then reads the place.
+(defun co-remf ((s node) (env node) (xs node)) node
+  (if (and (ci-pair xs) (ci-pair (ci-cdr xs)) (ci-null (ci-cdr (ci-cdr xs))))
+    (let* ((place (dl-primary (sh-macroexpand s env (ci-car xs) false)))
+           (captured (if (ci-pair place) (co-capture-place-arguments s env place) place))
+           (indicator (ce-one s env (ci-first xs 1)))
+           (plist (ce-one s env captured))
+           (removal (if (ci-ok s) (cf-remove-property s plist indicator) (two "property-removal" plist (ci-nil)))))
+      (when (and (ci-ok s) (dl-truth (at removal 1)))
+        (co-write s env captured (at removal 0)) (progn0))
+      (at removal 1))
+    (ci-bad s "remf")))
+; MULTIPLE-VALUE-SETQ is SETF of a VALUES place. Capture symbol-macro
+; operands in source order before evaluating the value form once.
+(defun co-set-values ((s node) (env node) (names node) (form node)) node
+  (let* ((vars (ci-pack s names))
+         (places (fold (i 0 (size vars)) (acc (node "args"))
+                   (add acc (if (ci-ok s) (co-capture-place s env (at vars i)) (ci-nil)))))
+         (vals (if (ci-ok s) (dl-values (sn-operand s env form)) (node "values"))))
+    (fold (i 0 (size places)) (dummy 0)
+      (when (ci-ok s) (co-write s env (at places i) (ci-arg vals i)) (progn0)) 0)
+    (ci-arg vals 0)))
+ ; The exhaustive CASE forms treat T and OTHERWISE as ordinary keys,
+; and NIL as an empty key list. TYPECASE uses type designators instead.
+(defun co-case-keys? ((op str)) bool (or (= op "case") (= op "ecase") (= op "ccase")))
+(defun co-case-match? ((s node) (op str) (x node) (key node)) bool
+  (cond ((and (or (= op "case") (= op "typecase"))
+              (or (= (ci-key key) "otherwise") (= (tag key) "t"))) true)
+        ((co-case-keys? op)
+         (cond ((ci-null key) false) ((ci-pair key) (co-member key x)) (else (ci-eql x key))))
+        (else (cf-type s x key))))
+ ; The expected type is the set of accepted keys, or union of accepted types.
+(defun co-case-expected ((s node) (op str) (clauses node)) node
+  (let ((p (dl-box clauses)) (types (dl-box (ci-nil))))
+    (while (ci-more p)
+      (let ((k (ci-car (ci-pop p))))
+        (if (co-case-keys? op)
+          (if (ci-pair k)
+            (let ((keys (dl-box k)))
+              (while (ci-more keys) (dl-store types (dl-pair (ci-pop keys) (at types 0)))))
+            (when (not (ci-null k)) (dl-store types (dl-pair k (at types 0))) (progn0)))
+          (progn (dl-store types (dl-pair k (at types 0))) (progn0)))))
+    (dl-pair (ci-cl-symbol s (if (co-case-keys? op) "member" "or")) (at types 0))))
+(defun co-case-condition ((s node) (op str) (x node) (clauses node)) node
+  (add (add (two "condition" (node "type-error") (node op)) x)
+       (co-case-expected s op clauses)))
+(defun co-case-error ((s node) (op str) (x node) (clauses node)) node
+  (ci-exit s "error" (node "type-error") (co-case-condition s op x clauses)))
+(defun co-case-select ((s node) (op str) (x node) (xs node)) node
+  (let ((p (dl-box xs)) (selected (dl-box (missing))))
+    (while (and (ci-more p) (ci-ok s) (not (found (at selected 0))))
+      (let ((clause (ci-pop p)))
+        (when (co-case-match? s op x (ci-car clause))
+          (dl-store selected clause) (progn0))))
+    (at selected 0)))
 (defun co-case ((s node) (env node) (op str) (x node) (xs node)) node
-  (let ((p (dl-box xs)) (v (dl-box (missing))))
-    (while (and (ci-more p) (ci-ok s) (not (found (at v 0))))
-      (let* ((clause (ci-pop p)) (k (ci-car clause)))
-        (when (or (= (ci-name k) "otherwise") (= (tag k) "t")
-                  (if (or (= op "case") (= op "ecase"))
-                    (if (ci-pair k) (co-member k x) (ci-eql x k)) (cf-type s x k)))
-          (dl-store v (ce-body s env (ci-cdr clause))) (progn0))))
-    (cond ((found (at v 0)) (at v 0)) ((begins op "e") (ci-type-error s op)) (else (ci-nil)))))
+  (let ((clause (co-case-select s op x xs)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((found clause) (ce-body s env (ci-cdr clause)))
+          ((begins op "e") (co-case-error s op x xs))
+          (else (ci-nil)))))
+ ; Capture the place's operands once. Only STORE-VALUE changes the place and
+; retries the dispatch; an unrelated transfer retains its original identity.
+(defun co-correctable-case ((s node) (env node) (op str) (place node) (clauses node)) node
+  (let* ((captured (co-capture-place s env place))
+         (current (dl-box (ce-one s env captured))) (selected (dl-box (missing))))
+    (while (and (ci-ok s) (not (found (at selected 0))) (ci-budget s))
+      (let ((choice (co-case-select s op (at current 0) clauses)))
+        (if (found choice) (progn (dl-store selected choice) (progn0))
+          (let* ((condition (co-case-condition s op (at current 0) clauses))
+                 (packet (cs-request-store-value s condition)))
+            (when (ci-ok s) (dl-store current (co-write s env captured (at packet 0))) (progn0))))))
+    (if (and (ci-ok s) (found (at selected 0))) (ce-body s env (ci-cdr (at selected 0))) (ci-nil))))
+(defun co-case-clause ((s node) (env node) (clause node) (err node)) node
+  (let ((spec (ci-first clause 1)))
+    (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env) (ci-cdr (ci-cdr clause)))))
 (defun co-handler ((s node) (env node) (op str) (xs node)) node
-  (let* ((ignore (= op "ignore-errors")) (bind (= op "handler-bind"))
-         (v (cond (ignore (ce-body s env xs)) (bind (cs-handlers s env xs)) (else (ce-eval s env (ci-car xs)))))
+  (let* ((ignore (= op "ignore-errors")) (bind (= op "handler-bind")) (token (node "case-token"))
+         (v (cond (ignore (ce-body s env xs)) (bind (cs-handlers s env xs)) (else (cs-case-protected s env xs token))))
          (status (at s 5)))
-    (if (/= (tag status) "error") v
+    (if (and (= (tag status) "handler-case") (same-node? (at status 0) token))
+      (let ((choice (ci-take s))) (co-case-clause s env (at choice 0) (at choice 1)))
+    (if (or (/= (tag status) "error") (and bind (> (size status) 2) (= (get status 2) "notified"))) v
       (let ((err (ci-take s)) (p (dl-box (if bind (ci-car xs) (ci-cdr xs)))) (r (dl-box (missing))))
         (when ignore (dl-store r (two "values" (ci-nil) err)) (progn0))
         (while (and (ci-more p) (ci-ok s) (not (found (at r 0))))
@@ -98,69 +400,11 @@
                 (progn (dl-store r (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env)
                               (ci-cdr (ci-cdr clause)))) (progn0))))))
         (if (found (at r 0)) (at r 0)
-          (progn (when (ci-ok s) (set-at! s 5 status)) (ci-nil)))))))
- ; Port the nonlocal control transfer in SBCL restart.lisp RESTART-CASE
-; and WITH-SIMPLE-RESTART. The initial scope is named, unconditional
-; restart clauses; report descriptions are lazy, no interactive debugger.
-(defun co-restart-clause-body ((s node) (body node)) node
-  (let ((p (dl-box body)))
-    (while (and (ci-ok s) (ci-more p) (ci-has " report interactive test " (ci-kw (ci-car (at p 0)))))
-      (let ((key (ci-kw (ci-pop p))))
-        (if (and (= key "report") (ci-more p)) (progn (ci-pop p) (progn0))
-          (progn (ci-unsupported s (cat "restart clause option " key)) (progn0)))))
-    (at p 0)))
-(defun co-restart-frame ((s node) (clause node)) node
-  (if (and (ci-pair clause) (ci-pair (ci-cdr clause)) (dl-kind (ci-first clause 1) "listp"))
-    (add (two "restart" (ci-car clause) (ci-first clause 1))
-         (co-restart-clause-body s (ci-cdr (ci-cdr clause))))
-    (ci-bad s "invalid restart clause")))
-(defun co-restart-find ((s node) (name node)) node
-  (let ((active (dl-box (at s 36))) (hit (dl-box (ci-nil))))
-    (while (and (ci-more active) (ci-null (at hit 0)))
-      (let ((frame (ci-pop active)))
-        (when (or (same-node? name frame)
-                  (and (not (ci-null name)) (ci-eql name (at frame 0))))
-          (dl-store hit frame) (progn0))))
-    (at hit 0)))
-(defun co-restart-call ((s node) (op str) (args node)) node
-  (let ((name (ci-arg args 0)))
-    (cond ((= op "find-restart") (co-restart-find s name))
-          ((= op "restart-name") (if (= (tag name) "restart") (at name 0) (ci-type-error s op)))
-          (else (let ((frame (co-restart-find s name)))
-            (if (ci-null frame) (ci-error s "control-error" "no active restart")
-              (ci-exit s "restart" frame (dx-tail args 1))))))))
-(defun co-restart-case ((s node) (env node) (expression node) (clauses node)) node
-  (let* ((saved (at s 36)) (frames (node "frames")))
-    (each (ci-pack s clauses) (lambda ((clause node)) unit
-      (when (ci-ok s) (push! frames (co-restart-frame s clause)))))
-    (let* ((active (fold (i 0 (size frames)) (v saved)
-                     (dl-pair (at frames (- (- (size frames) 1) i)) v)))
-           (v (progn (set-at! s 36 active) (ce-eval s env expression)))
-           (status (at s 5)))
-      (set-at! s 36 saved)
-      (if (= (tag status) "restart")
-        (let ((frame (fold (i 0 (size frames)) (hit (missing))
-                       (if (same-node? (at frames i) (at status 0)) (at frames i) hit))))
-          (if (found frame)
-            (let* ((args (ci-take s)) (dynamic (at s 4)) (scope (ce-scope s env (at frame 1) args (ci-nil)))
-                   (answer (ce-body s scope (at frame 2))))
-              (set-at! s 4 dynamic) answer) v)) v))))
-(defun co-simple-restart ((s node) (env node) (spec node) (forms node)) node
-  (if (not (ci-pair spec)) (ci-bad s "invalid simple restart")
-    (let* ((body (dl-pair (cr-atom s "progn") forms))
-           (values-form (dl-pair (cr-atom s "values") (ci-two (ci-nil) (ci-yes))))
-           (clause (dl-pair (ci-car spec) (ci-two (ci-nil) values-form))))
-      (co-restart-case s env body (ci-one clause)))))
-(defun co-iterate ((s node) (env node) (spec node) (body node) (count bool)) node
-  (let* ((key (ci-key (ci-car spec))) (source (ce-one s env (ci-first spec 1)))
-         (limit (if (and count (integer? (tag source))) (pos source) 0))
-         (i (iv-num 0)) (p (dl-box source)) (saved (at s 4)))
-    (when (and count (not (integer? (tag source)))) (ci-type-error s "dotimes count") (progn0))
-    (while (and (ci-ok s) (if count (< (pos i) limit) (ci-more p)) (ci-budget s))
-      (ce-body s (ci-bind s env key (if count (iv-num (pos i)) (ci-pop p))) body)
-      (set-at! s 4 saved) (move i (+ (pos i) 1)))
-    (let ((v (if (ci-ok s) (ce-eval s (ci-bind s env key (if count i (ci-nil))) (ci-first spec 2)) (ci-nil))))
-      (set-at! s 4 saved) (ce-end-block s (ci-nil) v))))
+          (progn (when (ci-ok s) (set-at! s 5 status)) (ci-nil))))))))
+; The loop variable and body declarations share one lexical scope, including
+; the result form; the source expression is evaluated in the outer scope.
+(defun co-iteration-scope ((s node) (env node) (key str) (value node) (specials node)) node
+  (ce-special-scope (ce-let-bind s env key value specials) specials))
 (defun co-peek ((p node)) str (ci-name (ci-car (at p 0))))
 ; A DO/DOING clause owns every consecutive compound form. The next
 ; non-compound token belongs to the surrounding LOOP grammar.
@@ -169,43 +413,104 @@
     (while (and (ci-more p) (ci-pair (ci-car (at p 0))))
       (push! forms (ci-pop p)))
     (dl-suffix forms 0)))
+(defun co-conditional-action? ((op str)) bool
+  (ci-has " when if unless " op))
+(defun co-conditional-action ((s node) (p node) (op str) (form node)) node
+  (let ((act (two op form (co-action s p))))
+    (when (and (ci-ok s) (= (co-peek p) "else"))
+      (ci-pop p) (push! act (co-action s p)) (progn0))
+    (when (and (ci-ok s) (= (co-peek p) "end")) (ci-pop p) (progn0))
+    act))
+(defun co-numeric-accumulator? ((a node)) bool
+  (let ((op (tag a)))
+    (cond ((co-conditional-action? op)
+           (or (co-numeric-accumulator? (at a 1))
+               (and (= (size a) 3) (co-numeric-accumulator? (at a 2)))))
+          (else (or (begins op "sum") (begins op "count"))))))
 (defun co-action ((s node) (p node)) node
   (let* ((op (ci-name (ci-pop p))) (form (ci-pop p)))
     (cond
-      ((or (= op "when") (= op "if") (= op "unless"))
-       (two op form (co-action s p)))
+      ((co-conditional-action? op)
+       (co-conditional-action s p op form))
       ((or (= op "do") (= op "doing"))
        (one "do-body" (co-do-forms p form)))
       ((ci-has " collect collecting sum summing count counting append appending nconc nconcing while until return always never thereis minimize maximize " op)
        (one op form))
       (else (ci-unsupported s (cat "loop action " op))))))
+ ; Parse the arithmetic clauses in source order; evaluation order is
+ ; independent of their keyword order. Keep one driver representation.
+(defun co-range-clause? ((name str)) bool
+  (ci-has " from upfrom downfrom below to upto above downto by " name))
+(defun co-range-driver ((s node) (env node) (p node) (var node) (kind str) (expr node)) node
+  (let ((clause (node kind)) (form (dl-box expr)) (start (dl-box (iv-num 0)))
+        (high (dl-box (missing))) (step (dl-box (iv-num 1)))
+        (from (node "")) (bound (node "")) (by (node "")))
+    (while (and (ci-ok s) (found clause))
+      (let* ((name (tag clause)) (value (ce-one s env (at form 0))))
+        (cond ((ci-has " from upfrom downfrom " name)
+               (if (found from) (ci-bad s "duplicate LOOP start")
+                 (progn (set-tag! from name) (dl-store start value))) (progn0))
+              ((= name "by")
+               (if (found by) (ci-bad s "duplicate LOOP step")
+                 (progn (set-tag! by name) (dl-store step value))) (progn0))
+              (else (if (found bound) (ci-bad s "duplicate LOOP bound")
+                      (progn (set-tag! bound name) (dl-store high value))) (progn0))))
+      (if (co-range-clause? (co-peek p))
+        (progn (set-tag! clause (ci-name (ci-pop p))) (dl-store form (ci-pop p)) (progn0))
+        (set-tag! clause "")))
+    (let* ((down (or (= (tag from) "downfrom") (ci-has " above downto " (tag bound))))
+           (end (if (and down (= (tag bound) "to")) "downto" (tag bound)))
+           (delta (at step 0)))
+      (cond ((not (ci-ok s)) (ci-nil))
+            ((or (and (= (tag from) "upfrom") down)
+                 (and (= (tag from) "downfrom") (ci-has " below upto " (tag bound))))
+             (ci-bad s "conflicting LOOP directions"))
+            ((not (and (dl-numeric? (at start 0)) (dl-real? delta)
+                       (cn-real-test s ">" delta (iv-num 0))
+                       (or (not (found (at high 0)))
+                           (and (dl-real? (at start 0)) (dl-real? (at high 0))))))
+             (ci-type-error s "loop bounds"))
+            (else (add (add (add (two "range" var (at start 0)) (at high 0)) (node end))
+                       (if down (cn-negate delta) delta)))))))
 (defun co-driver ((s node) (env node) (p node)) node
   (let* ((var (ci-pop p)) (start (ci-name (ci-pop p)))
          (kind (cond ((= start "of-type") (ci-pop p) (ci-name (ci-pop p)))
                      ((ci-has " t fixnum integer float real number symbol list " start) (ci-name (ci-pop p)))
                      (else start))) (expr (ci-pop p)))
-    (cond ((= kind "being") (co-hash-driver s env p var expr))
+    (cond ((= kind "being") (co-being-driver s env p var expr))
           ((= kind "=")
            (if (= (co-peek p) "then")
              (progn (ci-pop p) (add (add (two "then" var expr) (ci-pop p)) (missing)))
              (two "compute" var expr)))
           ((or (= kind "in") (= kind "on") (= kind "across"))
            (let ((seq (ce-one s env expr)))
-             (let ((d (two kind var (if (= kind "across") (dl-suffix (cf-sequence s seq) 0) seq))))
-               (if (= (co-peek p) "by") (progn (ci-pop p) (add d (ce-one s env (ci-pop p)))) d))))
-          ((ci-has " from upfrom downfrom below to upto above downto " kind)
-           (let* ((from (ci-has " from upfrom downfrom " kind))
-                  (start (if from (ce-one s env expr) (iv-num 0)))
-                  (bound (if from (if (ci-has " below to upto above downto " (co-peek p)) (ci-name (ci-pop p)) "") kind))
-                  (high (if (= bound "") (missing) (ce-one s env (if from (ci-pop p) expr))))
-                  (by (if (= (co-peek p) "by") (progn (ci-pop p) (ce-one s env (ci-pop p))) (iv-num 1))))
-             (unless (and (dl-number? start) (dl-number? by) (or (not (found high)) (dl-number? high)))
-               (ci-type-error s "loop bounds") (progn0))
-             (add (add (add (two "range" var start) high) (node bound))
-               (if (or (= bound "above") (= bound "downto") (= kind "downfrom"))
-                 (if (dl-number? by) (dl-neg by) by) by))))
+             (if (and (/= kind "across") (not (dl-kind seq "listp")))
+               (ci-wrong s "LOOP list source" seq "list")
+               (let ((d (two kind var (if (= kind "across") (dl-suffix (cf-sequence s seq) 0) seq))))
+                 (if (= (co-peek p) "by") (progn (ci-pop p) (add d (ce-one s env (ci-pop p)))) d)))))
+          ((co-range-clause? kind) (co-range-driver s env p var kind expr))
           (else (ci-unsupported s (cat "loop driver " kind))))))
-(defun co-step ((s node) (env node) (d node) (done node)) node
+; Arithmetic LOOP advances from the visible lexical variable, including
+; any body assignment; the first value is the evaluated start expression.
+(defun co-range-value ((s node) (env node) (d node) (started bool)) node
+  (cond ((not started) (at d 1))
+        ((ci-null (at d 0)) (cn-op s (at d 1) (at d 4) "+"))
+        (else
+         (let ((cell (ci-local env (ci-key (at d 0)))))
+           (if (and (found cell) (dl-numeric? (at cell 0)))
+               (cn-op s (at cell 0) (at d 4) "+")
+               (ci-type-error s "loop variable"))))))
+ ; IN consumes elements and rejects a non-NIL dotted tail; ON walks
+; successive cons tails and terminates when no cons remains.
+(defun co-list-step ((s node) (env node) (d node) (done node)) node
+  (let ((v (at d 1)))
+    (cond ((ci-pair v)
+           (set-at! d 1 (if (> (size d) 2)
+             (dl-primary (ce-call s env (at d 2) (one "args" v))) (ci-cdr v)))
+           (if (= (tag d) "on") v (ci-car v)))
+          ((and (= (tag d) "in") (not (ci-null v))) (ci-wrong s "LOOP IN tail" v "list"))
+          (else (set-tag! done "t") (ci-nil)))))
+(defun co-step ((s node) (env node) (d node) (done node) (started bool)) node
   (let ((v (at d 1)))
     (cond
       ((= (tag d) "then")
@@ -215,15 +520,15 @@
          (set-at! d 3 next) next))
       ((= (tag d) "compute") (ce-one s env v))
       ((= (tag d) "range")
-       (let ((bound (get d 3)) (hi (at d 2)))
-         (when (found hi)
-           (let ((c (dl-cmp v hi)))
-             (when (cond ((= bound "below") (>= c 0)) ((= bound "above") (<= c 0))
-                         ((= bound "downto") (< c 0)) (else (> c 0))) (set-tag! done "t"))))
-         (set-at! d 1 (dl-add v (at d 4))) v))
-      (else (unless (ci-pair v) (set-tag! done "t"))
-            (set-at! d 1 (if (and (ci-pair v) (> (size d) 2))
-             (dl-primary (ce-call s env (at d 2) (one "args" v))) (ci-cdr v))) (if (= (tag d) "on") v (ci-car v))))))
+       (let ((bound (get d 3)) (hi (at d 2)) (next (co-range-value s env d started)))
+         ; An ignored NIL variable keeps its own current value, not a binding.
+         (when (and (ci-ok s) (ci-null (at d 0))) (set-at! d 1 next))
+         (when (and (ci-ok s) (found hi))
+           (let ((op (cond ((= bound "below") ">=") ((= bound "above") "<=")
+                           ((= bound "downto") "<") (else ">"))))
+             (when (cn-real-test s op next hi) (set-tag! done "t"))))
+         next))
+      (else (co-list-step s env d done)))))
 (defun co-effect ((s node) (env node) (act node) (state node)) unit
   (let* ((op (tag act))
          (v (cond ((= op "into") (ci-nil))
@@ -237,8 +542,10 @@
            (co-effect s env (at act 0) sub)
            (ci-store s env (ci-key (at act 1)) (if (> (size (at sub 0)) 0) (dl-suffix (at sub 0) 0) (at sub 1)))
            (progn0)))
-        ((= (size act) 2) (when (= yes (/= op "unless"))
-          (co-effect s (ci-env env (ci-key (cr-atom s "it")) v) (at act 1) state)))
+        ((co-conditional-action? op)
+         (let ((branch (if (= yes (/= op "unless")) 1 2)))
+           (when (< branch (size act))
+             (co-effect s (ci-env env (ci-key (cr-atom s "it")) v) (at act branch) state))))
         ((or (= op "while") (= op "until")) (when (= yes (= op "until")) (set-tag! state "done")))
         ((or (= op "always") (= op "never") (= op "thereis") (= op "return"))
          (when (or (= op "return") (= yes (/= op "always")))
@@ -248,11 +555,11 @@
          (each (ci-pack s v) (lambda ((x node)) unit (push! (at state 0) x))))
         ((or (begins op "sum") (begins op "count"))
          (let ((n (if (begins op "sum") v (iv-num (if yes 1 0)))))
-           (if (and (dl-numeric? n) (dl-numeric? (at state 1))) (set-at! state 1 (dl-qmath (at state 1) n "+"))
+           (if (and (dl-numeric? n) (dl-numeric? (at state 1))) (set-at! state 1 (cn-op s (at state 1) n "+"))
              (progn (ci-type-error s op) (progn0)))))
         ((or (= op "maximize") (= op "minimize"))
          (cond ((not (dl-real? v)) (ci-type-error s op) (progn0))
-               ((or (ci-null (at state 1)) (= (= op "maximize") (> (dl-qcmp v (at state 1)) 0))) (set-at! state 1 v))
+               ((or (ci-null (at state 1)) (cn-real-test s (if (= op "maximize") ">" "<") v (at state 1))) (set-at! state 1 v))
                (else (progn0))))
         (else (progn0))))))
 (defun co-loop-variable ((s node) (names node) (var node) (depth i64)) unit
@@ -264,6 +571,62 @@
         ((or (/= (tag var) "sym") (found (lookup names (ci-key var))))
          (ci-bad s "invalid or repeated loop variable") (progn0))
         (else (put names (ci-key var)))))
+ ; Hash iteration has already copied each entry into a fresh pair.
+; Collecting exactly those two values with the original CONS does not
+; need a second list, lexical cells, or evaluator dispatch.
+(defun co-hash-pair-collect? ((s node) (env node) (drivers node) (actions node)) bool
+  (and (ci-ok s) (= (size drivers) 1) (= (size actions) 1)
+       (= (tag (at drivers 0)) "hash-entries")
+       (ci-has " collect collecting " (tag (at actions 0)))
+       (let* ((pattern (at (at drivers 0) 0)) (k (ci-car pattern)) (v (ci-cdr pattern))
+              (form (at (at actions 0) 0)) (op (ci-car form)))
+         (and (= (tag k) "sym") (= (tag v) "sym") (not (ci-keyword? k)) (not (ci-keyword? v))
+              (not (ci-eql k v)) (= (ci-key op) "cons")
+              (ci-pair (ci-cdr form)) (ci-pair (ci-cdr (ci-cdr form)))
+              (ci-null (ci-cdr (ci-cdr (ci-cdr form))))
+              (ci-eql k (ci-first form 1)) (ci-eql v (ci-first form 2))
+              (not (found (ce-function s env op true)))
+              (not (found (ce-function s env op false)))))))
+(defun co-hash-pair-collect ((s node) (driver node)) node
+  (let ((items (at driver 1)) (cur (dl-box (at driver 1))))
+    ; Charge real traversal work; do not increase the evaluation limit.
+    (while (and (ci-more cur) (ci-budget s)) (ci-next cur))
+    (if (ci-ok s) items (ci-nil))))
+; FOR ... AND forms one parallel binding/stepping group. Separate FOR
+; clauses remain sequential. Evaluate each group before exposing any value.
+(defun co-driver-group ((s node) (env node) (p node) (names node)) node
+  (co-loop-variable s names (ci-car (at p 0)) 0)
+  (let ((first (if (ci-ok s) (co-driver s env p) (missing))))
+    (if (/= (co-peek p) "and") first
+      (let ((group (one "parallel-drivers" first)))
+        (while (and (ci-ok s) (= (co-peek p) "and"))
+          (ci-pop p)
+          (co-loop-variable s names (ci-car (at p 0)) 0)
+          (when (ci-ok s) (push! group (co-driver s env p))))
+        group))))
+ ; Initialize driver bindings once, after one sequential/parallel group
+; has evaluated its initial forms. A later FOR can see the earlier
+; arithmetic start, while IN/ACROSS/= variables initially contain NIL.
+(defun co-initial-driver-scope ((env node) (d node)) node
+  (if (= (tag d) "parallel-drivers")
+    (fold (i 0 (size d)) (scope env) (co-initial-driver-scope scope (at d i)))
+    (cg-bind env (at d 0) (if (= (tag d) "range") (at d 1) (ci-nil)))))
+(defun co-bind-driver-value ((scope node) (d node) (v node)) unit
+  (co-rebind (at scope 0) (at d 0) v))
+(defun co-step-driver-group ((s node) (scope node) (d node) (state node) (started bool)) unit
+  (if (= (tag d) "parallel-drivers")
+    (let ((pending (node "")))
+      (each d (lambda ((member node)) unit
+        (when (and (ci-ok s) (not (found state)))
+          (let ((v (co-step s (at scope 0) member state started)))
+            (when (and (ci-ok s) (or (not (found state)) (= (tag member) "range")))
+              (push! pending (two "driver-value" member v)))))))
+      (when (ci-ok s)
+        (each pending (lambda ((item node)) unit
+          (co-bind-driver-value scope (at item 0) (at item 1))))))
+    (let ((v (co-step s (at scope 0) d state started)))
+      (when (and (ci-ok s) (or (not (found state)) (= (tag d) "range")))
+        (co-bind-driver-value scope d v)))))
 (defun co-loop ((s node) (env node) (xs node)) node
   (let ((p (dl-box xs)) (drivers (node "")) (names (node "")) (actions (node "")) (e (dl-box env))
         (label (dl-box (ci-nil))) (finish (dl-box (ci-nil))) (state (two "" (node "args") (ci-nil))) (limit (node "-1")) (again (iv-num 0)))
@@ -273,8 +636,8 @@
           ((= op "named") (ci-pop p) (dl-store label (ci-pop p)) (progn0))
           ((= op "end") (ci-pop p) (progn0))
           ((or (= op "for") (= op "as")) (ci-pop p)
-           (co-loop-variable s names (ci-car (at p 0)) 0)
-           (when (ci-ok s) (push! drivers (co-driver s (at e 0) p))))
+           (let ((d (co-driver-group s (at e 0) p names)))
+             (when (ci-ok s) (push! drivers d) (dl-store e (co-initial-driver-scope (at e 0) d))) (progn0)))
           ((= op "finally") (ci-pop p) (dl-store finish (at p 0)) (dl-store p (ci-nil)) (progn0))
           ((= op "with") (ci-pop p)
            (co-loop-variable s names (ci-car (at p 0)) 0)
@@ -287,8 +650,7 @@
           (else
             (let ((a (co-action s p)))
               (when (or (= op "never") (= op "always")) (set-at! state 1 (ci-yes)))
-              (let ((action (if (= (size a) 2) (get a 1) op)))
-                (when (or (begins action "sum") (begins action "count")) (set-at! state 1 (iv-num 0))))
+              (when (co-numeric-accumulator? a) (set-at! state 1 (iv-num 0)))
               (if (= (co-peek p) "into")
                 (let* ((token (ci-pop p)) (target (ci-pop p)) (var (ci-key target))
                        (sub (two "" (node "args") (at state 1))))
@@ -296,16 +658,15 @@
                   (set-at! state 1 (ci-nil))
                   (push! actions (add (two "into" a target) sub)))
                 (push! actions a)))))))
-    (let ((scope (dl-box (at e 0))))
+    (if (and (ci-null (at label 0)) (ci-null (at finish 0)) (= (pos limit) -1)
+             (co-hash-pair-collect? s (at e 0) drivers actions))
+      (co-hash-pair-collect s (at drivers 0))
+      (let ((scope (dl-box (at e 0))))
     (while (and (ci-ok s) (not (found state)) (/= (pos again) (pos limit)) (ci-budget s))
       (progn
         (each drivers (lambda ((d node)) unit
           (when (and (ci-ok s) (not (found state)))
-            (let ((v (co-step s (at scope 0) d state)))
-              (unless (found state)
-                (if (= (pos again) 0)
-                  (progn (dl-store scope (cg-bind (at scope 0) (at d 0) v)) (progn0))
-                  (co-rebind (at scope 0) (at d 0) v)))))))
+            (co-step-driver-group s scope d state (> (pos again) 0)))))
         (each actions (lambda ((a node)) unit
           (when (and (ci-ok s) (not (found state))) (co-effect s (at scope 0) a state))))
         (move again (+ 1 (pos again)))))
@@ -313,7 +674,7 @@
     (when (and (ci-ok s) (/= (tag state) "exit") (ci-pair (at finish 0)))
       (ce-body s (at scope 0) (at finish 0)) (progn0))
     (ce-end-block s (at label 0)
-      (if (or (= (tag state) "exit") (= (size (at state 0)) 0)) (at state 1) (dl-suffix (at state 0) 0))))))
+      (if (or (= (tag state) "exit") (= (size (at state 0)) 0)) (at state 1) (dl-suffix (at state 0) 0)))))))
 (defun co-rebind ((env node) (pattern node) (v node)) unit
   (cond ((ci-null pattern) (progn0))
         ((ci-pair pattern) (co-rebind env (ci-car pattern) (ci-car v)) (co-rebind env (ci-cdr pattern) (ci-cdr v)))
@@ -334,17 +695,44 @@
           (push! deferred (one (ci-key var) value)))
         (when (ci-pair (ci-cdr (ci-cdr b))) (push! steps var) (push! steps (ci-first b 2))))))
     (each deferred (lambda ((b node)) unit (dl-store scope (ci-bind s (at scope 0) (tag b) (at b 0))) (progn0)))
-    (let* ((e (at scope 0)) (step (dl-suffix steps 0))
+    (let* ((e (at scope 0)) (step (dl-suffix steps 0)) (regions (sn-tagbody s e body 0))
            (v (if looping
                 (progn
                   (while (and (ci-budget s) (ci-null (ce-one s e (ci-car end))) (ci-ok s))
-                    (cg-tagbody s e body)
+                    (sn-go-regions s e regions)
                     (when (ci-ok s) (co-assign s e step (not serial)) (progn0)))
                   (ce-body s e (ci-cdr end)))
-                (cg-tagbody s e body))))
+                (sn-go-regions s e regions))))
       (set-at! s 4 saved) (ce-end-block s (ci-nil) v))))
 
 
+; Package iteration snapshots only the symbols visible under the requested rule.
+(defun co-symbol-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
+  (let* ((name (ci-name (ci-pop p)))
+         (rel (co-peek p))
+         (designator (if (or (= rel "of") (= rel "in"))
+                         (progn (ci-pop p) (ce-one s env (ci-pop p)))
+                         (ci-var s "*package*")))
+         (pkg (cf-package-designator s designator))
+         (items (node "args")))
+    (cond
+      ((not (or (= (ci-name quantifier) "each") (= (ci-name quantifier) "the"))) (ci-bad s "loop symbol quantifier"))
+      ((not (cf-package-designator? designator))
+       (ci-wrong s "loop package" designator "package-designator"))
+      ((not (found pkg)) (cs-missing-package s designator))
+      (else
+        (sh-symbols pkg (begins name "external-symbol") items)
+        (when (or (= name "symbol") (= name "symbols"))
+          (each (at pkg 2) (lambda ((used node)) unit
+            (let ((inherited (node "args")))
+              (sh-symbols used true inherited)
+              (each inherited (lambda ((sym node)) unit
+                (when (same-node? (ci-search pkg (ci-name sym)) sym) (push! items sym))))))))
+        (two "in" var (dl-suffix items 0))))))
+(defun co-being-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
+  (if (ci-has " symbol symbols external-symbol external-symbols present-symbol present-symbols " (co-peek p))
+    (co-symbol-driver s env p var quantifier)
+    (co-hash-driver s env p var quantifier)))
 (defun co-hash-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
   (let* ((name (ci-name (ci-pop p))) (keys (begins name "hash-key"))
          (rel (ci-name (ci-pop p))) (h (ce-one s env (ci-pop p)))
@@ -357,5 +745,5 @@
           (each bucket (lambda ((entry node)) unit
             (when (and (> (size entry) 1) (found (at entry 0)))
               (push! items (dl-pair (at entry 1) (at entry 0))))))))
-        (two "in" pattern (dl-suffix items 0)))
+        (two "hash-entries" pattern (dl-suffix items 0)))
       (ci-unsupported s (cat "loop iteration over " name)))))

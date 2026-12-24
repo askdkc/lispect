@@ -1,0 +1,22 @@
+; CL entry points for the isolated tests in tests/sbcl-unit/.
+; The current source-only pass checks the underlying functions separately.
+(let ((p sb-ext:single-float-positive-infinity)
+      (n sb-ext:double-float-negative-infinity)
+      (q (sb-kernel:make-single-float 2143289345))
+      (trap (sb-kernel:make-double-float -1048576 7)))
+  (assert (and (sb-ext:float-infinity-p p) (sb-ext:float-infinity-p n)))
+  (assert (and (sb-ext:float-nan-p q) (not (sb-ext:float-trapping-nan-p q))))
+  (assert (and (sb-ext:float-trapping-nan-p trap) (sb-kernel:float-sign-bit-set-p trap)))
+  (assert (= (sb-kernel:double-float-low-bits trap) 7))
+  (assert (= (sb-kernel:double-float-high-bits trap) -1048576))
+  (assert (= (sb-kernel:single-float-bits (scale-float q 1)) 2143289345))
+  (assert (handler-case (integer-decode-float p) (floating-point-invalid-operation () t)))
+  (assert (< n 0 p))
+  (assert (eql (/ 1 n) -0d0))
+  (assert (eql (expt n -3) -0d0))
+  (assert (eql (imagpart (sqrt n)) sb-ext:double-float-positive-infinity))
+  (assert (sb-ext:float-infinity-p (realpart (log n))))
+  (assert (sb-int:with-float-traps-masked (:invalid)
+            (sb-ext:float-nan-p (- p p))))
+  (assert (handler-case (- p p) (floating-point-invalid-operation () t))))
+t

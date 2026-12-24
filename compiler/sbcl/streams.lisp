@@ -9,6 +9,10 @@
 (defun sf-binary? ((type node)) bool
   (let ((name (ci-name (if (ci-pair type) (ci-car type) type))))
     (or (= name "signed-byte") (= name "unsigned-byte") (= name "bit") (= name "integer"))))
+; Keep an immutable UTF-8 buffer private to this file stream. A
+; READ-LINE result is a fresh CL string, never an alias of the buffer.
+(defun sf-input-buffer ((s node) (old node) (path str)) node
+  (one "text" (node (if (found old) (cp-text old) (ca-source s path)))))
 (defun sf-octet-type? ((type node)) bool
   (and (ci-pair type) (= (ci-name (ci-car type)) "unsigned-byte")
        (= (tag (ci-first type 1)) "8")))
@@ -36,7 +40,7 @@
     (when (ci-ok s) (cp-host-io s "write" (get v 2) "" hex)
       (when (ci-ok s) (cp-invalidate-path s (get v 2))) (progn0))))
 (defun sf-open ((s node) (args node)) node
-  (let* ((spec (ci-arg args 0)) (path (cp-name s spec))
+  (let* ((spec (cf-text-view s (ci-arg args 0))) (path (cp-name s spec))
          (dir (ci-kw (ci-opt args 1 "direction" (ci-keyword s "input"))))
          (output (= dir "output")) (probe (= dir "probe"))
          (missing-file (ci-opt args 1 "if-does-not-exist" (if probe (ci-nil) (ci-keyword s (if output "create" "error")))))
@@ -75,9 +79,9 @@
                              (else (put buf (if (found old) (cp-text old) (ca-source s path)))))) buf))
                    (probe (dl-text ""))
                    ((and (found old) (not binary) (= (tag old) "binary")) (sf-text s old))
-                   ((found old) old)
+                   ((and binary (found old)) old)
                    ((and present binary) (sf-octets s path type))
-                   (present (dl-text (ca-source s path)))
+                   (present (sf-input-buffer s old path))
                    (else (let ((empty (if binary (node "binary") (dl-text ""))))
                            (if (= (cp-host-root s) "") (ci-put (at s 31) path empty)
                              (progn (cp-host-io s "write" path "" "") empty))))))
@@ -165,7 +169,7 @@
     (each data (lambda ((x node)) unit
       (if (and (integer? (tag x)) (>= (pos x) 0) (<= (pos x) 255))
         (push! pieces (at (at s 19) (pos x))) (progn (ci-type-error s "not an octet stream") (progn0)))))
-    (dl-text (join pieces ""))))
+    (one "text" (node (join pieces "")))))
 (defun sf-transfer ((s node) (op str) (args node) (seq node) (stream node)) node
   (let* ((readp (= op "read-sequence")) (items (cf-sequence s seq)) (n (size items))
          (opts (dx-tail args 2)) (start (cq-limit s opts "start" 0 n)) (end (cq-limit s opts "end" n n))

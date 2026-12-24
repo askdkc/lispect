@@ -48,6 +48,16 @@
     (assert (same-node? (at (at symbol 0) 0) cell))
     (sb-gc-raw true)
     (assert (= (tag (at (sb-symbol-name-raw symbol) 0)) "Aλ雨"))))
+; High two digits alone overestimate the low quotient digit by one.
+(defun check-division () unit
+  (let ((a (sb-divide-raw "500000000500000001000000010000000008" "500000000000000001000000009"))
+        (b (sb-divide-raw "-1000000000000000000000000001" "999999999")))
+    (sb-gc-raw true)
+    (assert (= (tag (at a 0)) "1000000000"))
+    (assert (= (tag (at a 1)) "500000000000000001000000008"))
+    (assert (= (tag (at b 0)) "-1000000001000000001"))
+    (assert (= (tag (at b 1)) "-2"))))
+(check-division)
 (check-heap)
 (check-bindings)
 (print "tagged GC passed")

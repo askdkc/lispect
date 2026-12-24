@@ -94,7 +94,8 @@ for coverage and outstanding failures.
 
 The [stateful Common Lisp image](docs/cl-image.md) now uses a
 [partial SBCL source port](docs/sbcl-port.md) with a generational collector
-and an in-process ARM64 compiler. Some forms still use the evaluator.
+and an in-process ARM64 compiler. The image compiles dynamic forms on
+demand and reports unsupported operations as errors.
 Build it with `make cl-image`
 and run `target/arm64/lispect-cl tests/cl-image/start.cl`. For the supported
 ahead-of-time subset, use `make sbcl-program`. See the [ANSI results and

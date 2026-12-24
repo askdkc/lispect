@@ -1,0 +1,6 @@
+(assert (= (sa-storage-kind 177) "(unsigned-byte 62)"))
+(assert (= (sa-storage-kind 201) "fixnum"))
+(assert (= (sa-storage-kind 221) "(complex double-float)"))
+(assert (= (sa-storage-kind 144) ""))
+(assert (= (sa-data-tag (sa-storage-kind 169)) 169))
+(assert (= (sa-data-tag (sa-storage-kind 193)) 193))

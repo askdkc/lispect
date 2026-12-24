@@ -105,6 +105,13 @@
 (defun p_set ((d i64) (a i64) (i i64) (b i64)) i64
   (let* ((o (obj a)))
     (cond ((not (sb_managed o)) (sb_host_barrier o b) (transfer (child a (ld i)) b) 0)
+          ; The package metadata is deliberately mutable; symbol names and
+          ; identity keys remain immutable. Match sb_fetch's host info slot.
+          ((= (sb_kind o) vm:symbol-widetag)
+           (let* ((info (sb_symbol_info o)))
+             (unless (and (= (ld i) 2) (< 2 (field info 32))) (die (addr "invalid symbol metadata store")))
+             (sb_host_barrier info b)
+             (transfer (item (field info 80) 2) b) 0))
           ((= (sb_kind o) vm:simple-bit-vector-widetag) (sb_bit_store (sb_base o) (ld i) (sb_pack b)))
           ((= (sb_kind o) vm:simple-character-string-widetag)
            (when (or (/= (ld i) 0) (sb_managed (obj b)) (= (obj b) 0)) (die (addr "invalid string store")))
@@ -158,3 +165,9 @@
   (unless (and (sb_managed (obj sym)) (= (sb_kind (obj sym)) vm:symbol-widetag))
     (die (addr "expected CL symbol")))
   (ref_out d (field (sb_base (obj sym)) 40)))
+
+; Darwin clock IDs from _time.h. Select a clock at the private ABI
+; boundary, then convert to the Lisp time unit in the image.
+(defun p_sb_clock ((d i64) (kind i64)) i64
+  (number_out d (sys_clock_gettime_nsec_np
+    (cond ((= (ld kind) 0) 0) ((= (ld kind) 1) 4) (else 12)))))

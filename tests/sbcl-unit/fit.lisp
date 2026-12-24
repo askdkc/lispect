@@ -1,0 +1,7 @@
+(let ((s (float-test-state)))
+  (assert (= (cn-float-bits (cn-fit s (iv-num 16777217) "single")) 1266679808))
+  (assert (cn-minus-zero (cn-fit s (cn-make-double -2147483648 0) "single")))
+  (assert (cn-minus-zero (cn-fit s (dl-scale (iv-num -1) 2 -151) "single")))
+  (assert (= (cn-float-bits (cn-fit s (dl-ratio (iv-num 1) (iv-num 3)) "single")) 1051372203))
+  (cn-fit s (dl-pow 2 128) "single")
+  (assert (= (get (at s 5) 0) "floating-point-overflow")))

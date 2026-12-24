@@ -1,0 +1,8 @@
+(let* ((s (float-test-state)) (q (cn-make-float "single" 2143289345))
+       (v (cn-float-rounding s q (one "double" (iv-num 2)) "round"))
+       (a (cn-float-rounding s (one "single" (iv-num -5)) (iv-num 2) "round")))
+  (assert (and (= (tag (at v 0)) "double") (cn-nan? (at v 0)) (cn-nan? (at v 1))))
+  (assert (and (= (get (at a 0) 0) "-2") (= (get (at a 1) 0) "-1")))
+  (assert (cn-minus-zero (cn-frint s (cn-make-float "single" -1090519040) "ceiling")))
+  (cn-float-rounding s (cn-infinity "single" false) (iv-num 1) "truncate")
+  (assert (= (get (at s 5) 0) "floating-point-invalid-operation")))

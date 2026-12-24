@@ -63,17 +63,18 @@
   (when (or (< n 0) (> n 268435455)) (die (addr "bad CL array size")))
   (cond ((= kind vm:value-cell-widetag) 16) ((= kind vm:symbol-widetag) 48)
         ((= kind vm:simple-vector-widetag) (sb_bytes n))
+        ((sb_lane_tag kind) (sb_lane_bytes kind n))
         ((= kind vm:simple-bit-vector-widetag) (sb_rounded (+ 2 (sb_words n 1))))
         ((= kind vm:simple-character-string-widetag) (sb_rounded (+ 2 (sb_words (+ n 1) 32))))
         ((= kind vm:bignum-widetag) (sb_rounded (+ 1 n)))
         ((or (= kind vm:ratio-widetag) (= kind vm:complex-rational-widetag)) 32)
         (else (die (addr "unknown CL array header")))))
 (defun sb_headered ((kind i64)) bool
-  (or (= kind vm:value-cell-widetag) (= kind vm:symbol-widetag) (= kind vm:simple-vector-widetag) (= kind vm:simple-bit-vector-widetag) (= kind vm:simple-character-string-widetag) (= kind vm:ratio-widetag) (= kind vm:complex-rational-widetag) (= kind vm:bignum-widetag)))
+  (or (sb_lane_tag kind) (= kind vm:value-cell-widetag) (= kind vm:symbol-widetag) (= kind vm:simple-vector-widetag) (= kind vm:simple-bit-vector-widetag) (= kind vm:simple-character-string-widetag) (= kind vm:ratio-widetag) (= kind vm:complex-rational-widetag) (= kind vm:bignum-widetag)))
 (defun sb_payload_length ((p i64)) i64
   (let* ((kind (sb_tag p)))
     (cond ((= kind vm:symbol-widetag) 5)
-          ((or (= kind vm:simple-vector-widetag) (= kind vm:simple-bit-vector-widetag) (= kind vm:simple-character-string-widetag)) (shr (field p 8) 1))
+          ((or (sb_lane_tag kind) (= kind vm:simple-vector-widetag) (= kind vm:simple-bit-vector-widetag) (= kind vm:simple-character-string-widetag)) (shr (field p 8) 1))
           (else (shr (ld p) 8)))))
 (defun sb_object_bytes ((p i64)) i64
   (if (sb_headered (sb_tag p))
@@ -90,6 +91,7 @@
 (defun sb_title ((word i64)) i64
   (let* ((k (sb_kind word)))
     (cond ((= k 0) (addr "pair")) ((= k vm:symbol-widetag) (addr "sym")) ((= k vm:value-cell-widetag) (addr "box")) ((= k vm:simple-vector-widetag) (addr "vector")) ((= k vm:simple-bit-vector-widetag) (addr "bits"))
+          ((sb_lane_tag k) (addr "numeric-data"))
           ((= k vm:ratio-widetag) (addr "ratio")) ((= k vm:complex-rational-widetag) (addr "complex")) ((= k vm:simple-character-string-widetag) (addr "text"))
           (else (die (addr "CL object has no string label"))))))
 (defun p_sb_parts ((d i64) (kind i64) (x i64) (y i64)) i64

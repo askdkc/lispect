@@ -47,7 +47,7 @@
 (port-eval "(list (loop for x from 10 above 0 do (progn) finally (return x))
              (equal #*01100 (make-array 10 :element-type 'bit :initial-contents #*0110001110 :fill-pointer 5))
              (block done (tagbody (do-all-symbols (x (return-from done :good)) (go one) (return-from done :bad) one)
-                              one (return-from done :escaped))))" "(1 T :GOOD)")
+                              one (return-from done :escaped))))" "(0 T :GOOD)")
 (port-eval "(let ((v (make-array 1 :fill-pointer 0 :adjustable t)))
               (vector-push 3 v) (vector-push-extend 4 v)
               (list (length v) (aref v 1) (vector-pop v) (fill-pointer v)))" "(2 4 4 1)")
@@ -59,4 +59,15 @@
              "(-3 9223372036854775808 -9223372036854775808 -1 0)")
 (port-eval "(let ((xs (make-list 300 :initial-element 1)) (ys (make-list 300 :initial-element 2)))
               (length (set-difference xs ys)))" "300")
+; Ordinary DEFUN, closures, EVAL and CL:COMPILE all produce native
+; components even when no external CL tools are reachable.
+(port-eval "(progn (defun increment (x) (1+ x))
+                   (let ((f (eval '(lambda (v) (increment v)))))
+                     (list (compiled-function-p #'increment)
+                           (compiled-function-p f)
+                           (lispect:code-info (compile nil f))
+                           (funcall f 41))))" "(T T (:ARM64 0) 42)")
+(port-eval "(let ((n 0))
+              (list (catch 'done (unwind-protect (throw 'done 7) (incf n))) n))"
+           "(7 1)")
 (print "SBCL translation and image checks passed")

@@ -1,0 +1,8 @@
+(let* ((s (float-test-state))
+       (i (cn-infinity "single" true)) (z (two "complex" i (one "single" (iv-num 0)))))
+  (set-at! s 8 (iv-num 64))
+  (assert (= (get (cn-complex-abs s (two "complex" (iv-num 3) (iv-num 4))) 0) "5"))
+  (assert (= (cn-float-bits (cn-complex-abs s z)) 2139095040))
+  (assert (cn-infinite? (cn-log-base s (cn-infinity "single" false) (iv-num 2))))
+  (assert (= (cn-float-bits (cn-fit s (dl-ratio (iv-num 1) (iv-num 3)) "single")) 1051372203))
+  (assert (ci-ok s)))

@@ -528,13 +528,25 @@ test-compat-integers: arm64
 	cmp "$(COMPAT_OUT)/sbcl.out" "$(COMPAT_OUT)/lispect.out"
 
 # Stateful Common Lisp evaluation with shared numeric and value operations.
-CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp compiler/sbcl/lists.lisp compiler/sbcl/compiler.lisp compiler/sbcl/fasl.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
+CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp \
+           compiler/sbcl/cross-char.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp \
+           compiler/sbcl/lists.lisp compiler/sbcl/native.lisp compiler/sbcl/compiler.lisp compiler/sbcl/arm64-fixup.lisp \
+           compiler/sbcl/debug-var-io.lisp compiler/sbcl/debug-api.lisp \
+           compiler/sbcl/fasl.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
            compiler/cl-state.lisp compiler/cl-reader.lisp compiler/cl-eval.lisp \
            compiler/cl-control.lisp compiler/cl-functions.lisp compiler/cl-data.lisp \
-           compiler/cl-objects.lisp compiler/cl-math.lisp compiler/cl-symbols.lisp \
-           compiler/cl-sequences.lisp compiler/cl-format.lisp compiler/cl-files.lisp
+           compiler/cl-objects.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
+           runtime/sbcl/lanes.lisp compiler/sbcl/array.lisp compiler/sbcl/packed-array.lisp compiler/sbcl/function-names.lisp \
+           compiler/sbcl/specializable-array.lisp compiler/sbcl/specializable-api.lisp \
+           compiler/sbcl/structure-ctor.lisp compiler/sbcl/structure-api.lisp \
+           compiler/sbcl/early-extensions.lisp compiler/sbcl/early-api.lisp compiler/sbcl/float-api.lisp \
+           compiler/sbcl/cross-api.lisp compiler/sbcl/bignum-float.lisp compiler/sbcl/cross-float-reader.lisp \
+           compiler/sbcl/cross-float.lisp compiler/sbcl/sxhash.lisp compiler/sbcl/hash-api.lisp \
+           compiler/sbcl/irrat.lisp compiler/sbcl/complex.lisp compiler/cl-math.lisp \
+           compiler/cl-symbols.lisp compiler/cl-sequences.lisp compiler/cl-format.lisp \
+           compiler/cl-files.lisp
 CL_DRIVER = $(ARM_OUT)/cl-driver
-CL_HEAP = compiler/sbcl/arm64.tags runtime/sbcl/objects.lisp runtime/sbcl/gc.lisp runtime/sbcl/code.lisp runtime/sbcl/layout.lisp
+CL_HEAP = compiler/sbcl/arm64.tags runtime/sbcl/objects.lisp runtime/sbcl/gc.lisp runtime/sbcl/code.lisp runtime/sbcl/lanes.lisp runtime/sbcl/layout.lisp runtime/sbcl/packed.lisp runtime/sbcl/division.lisp
 .PHONY: cl-image test-cl-image test-cl-heap ansi-image-report
 cl-image: $(ARM_OUT)/lispect-cl
 $(CL_DRIVER): $(ARM_OUT)/lispect $(SOURCE) compiler/sbcl/driver.lisp compiler/sbcl/link-runtime.lisp compiler/sbcl/arm-args.lisp bootstrap/native.lisp
@@ -677,3 +689,126 @@ sync-validation:
 .PHONY: test-validation-tools
 test-validation-tools: arm64
 	python3 tests/validation_tools.py "$(ARM_OUT)/lispect"
+
+# Focused checks for the pinned SBCL sources. No ANSI suite runs here.
+.PHONY: sbcl-port-map check-sbcl-map test-sbcl-early test-sbcl-host test-sbcl-views bootstrap-sbcl
+SBCL_REV = deb779f4c2a8997a4d7aae4882e95cb90a718215
+sbcl-port-map: $(ARM_OUT)/lispect
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	sed '$$d' $(SOURCE) > "$(SBCL_WORK)/inventory.lisp"; \
+	cat compiler/sbcl/inventory.lisp >> "$(SBCL_WORK)/inventory.lisp"; \
+	$(ARM_OUT)/lispect run "$(SBCL_WORK)/inventory.lisp" "$(SBCL_SOURCE)" compiler/sbcl/ports.lisp-expr > "$(SBCL_WORK)/port-map.tmp"; \
+	mv "$(SBCL_WORK)/port-map.tmp" "$(SBCL_WORK)/port-map.tsv"
+check-sbcl-map: sbcl-port-map
+	cmp docs/sbcl-port-map.tsv "$(SBCL_WORK)/port-map.tsv"
+	cmp compiler/sbcl/COPYING "$(SBCL_SOURCE)/COPYING"
+	cmp compiler/sbcl/CREDITS "$(SBCL_SOURCE)/CREDITS"
+# Function tests use the existing executable. Keep both compiler and
+# image build rules out of the prerequisite graph.
+SBCL_UNIT_CASES = fields words cast arithmetic glue irrat complex magnitude \
+                  ratio traps mask constructors rounding fit early bignum \
+                  frint sxhash crosshash string-hash reader cross-reader cross-arithmetic cross-sqrt \
+                  journal cross-round memo list type-fold type-macros names tree array array-types array-storage array-interval \
+                  packed-lanes packed-integers packed-floats packed-fill fop-floats fop-vector fop-tags fop-record \
+                  fixup-locs debug-string debug-macros arm64-branch arm64-fields fop-integer fop-rational fop-text fop-roundtrip \
+                  xc-octets xc-registry structure-ctor
+SBCL_UNIT_TESTS = $(addprefix test-sbcl-unit-,$(SBCL_UNIT_CASES)) test-sbcl-unit-finite
+.PHONY: $(SBCL_UNIT_TESTS) test-sbcl-float-functions
+test-sbcl-float-functions: test-sbcl-unit-finite
+$(SBCL_UNIT_TESTS): test-sbcl-unit-%:
+	@set -eu; test -x "$(ARM_OUT)/lispect"; \
+	probe=$$(mktemp "$(ARM_OUT)/sbcl-unit.XXXXXXXX"); \
+	trap 'rm -f "$$probe"' EXIT; \
+	awk 'FILENAME ~ /helpers[.]txt$$/ {for(i=1;i<=NF;i++) want[$$i]=1; next} /^\(defun / {keep=($$2 in want)} keep' \
+	  tests/sbcl-unit/helpers.txt $(if $(filter fop-roundtrip,$*),tests/sbcl-unit/fop-helpers.txt) \
+	  $(SOURCE) compiler/cl-state.lisp compiler/sbcl/generated.lisp \
+	  compiler/sbcl/compiler.lisp compiler/sbcl/runtime.lisp compiler/sbcl/characters.lisp \
+	  compiler/cl-reader.lisp compiler/cl-math.lisp compiler/cl-functions.lisp compiler/cl-data.lisp compiler/cl-sequences.lisp \
+	  compiler/sbcl/float-api.lisp compiler/sbcl/cross-api.lisp compiler/sbcl/fasl.lisp compiler/sbcl/fasl-objects.lisp > "$$probe"; \
+	cat $(DIALECT_RUNTIME) runtime/sbcl/lanes.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
+	  compiler/sbcl/bignum-float.lisp compiler/sbcl/cross-float-reader.lisp compiler/sbcl/cross-float.lisp \
+	  compiler/sbcl/sxhash.lisp compiler/sbcl/irrat.lisp compiler/sbcl/complex.lisp \
+	  compiler/sbcl/array.lisp compiler/sbcl/specializable-array.lisp compiler/sbcl/structure-ctor.lisp compiler/sbcl/function-names.lisp compiler/sbcl/early-extensions.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/debug-var-io.lisp compiler/sbcl/arm64-fixup.lisp tests/sbcl-unit/state.lisp \
+	  $(if $(filter finite,$*),tests/sbcl-float.lisp,tests/sbcl-unit/$*.lisp) >> "$$probe"; \
+	"$(ARM_OUT)/lispect" run "$$probe"
+.PHONY: test-sbcl-cross-char test-sbcl-char-order
+test-sbcl-cross-char test-sbcl-char-order: test-sbcl-%:
+	@set -eu; test -x "$(ARM_OUT)/lispect"; \
+	probe=$$(mktemp "$(ARM_OUT)/character.XXXXXXXX"); \
+	trap 'rm -f "$$probe"' EXIT; \
+	awk '/^\(defun / {keep=($$2 ~ /^(iv-num|one|two|add|get|pos|ci-type-error|ci-ok|ci-exit|ci-nil|ci-error|dt-max|dt-min|missing|found|lookup|ci-get|ci-put|ci-find|ci-table|ci-bucket|sp-hmix|sp-code-case|sp-equal-char-code|sp-two-char-equal|sp-char-range|sp-range|sp-field-at|sp-relation|sp-compare-codes|ci-null)$$/)} keep' \
+	  $(SOURCE) compiler/cl-state.lisp compiler/sbcl/generated.lisp compiler/sbcl/characters.lisp > "$$probe"; \
+	cat $(DIALECT_RUNTIME) compiler/sbcl/cross-char.lisp tests/sbcl-$*.lisp >> "$$probe"; \
+	"$(ARM_OUT)/lispect" run "$$probe"
+test-sbcl-early test-sbcl-host test-sbcl-views: cl-image
+	@set -eu; name="$(@:test-sbcl-%=%)"; input="tests/cl-image/$$name.cl"; \
+	mkdir -p "$(SBCL_WORK)"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive --eval '(setq *print-pretty* nil)' --load "$$input" > "$(SBCL_WORK)/$$name.ref"; \
+	$(ARM_OUT)/lispect-cl --require-true "$$input" > "$(SBCL_WORK)/$$name.actual"; \
+	cmp "$(SBCL_WORK)/$$name.ref" "$(SBCL_WORK)/$$name.actual"; \
+	if test "$$name" = early; then \
+	  version=$$($(ARM_OUT)/lispect-cl --require-true tests/cl-image/identity.cl); \
+	  test "lispect $$version" = "$$($(ARM_OUT)/lispect --version)"; \
+	elif test "$$name" = host; then \
+	  answer=$$(printf '%s\n' '(defun inc (x) (1+ x))' '(princ (inc 41))' | $(ARM_OUT)/lispect-cl --require-true --stdin); \
+	  test "$$answer" = 42; \
+	  if printf '%s\n' '(error "host abort")' | $(ARM_OUT)/lispect-cl --stdin 2>"$(SBCL_WORK)/abort.log"; then exit 1; fi; \
+	  grep -q 'host abort' "$(SBCL_WORK)/abort.log"; \
+	fi
+# Upstream make-config.sh runs clean.sh. Keep each attempt in an isolated
+# clone, including its executable, log and configuration for diagnosis.
+bootstrap-sbcl: cl-image
+	@set -eu; test "$$(git -C "$(SBCL_SOURCE)" rev-parse HEAD)" = "$(SBCL_REV)"; \
+	mkdir -p "$(SBCL_WORK)"; run=$$(mktemp -d "$(abspath $(SBCL_WORK))/host.XXXXXXXX"); \
+	echo "Build log $$run/build.log"; \
+	git -c advice.detachedHead=false clone -q --no-local "$(abspath $(SBCL_SOURCE))" "$$run/src"; \
+	test "$$(git -C "$$run/src" rev-parse HEAD)" = "$(SBCL_REV)"; \
+	cp "$(ARM_OUT)/lispect-cl" "$$run/lispect-cl"; \
+	cd "$$run/src"; \
+	sh make.sh --prefix="$$run/prefix" --xc-host="$$run/lispect-cl --stdin --trace" >"$$run/build.log" 2>&1 || \
+	  { rc=$$?; tail -n 12 "$$run/build.log"; exit "$$rc"; }; \
+	test -s output/sbcl.core && test -x src/runtime/sbcl
+
+.PHONY: test-sbcl-ucd
+test-sbcl-ucd: $(SBCL_TOOL) cl-image
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	probe="$(SBCL_WORK)/ucd-probe.lisp"; \
+	$(SBCL_TOOL) --defuns "$(SBCL_SOURCE)/tools-for-build/ucd.lisp" \
+	  split-string parse-codepoints parse-codepoint-range ordered-ranges-member unallocated-bidi-class hash-misc > "$$probe"; \
+	cat tests/cl-image/ucd.cl >> "$$probe"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive --eval '(setq *print-pretty* nil)' --load "$$probe" > "$$probe.ref"; \
+	$(ARM_OUT)/lispect-cl --require-true "$$probe" > "$$probe.actual"; \
+	cmp "$$probe.ref" "$$probe.actual"
+
+.PHONY: test-sbcl-exports
+test-sbcl-exports: cl-image
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	form='(do-external-symbols (s :cl) (write-line (symbol-name s)))'; \
+	sbcl --noinform --no-userinit --no-sysinit --non-interactive --eval "$$form" > "$(SBCL_WORK)/exports.sbcl"; \
+	printf '%s\n' "$$form" | $(ARM_OUT)/lispect-cl --stdin > "$(SBCL_WORK)/exports.lp"; \
+	LC_ALL=C sort "$(SBCL_WORK)/exports.sbcl" > "$(SBCL_WORK)/exports.ref"; \
+	LC_ALL=C sort "$(SBCL_WORK)/exports.lp" > "$(SBCL_WORK)/exports.actual"; \
+	test "$$(wc -l < "$(SBCL_WORK)/exports.actual")" -eq 978; \
+	cmp "$(SBCL_WORK)/exports.ref" "$(SBCL_WORK)/exports.actual"
+
+.PHONY: test-sbcl-hash
+test-sbcl-hash: $(SBCL_TOOL) cl-image
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	probe="$(SBCL_WORK)/hash-probe.lisp"; \
+	$(SBCL_TOOL) --defuns "$(SBCL_SOURCE)/tools-for-build/ucd.lisp" hash-misc > "$$probe"; \
+	cat tests/cl-image/hash-misc.cl >> "$$probe"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive --load "$$probe" > "$$probe.ref"; \
+	$(ARM_OUT)/lispect-cl --step-limit=30000 --require-true "$$probe" > "$$probe.actual"; \
+	cmp "$$probe.ref" "$$probe.actual"
+
+.PHONY: test-sbcl-decomposition
+test-sbcl-decomposition: $(SBCL_TOOL) cl-image
+	@set -eu; mkdir -p "$(SBCL_WORK)"; \
+	probe="$(SBCL_WORK)/decomposition-probe.lisp"; \
+	cat tests/cl-image/decomposition.cl > "$$probe"; \
+	$(SBCL_TOOL) --defuns "$(SBCL_SOURCE)/tools-for-build/ucd.lisp" \
+	  hash-misc expand-decomposition fixup-decompositions >> "$$probe"; \
+	cat tests/cl-image/decomposition-check.cl >> "$$probe"; \
+	sbcl --noinform --no-sysinit --no-userinit --non-interactive --load "$$probe" > "$$probe.ref"; \
+	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --step-limit=10000 --require-true "$$probe" > "$$probe.actual"; \
+	cmp "$$probe.ref" "$$probe.actual"

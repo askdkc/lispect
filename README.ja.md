@@ -99,7 +99,7 @@ target/squares-el
 実行中にファイルやマクロを読み込む場合は、[Common Lisp の実行環境](docs/cl-image.md)を使えます。
 `make cl-image` でビルドし、`target/arm64/lispect-cl tests/cl-image/start.cl` で動作を確認できます。
 [SBCL の一部を移植](docs/sbcl-port.md)し、世代別 GC と実行中の ARM64 コンパイルに対応しました。
-一部の式は引き続きインタープリターで評価します。
+`eval` で受け取った式や、一部の制御構文の本体は実行時にコンパイルします。未対応の機能はエラーになります。
 `make sbcl-program` で、対応するプログラムを ARM64 実行ファイルに変換できます。
 [ANSI 試験の合否と実行時間の比較](bench/sbcl/README.md)に未対応の範囲と計測条件を記載しました。
 

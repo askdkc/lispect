@@ -1,0 +1,7 @@
+(let* ((s (float-test-state)) (x (one "single" (iv-num -7))) (y (iv-num 2))
+       (args (two "args" x y))
+       (a (xc-calculate s "floor" args x y))
+       (b (xc-calculate s "ftruncate" args x y)))
+  (assert (and (= (get a 0) "-4") (= (get (at a 1) 0) "1")))
+  (assert (and (= (get (at b 0) 0) "-3") (= (get (at b 1) 0) "-1")))
+  (assert (ci-ok s)))

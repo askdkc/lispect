@@ -1,0 +1,8 @@
+(assert (= (shx-from-fixnum-bits (shx-fmix64 42)) -4574464593696314138))
+(assert (= (shx-positive (shx-fmix64 42)) 74442849462147532))
+(assert (= (shx-plus-mod-fixnum 4611686018427387903 1) -4611686018427387904))
+(assert (= (shx-plus-mod-fixnum -4611686018427387904 -4611686018427387904) 0))
+(assert (= (shx-plus-mod-fixnum -1 -4611686018427387904) 4611686018427387903))
+(assert (= (shx-descriptor (iv-num -1)) 4294967295))
+(assert (= (shx-descriptor (one "char" (node "A"))) 8360))
+(assert (= (shx-cross-number (node "4611686018427387904")) 2713279008738835421))

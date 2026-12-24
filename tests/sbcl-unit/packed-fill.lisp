@@ -1,0 +1,8 @@
+(let ((pattern (sb_lane_repeat 8 -1)))
+  (assert (= pattern -1))
+  (assert (= (sb_lane_fill_word 189 9 0 pattern 0) -1))
+  (assert (= (sb_lane_fill_word 189 9 1 pattern 0) 255)))
+(assert (= (sb_lane_repeat 2 1) 6148914691236517205))
+(assert (= (sb_lane_fill_word 221 4 6 -7 13) -7))
+(assert (= (sb_lane_fill_word 221 4 7 -7 13) 13))
+(assert (= (sb_lane_words 221 4) 8))

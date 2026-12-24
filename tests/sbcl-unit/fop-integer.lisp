@@ -1,0 +1,13 @@
+(defun check-nf-int ((num str) (op str)) unit
+  (let ((r (nf-dump-exact (node num))))
+    (assert (= (get r 0) op))
+    (assert (= (tag (nf-load-exact r)) num))))
+(check-nf-int "-1" "40")
+(check-nf-int "2" "39")
+(check-nf-int "-128" "35")
+(check-nf-int "128" "34")
+(check-nf-int "-9223372036854775808" "34")
+(check-nf-int "9223372036854775808" "36")
+(check-nf-int "-18446744073709551616" "36")
+(assert (not (found (nf-load-exact (one "numeric-fop" (iv-num 70))))))
+(assert (not (found (nf-load-exact (two "numeric-fop" (iv-num 36) (iv-num 255))))))
