@@ -83,9 +83,12 @@
          (common (read-file "compiler/dialect-common.lisp"))
          (rest (slice common (anchor common "(defun dl-random-state ") (bytes common))))
     (unless (= (slice src end (bytes src)) "(main)\n") (error "unexpected compiler trailer"))
-    ; Keep the compiler and dialect helpers in the 4 MiB image. The
-    ; reasoning, command-line and validation entry points belong to Lispect.
-    (print (sb-image-arm64 (slice src 0 (anchor src "; END DIALECTS"))))
+    ; Keep only the REPL serialization and string helpers used by the
+    ; compiler and dialects. The interactive REPL would overflow the 4 MiB image.
+    (print (sb-image-arm64 (slice src 0 (anchor src "(defun repl-flag "))))
+    (print (slice src (anchor src "(defun repl-trim ") (anchor src "(defun repl-commands ")))
+    (print (slice src (anchor src "(defun repl-contains ") (anchor src "(defun repl-redraw ")))
+    (print (slice src (anchor src "; END REPL") (anchor src "; END DIALECTS")))
     (print (slice runtime 0 (anchor runtime "(defun dl-pair ")))
     (print "(defun dl-pair ((x node) (y node)) node (sb-cons-raw x y))")
     (print (slice runtime (anchor runtime "(defun dl-part ") (bytes runtime)))
