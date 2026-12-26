@@ -600,6 +600,7 @@
     (push! s (ci-table 31)) ; 48 function name syntax checkers
     (put s "") ; 49 optional trusted build directory
     (push! s (missing)) ; 50 active compilation unit
+    (put s "") ; 51 optional retry point before a disk source read
     (let ((cl (ci-new-pkg s "common-lisp")) (user (ci-new-pkg s "common-lisp-user")))
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)

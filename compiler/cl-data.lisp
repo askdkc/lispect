@@ -9,6 +9,7 @@
       (add vs (node (slice b i (+ i 1)))))))
 (defun ca-byte ((b i64)) i64 (if (>= b 97) (- b 87) (- b 48)))
 (defun ca-source ((s node) (path str)) str
+  (when (and (/= (get s 51) "") (= path (get s 51))) (cp-retry-source s path))
   (let* ((cmd (add (add (two "/usr/bin/od" (node "-An") (node "-v")) (node "-tx1")) (node path)))
          (reply (run-process cmd "")) (raw (get reply 0)) (out (node "")) (alphabet (at s 19)))
     (unless (= (tag reply) "0") (ci-error s "file-error" path) (progn0))

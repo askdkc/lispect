@@ -37,12 +37,13 @@
          (calls (if timer " (bench-ns bench_ns i64)" ""))
          (checks (if timer " (bench-ns p_bench_ns i64)" ""))
          (src (splice-at compiler "p_console p_location\")"
-                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_divide" (cat names "\")"))))
+                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_divide p_sb_attempt" (cat names "\")"))))
          (a (splice-at src "(diagnostic-at location unit str i64 bool)"
             (cat "(diagnostic-at location unit str i64 bool)
              (sb-cons-raw sb_cons node node node) (sb-vector-raw sb_vector node node)
              (sb-cell-raw sb_cell node node) (sb-symbol-raw sb_symbol node node node)
              (sb-symbol-name-raw sb_symbol_name node node) (sb-measure-raw sb_measure i64 node bool) (sb-clock-raw sb_clock i64 i64) (sb-divide-raw sb_divide node str str)
+             (sb-attempt-raw sb_attempt i64)
              (sb-gc-raw sb_gc unit bool) (sb-stat-raw sb_stat i64 i64) (sb-kind-raw sb_kind i64 node)
              (sb-string-raw sb_string node str) (sb-bits-raw sb_bits node node)
              (sb-packed-raw sb_packed node i64 i64 i64 i64)
@@ -55,6 +56,7 @@
              (sb-cons-raw p_sb_cons node node node) (sb-vector-raw p_sb_vector node node)
              (sb-cell-raw p_sb_cell node node) (sb-symbol-raw p_sb_symbol node node node)
              (sb-symbol-name-raw p_sb_symbol_name node node) (sb-measure-raw p_sb_measure i64 node bool) (sb-clock-raw p_sb_clock i64 i64) (sb-divide-raw p_sb_divide node str str)
+             (sb-attempt-raw p_sb_attempt i64)
              (sb-gc-raw p_sb_gc unit bool) (sb-stat-raw p_sb_stat i64 i64) (sb-kind-raw p_sb_kind i64 node)
              (sb-string-raw p_sb_string node str) (sb-bits-raw p_sb_bits node node)
              (sb-packed-raw p_sb_packed node i64 i64 i64 i64)

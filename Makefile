@@ -567,6 +567,7 @@ test-cl-heap: $(CL_DRIVER) $(CL_HEAP) tests/cl-heap.lisp
 	"$(CL_DRIVER)" build "$$work" tests/cl-heap.lisp; \
 	"$$work/first"; LISPECT_GC_STRESS=1 "$$work/first"
 test-cl-image: cl-image test-cl-heap
+	sh tests/cl-image/retry-source.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/static-capacity.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect" "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/private-depth.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect"
 	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"

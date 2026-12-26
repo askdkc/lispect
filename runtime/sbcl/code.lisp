@@ -33,3 +33,13 @@
       (transfer (item frame 1) pool)
       (invoke d frame 0 (services) (field o 88))
       (leave frame))))
+
+; Single-threaded CL image only. Keep the original stack, heap and RX
+; mappings untouched while one child runs the rest of the invocation.
+(defun p_sb_attempt ((d i64)) i64
+  (flush_output)
+  (let* ((pid (sys_fork)))
+    (if (= pid 0) (number_out d -1)
+      (let* ((status (wait_child pid)))
+        (when (= status 0) (sys_exit 0))
+        (number_out d status)))))
