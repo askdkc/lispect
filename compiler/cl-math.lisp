@@ -104,11 +104,12 @@
            (if (= (size seq) 1) (at seq 0) (ci-wrong s "character designator" x "character"))))
         (else (ci-wrong s "character designator" x "character"))))
 (defun cn-character ((s node) (op str) (x node)) node
-  (cond ((= op "name-char") (ca-char-scalar s (iv-num (cs-code s (ci-name x)))))
+  (cond ((= op "name-char") (ca-char-scalar s (iv-num (cs-code s (get (sp-text s x) 0)))))
         ((/= (tag x) "char") (ci-type-error s op))
         ((= op "char-name")
          (let ((code (pos (dl-char-code x))) (names (at s 26)))
-           (if (and (>= code 0) (< code (size names)) (found (at names code))) (dl-text (get names code)) (ci-nil))))
+           (if (and (>= code 0) (< code (size names)) (found (at names code))) (dl-text (get names code))
+             (dl-text (cat "U" (ct-base-digits (iv-num code) 16 false "" 1))))))
         (else (one "char" (node (if (= op "char-downcase") (lower (get x 0)) (dialect-upper (get x 0))))))))
 ; Newton descent from a decimal power strictly above the integer root.
 ; Stop at the first nondecreasing update, preserving the floor invariant.

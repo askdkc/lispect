@@ -93,9 +93,9 @@
   (let ((index (pos (at reader 2))))
     (if (and (cf-structure-instance? s object (get reader 1))
              (> index 0) (< index (size object)))
-      (if (cf-structure-readonly? s (get reader 1) (- index 1) 0)
+      (if (cf-structure-readonly? s (get reader 1) (- index 1))
         (ci-error s "undefined-function" "read-only structure slot")
-        (progn (set-at! object index value) value))
+        (sd-store s object index value))
       (ci-type-error s (get reader 1)))))
 (defun co-write ((s node) (env node) (place node) (v node)) node
   (cond ((not (ci-ok s)) (ci-nil))

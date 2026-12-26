@@ -529,7 +529,7 @@ test-compat-integers: arm64
 
 # Stateful Common Lisp evaluation with shared numeric and value operations.
 CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl/host.lisp \
-           compiler/sbcl/cross-char.lisp compiler/sbcl/characters.lisp compiler/sbcl/streams.lisp \
+           compiler/sbcl/cross-char.lisp compiler/sbcl/characters.lisp compiler/sbcl/character-names.lisp compiler/sbcl/streams.lisp \
            compiler/sbcl/lists.lisp compiler/sbcl/native.lisp compiler/sbcl/compiler.lisp compiler/sbcl/arm64-fixup.lisp \
            compiler/sbcl/debug-var-io.lisp compiler/sbcl/debug-api.lisp \
            compiler/sbcl/fasl.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
@@ -538,7 +538,8 @@ CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl
            compiler/cl-objects.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
            runtime/sbcl/lanes.lisp compiler/sbcl/array.lisp compiler/sbcl/packed-array.lisp compiler/sbcl/function-names.lisp \
            compiler/sbcl/specializable-array.lisp compiler/sbcl/specializable-api.lisp \
-           compiler/sbcl/structure-ctor.lisp compiler/sbcl/structure-api.lisp \
+           compiler/sbcl/structure-ctor.lisp compiler/sbcl/numeric-type.lisp compiler/sbcl/raw-slots.lisp compiler/sbcl/sharpm.lisp \
+           compiler/sbcl/structure-fields.lisp compiler/sbcl/structure-io.lisp compiler/sbcl/structure-storage.lisp compiler/sbcl/instance.lisp compiler/sbcl/structure-api.lisp \
            compiler/sbcl/early-extensions.lisp compiler/sbcl/early-api.lisp compiler/sbcl/float-api.lisp \
            compiler/sbcl/cross-api.lisp compiler/sbcl/bignum-float.lisp compiler/sbcl/cross-float-reader.lisp \
            compiler/sbcl/cross-float.lisp compiler/sbcl/sxhash.lisp compiler/sbcl/hash-api.lisp \
@@ -777,7 +778,7 @@ SBCL_UNIT_CASES = fields words cast arithmetic glue irrat complex magnitude \
                   journal cross-round memo list type-fold type-macros names tree array array-types array-storage array-interval \
                   packed-lanes packed-integers packed-floats packed-fill fop-floats fop-vector fop-tags fop-record \
                   fixup-locs debug-string debug-macros arm64-branch arm64-fields fop-integer fop-rational fop-text fop-roundtrip \
-                  xc-octets xc-registry structure-ctor
+                  xc-octets xc-registry structure-ctor raw-layout raw-slots numeric-type sharp-reader
 SBCL_UNIT_TESTS = $(addprefix test-sbcl-unit-,$(SBCL_UNIT_CASES)) test-sbcl-unit-finite
 .PHONY: $(SBCL_UNIT_TESTS) test-sbcl-float-functions
 test-sbcl-float-functions: test-sbcl-unit-finite
@@ -787,6 +788,7 @@ $(SBCL_UNIT_TESTS): test-sbcl-unit-%:
 	trap 'rm -f "$$probe"' EXIT; \
 	awk 'FILENAME ~ /helpers[.]txt$$/ {for(i=1;i<=NF;i++) want[$$i]=1; next} /^\(defun / {keep=($$2 in want)} keep' \
 	  tests/sbcl-unit/helpers.txt $(if $(filter fop-roundtrip,$*),tests/sbcl-unit/fop-helpers.txt) \
+	  $(if $(filter raw-slots,$*),tests/sbcl-unit/raw-helpers.txt) $(if $(filter sharp-reader,$*),tests/sbcl-unit/sharp-helpers.txt) \
 	  $(SOURCE) compiler/cl-state.lisp compiler/sbcl/generated.lisp \
 	  compiler/sbcl/compiler.lisp compiler/sbcl/runtime.lisp compiler/sbcl/characters.lisp \
 	  compiler/cl-reader.lisp compiler/cl-math.lisp compiler/cl-functions.lisp compiler/cl-data.lisp compiler/cl-sequences.lisp \
@@ -794,7 +796,11 @@ $(SBCL_UNIT_TESTS): test-sbcl-unit-%:
 	cat $(DIALECT_RUNTIME) runtime/sbcl/lanes.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
 	  compiler/sbcl/bignum-float.lisp compiler/sbcl/cross-float-reader.lisp compiler/sbcl/cross-float.lisp \
 	  compiler/sbcl/sxhash.lisp compiler/sbcl/irrat.lisp compiler/sbcl/complex.lisp \
-	  compiler/sbcl/array.lisp compiler/sbcl/specializable-array.lisp compiler/sbcl/structure-ctor.lisp compiler/sbcl/function-names.lisp compiler/sbcl/early-extensions.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/debug-var-io.lisp compiler/sbcl/arm64-fixup.lisp tests/sbcl-unit/state.lisp \
+	  compiler/sbcl/array.lisp compiler/sbcl/specializable-array.lisp compiler/sbcl/structure-ctor.lisp \
+	  $(if $(filter raw-layout raw-slots numeric-type,$*),compiler/sbcl/numeric-type.lisp compiler/sbcl/raw-slots.lisp) \
+	  compiler/sbcl/function-names.lisp compiler/sbcl/early-extensions.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/debug-var-io.lisp compiler/sbcl/arm64-fixup.lisp tests/sbcl-unit/state.lisp \
+	  $(if $(filter sharp-reader,$*),compiler/sbcl/sharpm.lisp compiler/sbcl/character-names.lisp) \
+	  $(if $(filter raw-slots,$*),compiler/sbcl/structure-fields.lisp compiler/sbcl/structure-io.lisp compiler/sbcl/structure-storage.lisp compiler/sbcl/instance.lisp) \
 	  $(if $(filter finite,$*),tests/sbcl-float.lisp,tests/sbcl-unit/$*.lisp) >> "$$probe"; \
 	"$(ARM_OUT)/lispect" run "$$probe"
 .PHONY: test-sbcl-cross-char test-sbcl-char-order

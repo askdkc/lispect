@@ -1,61 +1,13 @@
 ; Function cells installed in the COMMON-LISP package at image creation.
- ; An omitted or * bound is unbounded. A singleton list specifies
-; an exclusive endpoint. Compare actual integers without narrowing.
-(defun cf-integer-bound? ((v node) (bound node) (lower bool)) bool
-  (cond ((= (ci-name bound) "*") true)
-        ((dl-number? bound) (if lower (>= (dl-cmp v bound) 0) (<= (dl-cmp v bound) 0)))
-        ((and (ci-pair bound) (ci-null (ci-cdr bound)) (dl-number? (ci-car bound)))
-         (if lower (> (dl-cmp v (ci-car bound)) 0) (< (dl-cmp v (ci-car bound)) 0)))
-        (else false)))
-(defun cf-integer-range? ((v node) (args node)) bool
-  (and (dl-number? v)
-       (or (ci-null args) (cf-integer-bound? v (ci-car args) true))
-       (or (ci-null (ci-cdr args)) (cf-integer-bound? v (ci-first args 1) false))
-       (ci-null (ci-cdr (ci-cdr args)))))
- ; Floating intervals accept float endpoints and exclusive singleton bounds.
-(defun cf-float-bound? ((v node) (bound node) (lower bool)) bool
-  (cond ((= (ci-name bound) "*") true)
-        ((dl-float? bound) (cn-bound? v bound lower true))
-        ((and (ci-pair bound) (ci-null (ci-cdr bound)) (dl-float? (ci-car bound)))
-         (cn-bound? v (ci-car bound) lower false))
-        (else false)))
-(defun cf-float-range? ((v node) (args node)) bool
-  (and (dl-float? v)
-       (or (ci-null args) (cf-float-bound? v (ci-car args) true))
-       (or (ci-null (ci-cdr args)) (cf-float-bound? v (ci-first args 1) false))
-       (ci-null (ci-cdr (ci-cdr args)))))
-(defun cf-real-bound? ((v node) (bound node) (lower bool)) bool
-  (cond ((= (ci-name bound) "*") true)
-        ((dl-real? bound) (cn-bound? v bound lower true))
-        ((and (ci-pair bound) (ci-null (ci-cdr bound)) (dl-real? (ci-car bound)))
-         (cn-bound? v (ci-car bound) lower false))
-        (else false)))
-(defun cf-real-range? ((v node) (args node)) bool
-  (and (dl-real? v)
-       (or (ci-null args) (cf-real-bound? v (ci-car args) true))
-       (or (ci-null (ci-cdr args)) (cf-real-bound? v (ci-first args 1) false))
-       (ci-null (ci-cdr (ci-cdr args)))))
-; RATIONAL intervals share numeric comparisons with REAL but only accept
-; rational values and rational endpoints (including exclusive bounds).
-(defun cf-rational-bound? ((v node) (bound node) (lower bool)) bool
-  (cond ((= (ci-name bound) "*") true)
-        ((dl-rational? bound) (cn-bound? v bound lower true))
-        ((and (ci-pair bound) (ci-null (ci-cdr bound)) (dl-rational? (ci-car bound)))
-         (cn-bound? v (ci-car bound) lower false))
-        (else false)))
-(defun cf-rational-range? ((v node) (args node)) bool
-  (and (dl-rational? v)
-       (or (ci-null args) (cf-rational-bound? v (ci-car args) true))
-       (or (ci-null (ci-cdr args)) (cf-rational-bound? v (ci-first args 1) false))
-       (ci-null (ci-cdr (ci-cdr args)))))
 (defun cf-list-type ((s node) (v node) (ty node)) bool
   (let ((name (ci-name (ci-car ty))) (args (ci-cdr ty)))
     (cond ((ci-has " array simple-array simple-vector vector string simple-string bit-vector simple-bit-vector simple-base-string base-string " name)
            (cq-typed s v name args))
-          ((= name "integer") (cf-integer-range? v args))
-          ((= name "float") (cf-float-range? v args))
-          ((= name "real") (cf-real-range? v args))
-          ((= name "rational") (cf-rational-range? v args))
+          ((ci-has " integer rational real float short-float single-float double-float long-float " name)
+           (st-interval? v name args))
+          ((= name "complex") (st-complex? v args))
+          ((= name "mod") (and (dl-number? v) (not (dl-neg? (tag v))) (dl-number? (ci-car args))
+                               (ci-null (ci-cdr args)) (< (dl-cmp v (ci-car args)) 0)))
           ((or (= name "unsigned-byte") (= name "signed-byte"))
            (let ((limit (ci-car args)))
              (and (dl-number? v)
@@ -158,6 +110,8 @@
           ((= t "readtable") (= k "readtable"))
           ((= (ci-key ty) "lispect-sb::pprint-dispatch-table") (= k "pprint-dispatch-table"))
           ((= t "integer") (dl-number? x))
+          ((ci-has " sb-ext::word sb-ext::signed-word sb-kernel::complex-single-float sb-kernel::complex-double-float " (ci-key ty))
+           (sa-element-fits? (sa-storage-kind (sr-kind ty)) x))
           ((= (ci-key ty) "sb-kernel::single-float-exponent") (cn-exponent-type? x "single" false))
           ((= (ci-key ty) "sb-kernel::double-float-exponent") (cn-exponent-type? x "double" false))
           ((= (ci-key ty) "sb-kernel::single-float-int-exponent") (cn-exponent-type? x "single" true))
@@ -224,29 +178,15 @@
   (or (= key "structure-object") (found (cf-structure-info s key))))
 (defun cf-structure-type-subset? ((s node) (from str) (to str)) bool
   (or (= to "structure-object") (cf-structure-subtype s from to 0)))
-(defun cf-structure-readonly? ((s node) (key str) (index i64) (depth i64)) bool
-  (let* ((info (cf-structure-info s key)) (field (at (at info 1) index))
-         (options (ci-pack s (ci-cdr (ci-cdr field)))) (parent (get info 0)))
-    (and (found info) (< depth 64)
-         (or (dl-truth (ci-opt options 0 "read-only" (ci-nil)))
-             (and (/= parent "") (< index (size (at (cf-structure-info s parent) 1)))
-                  (cf-structure-readonly? s parent index (+ depth 1)))))))
+(defun cf-structure-readonly? ((s node) (key str) (index i64)) bool
+  (let ((info (cf-structure-info s key)))
+    (and (found info) (< index (size (at info 1))) (sd-readonly? s (at (at info 1) index)))))
 (defun cf-structure-option ((options node) (name str)) node
   (fold (i 0 (size options)) (v (missing))
     (let ((x (at options i)))
       (if (= (ci-kw (if (ci-pair x) (ci-car x) x)) name) x v))))
 (defun cf-field-name ((x node)) str
   (ci-name (if (ci-pair x) (ci-car x) x)))
-(defun cf-structure-fields ((s node) (parent node) (overrides node) (slots node)) node
-  (let ((fields (node "fields")))
-    (when (found parent)
-      (each (at parent 1) (lambda ((field node)) unit
-        (let ((replacement (fold (i 0 (size overrides)) (v field)
-                            (if (= (cf-field-name (at overrides i)) (cf-field-name field))
-                              (at overrides i) v))))
-          (push! fields replacement)))))
-    (each slots (lambda ((field node)) unit (push! fields field)))
-    fields))
 (defun cf-structure-fn ((s node) (pkg node) (name str) (value node)) unit
   (ci-put (at s 1) (ci-key (ci-intern pkg name)) value) (progn0))
 (defun cf-structure-named-op ((s node) (pkg node) (options node) (option str) (default str) (value node)) unit
@@ -261,35 +201,39 @@
          (parent-key (if (found include) (ci-key (ci-first include 1)) ""))
          (parent (cf-structure-info s parent-key))
          (fields (cf-structure-fields s parent (ci-pack s (ci-cdr (ci-cdr include))) (ci-pack s (if (= (tag (ci-car slots)) "text") (ci-cdr slots) slots))))
+         (ctors (sd-ctors s options (lambda () node (ci-intern pkg (cat "make-" n)))))
          (prefix (cf-structure-option options "conc-name")) (key (node (ci-key name)))
          (accessor-prefix (if (found prefix) (if (ci-null (ci-first prefix 1)) "" (ci-name (ci-first prefix 1))) (cat n "-"))))
     (when (and (found include) (not (found parent))) (ci-error s "error" "unknown DEFSTRUCT parent") (progn0))
     (when (ci-ok s)
       (ci-put (at s 21) (cat "type:" (tag key)) name)
-      (ci-put (at s 21) (cat "structure:" (tag key)) (two "structure-info" (node parent-key) fields))
+      (let ((info (two "structure-info" (node parent-key) fields)))
+        (push! info (sd-layout s parent fields))
+        (push! info (sd-default-ctor ctors))
+        (ci-put (at s 21) (cat "structure:" (tag key)) info))
       (unless (found (ci-get (at s 20) (tag key)))
         (ci-put (at s 20) (tag key) (two "class" key name)) (progn0))
-      (cf-structure-constructors s env pkg name fields options)
+      (cf-structure-constructors s env name fields ctors)
       (cf-structure-named-op s pkg options "copier" (cat "copy-" n) (two "structure-op" (node "copy") key))
       (cf-structure-named-op s pkg options "predicate" (cat n "-p") (two "structure-op" (node "p") key))
       (fold (i 0 (size fields)) (dummy 0)
         (cf-structure-fn s pkg (cat accessor-prefix (cf-field-name (at fields i)))
           (add (two "structure-op" (node "get") key) (iv-num (+ 1 i)))) 0))
     name))
- ; SBCL src/code/target-defstruct.lisp COPY-STRUCTURE: fresh instance,
-; identical type and EQL slot values. The node copy is shallow.
+; SBCL src/code/target-defstruct.lisp COPY-STRUCTURE returns a fresh instance.
+; Tagged values stay shared. Raw words belong to the new instance.
 (defun cf-copy-structure ((s node) (args node)) node
   (cond ((/= (size args) 1) (ci-bad s "copy-structure"))
         ((/= (tag (at args 0)) "struct")
          (ci-wrong s "copy-structure" (at args 0) "structure-object"))
-        (else (copy (at args 0)))))
+        (else (sd-copy (at args 0)))))
 (defun cf-structure-op ((s node) (f node) (args node)) node
   (let* ((op (get f 0)) (v (ci-arg args 0)) (ok (cf-structure-instance? s v (get f 1))))
     (cond ((/= (size args) 1) (ci-bad s op))
           ((= op "p") (dl-bool ok))
-          ((not ok) (ci-type-error s (get f 1))) ((= op "copy") (copy v))
+          ((not ok) (ci-type-error s (get f 1))) ((= op "copy") (sd-copy v))
           ((< (pos (at f 2)) (size v))
-           (let ((value (at v (pos (at f 2)))))
+           (let ((value (sd-value v (pos (at f 2)))))
              (if (= (tag value) "unbound-definition") (ci-error s "unbound-slot" "uninitialized structure slot") value)))
           (else (ci-type-error s "slot")))))
 ; src/code/target-sxhash.lisp %SXHASH. Four cons levels bound
@@ -1343,7 +1287,7 @@
           ((ci-has " long-float double-float " a) "double-float")
           ((or (= a "float") (= a "real")) a)
           ((and (ci-pair x) (cf-real-nonempty-type? x)) "rational")
-          ((and (ci-pair x) (ci-has " short-float single-float long-float double-float float " (ci-key (ci-car x)))
+          ((and (ci-pair x) (ci-has " integer rational short-float single-float long-float double-float float " (ci-key (ci-car x)))
                 (ci-pair (ci-cdr x)) (ci-pair (ci-cdr (ci-cdr x))) (ci-null (ci-cdr (ci-cdr (ci-cdr x))))
                 (cf-nonempty-component-interval? (ci-first x 1) (ci-first x 2)))
            (cf-complex-part-kind (ci-car x)))
@@ -1498,6 +1442,8 @@
       ((= family "type-expander") (if (= n 2) (se-expand-type s (get entry 0) x) (ci-bad s op)))
       ((= family "function-name") (se-name-call s env (get entry 0) n x y))
       ((= family "early-extension") (se-call s env (get entry 0) n x y z))
+      ((= family "instance-expander") (if (= n 2) (si-expand s (get entry 0) x) (ci-bad s op)))
+      ((= family "instance") (si-call s entry n x y z))
       ((= family "structure-allocator") (sd-allocate s args x))
       ((= family "debug-io") (dv-dispatch s (get entry 0) n x y z))
       ((= family "debug-expander") (if (= n 2) (dv-expand s (get entry 0) x) (ci-bad s op)))
@@ -1798,6 +1744,7 @@
   (shx-install s)
   (xc-install s)
   (se-install s)
+  (si-install s)
   (cf-register s "structure-allocator" "lispect-sb::%make-structure-instance")
   (dv-install s)
   (cg-install-documentation s)

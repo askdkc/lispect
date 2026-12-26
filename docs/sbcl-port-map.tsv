@@ -391,7 +391,7 @@ src/code/defbangtype.lisp	未移植	-	未検証	-	-
 src/code/defmacro.lisp	未移植	-	未検証	-	-
 src/code/defpackage.lisp	未移植	-	未検証	-	-
 src/code/defsetfs.lisp	部分移植	compiler/cl-control.lisp	動作検証済み	tests/cl-image/the-place.cl	THE generalized place forwards its underlying place without evaluating the type form. SETF/PSETF, INCF, SHIFTF/ROTATEF, multiple values, symbol macros and REMF tested under portable diagnostic and reference SBCL. Native target build unverified
-src/code/defstruct.lisp	部分移植	compiler/sbcl/structure-ctor.lisp	動作検証済み	tests/sbcl-unit/structure-ctor.lisp	BOA slot defaults, aliased keys, supplied-p and auxiliary bindings. Native constructor integration pending. Slot stores in compiler/sbcl/compiler.lisp
+src/code/defstruct.lisp	部分移植	compiler/sbcl/structure-ctor.lisp	動作検証済み	tests/sbcl-unit/structure-ctor.lisp	BOA lambda lists, keyword constructor selection, included defaults and field validation in structure-fields.lisp, ARM64 DSD offsets and bitmaps in raw-slots.lisp. See raw-layout and raw-slots units. Full image integration pending
 src/code/deftype.lisp	未移植	-	未検証	-	-
 src/code/deftypes-for-target.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/ratio.lisp	Six target exponent and significand range predicates
 src/code/describe-policy.lisp	未移植	-	未検証	-	-
@@ -404,7 +404,7 @@ src/code/early-extensions.lisp	部分移植	compiler/sbcl/early-extensions.lisp	
 src/code/early-full-eval.lisp	未移植	-	未検証	-	-
 src/code/early-package.lisp	未移植	-	未検証	-	-
 src/code/early-pprint.lisp	未移植	-	未検証	-	-
-src/code/early-raw-slots.lisp	未移植	-	未検証	-	-
+src/code/early-raw-slots.lisp	部分移植	compiler/sbcl/raw-slots.lisp	動作検証済み	tests/sbcl-unit/raw-layout.lisp	ARM64 word, signed word, four float and complex kinds, offsets, signed layout bitmap and iteration form in instance.lisp. Macro registration and heap integration pending
 src/code/early-step.lisp	未移植	-	未検証	-	-
 src/code/early-time.lisp	移植済み	compiler/sbcl/convert.lisp	動作検証済み	tests/cl-image/early.cl	Both ARM64 constants, including the universal-time epoch
 src/code/error-error.lisp	未移植	-	未検証	-	-
@@ -506,7 +506,7 @@ src/code/setf-funs.lisp	未移植	-	未検証	-	-
 src/code/setf.lisp	未移植	-	未検証	-	-
 src/code/shaketree.lisp	未移植	-	未検証	-	-
 src/code/share-vm.lisp	未移植	-	未検証	-	-
-src/code/sharpm.lisp	未移植	-	未検証	-	-
+src/code/sharpm.lisp	部分移植	compiler/sbcl/sharpm.lisp	動作検証済み	tests/sbcl-unit/sharp-reader.lisp	Vector and bit padding, rational radices, #C, #: and FEATUREP. See raw-slots for #S argument preparation and circular substitution. Full readtable dispatch unverified
 src/code/show.lisp	未移植	-	未検証	-	-
 src/code/signal.lisp	未移植	-	未検証	-	-
 src/code/simd-fndb.lisp	未移植	-	未検証	-	-
@@ -527,7 +527,7 @@ src/code/sysmacs.lisp	未移植	-	未検証	-	-
 src/code/target-alieneval.lisp	未移植	-	未検証	-	-
 src/code/target-c-call.lisp	未移植	-	未検証	-	-
 src/code/target-char.lisp	部分移植	compiler/sbcl/characters.lisp	動作検証済み	tests/sbcl-char-order.lisp	EQUAL-CHAR-CODE, two-character comparisons and Unicode reversible case pairs. Converted predicates remain in generated.lisp
-src/code/target-defstruct.lisp	未移植	-	未検証	-	-
+src/code/target-defstruct.lisp	部分移植	compiler/sbcl/structure-storage.lisp	動作検証済み	tests/sbcl-unit/raw-slots.lisp	Mixed instance allocation, unboxed lane access and copy, physical DSD indexing in instance.lisp, flat #S output in structure-io.lisp. Unit uses a word vector in place of native heap primitives
 src/code/target-error.lisp	部分移植	compiler/cl-symbols.lisp	動作検証済み	tests/cl-image/host.cl	Restart lookup and invocation, incomplete condition association
 src/code/target-exception.lisp	未移植	-	未検証	-	-
 src/code/target-extensions.lisp	未移植	-	未検証	-	-
@@ -546,7 +546,7 @@ src/code/target-signal.lisp	未移植	-	未検証	-	-
 src/code/target-stream.lisp	Lispect固有実装	compiler/sbcl/streams.lisp	動作検証済み	tests/cl-image/native.cl	Read-only host files and process-local writes
 src/code/target-sxhash.lisp	部分移植	compiler/sbcl/sxhash.lisp	動作検証済み	tests/sbcl-unit/sxhash.lisp	SXHASH for fixnums, floats, bignums, ratios, complex values, symbols, characters, strings and bit vectors. Cons depth is 4, EQUAL table probes retain depth 8
 src/code/target-thread.lisp	未移植	-	未検証	-	-
-src/code/target-unicode.lisp	未移植	-	未検証	-	-
+src/code/target-unicode.lisp	部分移植	compiler/sbcl/character-names.lisp	動作検証済み	tests/sbcl-unit/sharp-reader.lisp	Base character names, aliases and U[+]hex parsing. General UCD name lookup and Huffman tables unported
 src/code/text-space.lisp	未移植	-	未検証	-	-
 src/code/thread-structs.lisp	未移植	-	未検証	-	-
 src/code/thread.lisp	未移植	-	未検証	-	-
@@ -556,7 +556,7 @@ src/code/toplevel.lisp	未移植	-	未検証	-	-
 src/code/traceroot.lisp	未移植	-	未検証	-	-
 src/code/type-class.lisp	未移植	-	未検証	-	-
 src/code/type-init.lisp	未移植	-	未検証	-	-
-src/code/type.lisp	Lispect固有実装	compiler/cl-functions.lisp	動作検証済み	tests/cl-image/native.cl	Incomplete type and subtype predicates
+src/code/type.lisp	部分移植	compiler/sbcl/numeric-type.lisp	動作検証済み	tests/sbcl-unit/numeric-type.lisp	Sorted rational and floating range tests, run masks, NaN and upgraded complex parts. General type algebra and subtype predicates still incomplete
 src/code/typep.lisp	未移植	-	未検証	-	-
 src/code/uncross.lisp	未移植	-	未検証	-	-
 src/code/unicode-norm.lisp	未移植	-	未検証	-	-

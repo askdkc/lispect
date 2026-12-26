@@ -19,9 +19,9 @@
             (when (= (get pkg 0) "keyword") (ci-put map (cs-external-slot text) symbol) (progn0))
             (ci-put map slot symbol)))))))
 (defun cs-char-names () node
-  (let ((out (fold (i 0 128) (v (node "")) (add v (missing)))))
-    (each (read-all "(0 Null) (8 Backspace) (9 Tab) (10 Newline) (12 Page) (13 Return) (32 Space) (127 Rubout)
-        (33 EXCLAMATION_MARK) (34 QUOTATION_MARK) (35 NUMBER_SIGN) (36 DOLLAR_SIGN) (37 PERCENT_SIGN)
+  (let ((out (fold (i 0 160) (v (node "")) (add v (missing)))))
+    (su-base-names out)
+    (each (read-all "(33 EXCLAMATION_MARK) (34 QUOTATION_MARK) (35 NUMBER_SIGN) (36 DOLLAR_SIGN) (37 PERCENT_SIGN)
         (38 AMPERSAND) (39 APOSTROPHE) (40 LEFT_PARENTHESIS) (41 RIGHT_PARENTHESIS)
         (42 ASTERISK) (43 PLUS_SIGN) (44 COMMA) (45 HYPHEN-MINUS) (46 FULL_STOP) (47 SOLIDUS)
         (58 COLON) (59 SEMICOLON) (60 LESS-THAN_SIGN) (61 EQUALS_SIGN) (62 GREATER-THAN_SIGN)
@@ -29,9 +29,7 @@
         (93 RIGHT_SQUARE_BRACKET) (94 CIRCUMFLEX_ACCENT) (95 LOW_LINE) (96 GRAVE_ACCENT)
         (123 LEFT_CURLY_BRACKET) (124 VERTICAL_LINE) (125 RIGHT_CURLY_BRACKET) (126 TILDE)")
       (lambda ((spec node)) unit
-        (let* ((i (pos (at spec 0))) (raw (get spec 1)) (up (dialect-upper raw)))
-          (set-at! out i (node (if (or (<= i 32) (= i 127))
-            (cat (slice up 0 1) (slice raw 1 (bytes raw))) up))))))
+        (set-at! out (pos (at spec 0)) (node (dialect-upper (get spec 1))))))
     (let ((abc "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
       (fold (i 0 26) (k 0)
         (let ((letter (slice abc i (+ 1 i))))
@@ -39,11 +37,6 @@
           (set-at! out (+ i 97) (node (cat "LATIN_SMALL_LETTER_" letter))) 0)))
     (let ((digits (read-all "zero one two three four five six seven eight nine")))
       (fold (i 0 10) (k 0) (set-at! out (+ 48 i) (node (cat "DIGIT_" (dialect-upper (get digits i))))) 0)) out))
-(defun cs-code ((s node) (name str)) i64
-  (let ((key (lower name)) (names (at s 26)))
-    (if (= key "linefeed") 10
-      (fold (i 0 (size names)) (k -1)
-        (if (and (found (at names i)) (= key (lower (get names i)))) i k)))))
 (defun cs-declaration ((s node) (spec node)) node
   (let ((op (ci-name (ci-car spec))) (store (at s 21)))
     (cond ((= op "declaration")

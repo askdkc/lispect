@@ -16,7 +16,8 @@ xc-calculate
 ci-key ci-keyword? ci-more ci-next ci-pop cf-dual
 sp-words sp-inc-int sp-bits-at sp-combine-bits sp-op2
 copy each sx-name sx-setter? sx-block-name
-ca-element-kind cq-element
+cf-component-bound? cf-nonempty-component-interval? cf-complex-part-kind cf-real-nonempty-type?
+ca-raw-element-kind ca-target-float-symbol? ca-target-float-type? cq-element
 ca-size-limit fp-varint-read fp-varint-write
 fo-read-u32 fo-read-blob fo-put-u32
 require

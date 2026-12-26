@@ -210,7 +210,7 @@
   (and (= (get x 0) (get y 0)) (= (size x) (size y))
        (fold (i 1 (size x)) (ok true)
          (if (and ok (ci-budget s))
-           (progn (dl-store pending (dl-pair (two "equal-task" (at x i) (at y i)) (at pending 0))) true)
+           (progn (dl-store pending (dl-pair (two "equal-task" (sd-value x i) (sd-value y i)) (at pending 0))) true)
            false))))
 (defun ci-equalp-push-hash ((s node) (pending node) (x node) (y node)) bool
   (if (or (/= (cf-hash-test-name x) (cf-hash-test-name y)) (/= (pos (at x 1)) (pos (at y 1)))) false
@@ -475,12 +475,12 @@
     (cat3 "#(" (join parts " ") ")")))
 ; Render a structure through its installed PRINT-OBJECT primary method.
 ; The caller's printer owns the output buffer and dynamically bound escape flag.
-(defun ci-print-structure ((s node) (v node) (escape bool)) str
+(defun ci-print-structure ((s node) (v node) (escape bool) (depth i64)) str
   (let* ((g (ci-get (at s 1) "print-object"))
          (stream (one "output-stream" (node "")))
          (args (two "args" v stream))
          (m (if (= (tag g) "generic") (cg-select s g args false) (missing))))
-    (if (not (found m)) (ci-show v escape 0)
+    (if (not (found m)) (sd-print-default s v escape depth)
       (let ((saved (at s 4)))
         (set-at! s 4 (ci-env saved "*print-escape*" (dl-bool escape)))
         (ce-call s (missing) (at m 1) args)
@@ -556,7 +556,7 @@
           ((ca-vector-view? v) (ci-print-value s (ca-convert s (cq-element v) (ca-view-sequence s v)) escape depth))
           ((= (tag v) "fill-vector") (ci-print-value s (sh-active v) escape depth))
           ((= (tag v) "vector") (ci-print-vector s v escape depth))
-          ((= (tag v) "struct") (ci-print-structure s v escape))
+          ((= (tag v) "struct") (ci-print-structure s v escape depth))
           (else (ci-show v escape 0)))))
 (defun ci-arg ((a node) (i i64)) node (if (< i (size a)) (at a i) (ci-nil)))
 (defun ci-opt ((args node) (i i64) (name str) (default node)) node
@@ -604,13 +604,14 @@
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)
       (each (read-all (cat (ci-builtins) "")) (lambda ((n node)) unit (ci-intern cl (tag n)) (progn0)))
-      (each (read-all "*package* *read-base* *read-default-float-format* *read-suppress* *debug-io* *query-io* *standard-input* *terminal-io* *readtable* *standard-output* *error-output* *trace-output* *print-circle* *print-pretty* *print-right-margin* *print-miser-width* *print-pprint-dispatch* *print-base* *print-radix* *print-case* *print-array* *print-gensym* *print-lines* *print-length* *print-level* *print-readably* *print-escape* *random-state* *gensym-counter*
+      (each (read-all "*package* *read-base* *read-default-float-format* *read-eval* *read-suppress* *debug-io* *query-io* *standard-input* *terminal-io* *readtable* *standard-output* *error-output* *trace-output* *print-circle* *print-pretty* *print-right-margin* *print-miser-width* *print-pprint-dispatch* *print-base* *print-radix* *print-case* *print-array* *print-gensym* *print-lines* *print-length* *print-level* *print-readably* *print-escape* *random-state* *gensym-counter*
               *default-pathname-defaults* *load-truename* *load-pathname* *compile-file-truename*
               *compile-file-pathname* *load-verbose* *load-print* *compile-print* *compile-verbose* *features*")
         (lambda ((n node)) unit
           (ci-intern cl (tag n)) (ci-put (at s 12) (tag n) (ci-yes)) (ci-global s (tag n) (ci-nil)) (progn0)))
       (ci-global s "*package*" user)
       (ci-global s "*read-base*" (iv-num 10))
+      (ci-global s "*read-eval*" (ci-yes))
       (ci-global s "*print-escape*" (ci-yes))
       (ci-global s "*print-base*" (iv-num 10))
       (ci-global s "*print-case*" (ci-keyword s "upcase"))

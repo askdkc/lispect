@@ -27,9 +27,9 @@ Lisp source on the image does not establish a source port.
 | File classification | Count |
 |---|---:|
 | 移植済み | 8 |
-| 部分移植 | 52 |
-| Lispect固有実装 | 9 |
-| 未移植 | 1,173 |
+| 部分移植 | 59 |
+| Lispect固有実装 | 8 |
+| 未移植 | 1,167 |
 
 Use `make check-sbcl-map` to compare the published map and license
 notices with the pinned checkout. It checks file coverage and references.
@@ -48,6 +48,10 @@ focused command covering the changed function and its immediate caller.
 | Reader and math journal | `make test-sbcl-unit-reader`, `make test-sbcl-unit-journal` or `make test-sbcl-unit-memo` |
 | Early list and type helpers | `make test-sbcl-unit-list`, `make test-sbcl-unit-type-fold` or `make test-sbcl-unit-type-macros` |
 | Function names and cyclic trees | `make test-sbcl-unit-names` or `make test-sbcl-unit-tree` |
+| Numeric intervals, NaN and complex component types | `make test-sbcl-unit-numeric-type` |
+| ARM64 structure field offsets and signed layout bitmaps | `make test-sbcl-unit-raw-layout` |
+| Structure storage, inheritance, copying, #S arguments and circular references | `make test-sbcl-unit-raw-slots` |
+| Dispatch reader tokens, feature expressions and base character names | `make test-sbcl-unit-sharp-reader` |
 | Array shapes and element types | `make test-sbcl-unit-array`, `make test-sbcl-unit-array-types` or `make test-sbcl-unit-array-storage` |
 | All 978 external symbol spellings | `make test-sbcl-exports` |
 | Early clock constants, lambda-list keywords, BOOLE and implementation identity | `make test-sbcl-early` |
@@ -548,3 +552,27 @@ and generic `test` targets plus the fixed-format differential
 fixture. No SBCL Lisp core has been produced. Stage 4 through stage 6
 and the current full ANSI suite remain incomplete; this is a
 checkpoint, not a completed SBCL port.
+
+### Source changes after the ARM64 checkpoint
+
+The structure port preserves the physical SBCL word indices on Darwin
+ARM64. The first data word is 1. A complex double takes two consecutive
+words. Lispect stores the raw words in a separate pointer-free numeric
+vector referenced by the instance header. Logical fields retain their
+original order for accessors and LPCF graphs. The signed layout bitmap
+describes the SBCL view of the instance. Lispect GC follows the header
+and boxed fields using its existing representation.
+
+The focused units checked field offsets, signed bitmaps, the six raw
+codecs, independent copies, inherited defaults and the shapes of the
+iteration forms. The raw slot unit substitutes a vector of words for
+the heap primitives. It also checks the constructor selection and
+argument handling for #S and the flat printer. Numeric tests cover
+open bounds, run masks and NaN. Reader tests cover length prefixes,
+radices, feature expression evaluation and character aliases. The
+character port supports U and U+ hexadecimal names and the base table.
+Full Unicode name dictionaries remain outstanding.
+
+The native image, GC, FASL reload, complete reader dispatch and macro
+registration have not been exercised with these changes. The bootstrap
+counts above describe the earlier checkpoint.

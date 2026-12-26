@@ -129,7 +129,7 @@
            (= (ci-name (if (ci-pair slot) (ci-car slot) slot)) "bits")))))
 (defun fo-xc-float-object? ((s node) (value node) (key str) (bits str)) bool
   (and (= (tag value) "struct") (= (get value 0) key) (= (size value) 2)
-       (fo-xc-float-layout? s key) (fo-xc-float-bits? key bits) (= (tag (at value 1)) bits)))
+       (fo-xc-float-layout? s key) (fo-xc-float-bits? key bits) (= (tag (sd-value value 1)) bits)))
 (defun fo-xc-float-method? ((s node) (value node) (key str) (bits str)) bool
   (let* ((method (ci-get (at s 1) "make-load-form")) (args (one "args" value)))
     (and (= (tag method) "generic") (found (cg-select s method args false))
@@ -140,7 +140,7 @@
                 (= (tag (ci-first form 1)) bits)
                 (ci-null (dl-get (dl-values reply) 1)))))))
 (defun fo-xc-float-record ((s node) (value node)) node
-  (let ((key (get value 0)) (bits (tag (at value 1))))
+  (let ((key (get value 0)) (bits (if (= (size value) 2) (tag (sd-value value 1)) "")))
     (if (and (fo-xc-float-object? s value key bits) (fo-xc-float-method? s value key bits))
       (two "xc-float" (node key) (node bits))
       (ci-unsupported s (cat "FASL cross-float method or layout mismatch: " key)))))
@@ -299,12 +299,12 @@
       (ci-unsupported s (cat "FASL structure without verified save-slots method: " key))
       (let ((record (two "structure" (node key) (node (fo-structure-layout info)))))
         (fold (i 1 (size value)) (unused 0)
-          (when (ci-ok s) (push! record (fo-ref s objects (at value i)))) 0) record))))
+          (when (ci-ok s) (push! record (fo-ref s objects (sd-value value i)))) 0) record))))
 (defun fo-structure-shell ((s node) (record node)) node
   (let* ((key (get record 0)) (info (cf-structure-info s key)) (n (- (size record) 2)))
     (if (or (not (found info)) (/= n (size (at info 1))) (/= (get record 1) (fo-structure-layout info)))
       (ci-error s "file-error" (cat "FASL structure layout missing/changed: " key))
-      (let ((shell (fold (i 0 n) (v (one "struct" (node key))) (add v (ci-nil)))))
+      (let ((shell (sd-shell key info)))
         (if (fo-saving-slots-method? s shell) shell
           (ci-error s "file-error" (cat "FASL structure method missing/changed: " key)))))))
 ; Persist nested units as validated instruction bytes plus their constant
@@ -525,7 +525,10 @@
                 (fold (j (fo-edge-start record) (size record)) (k 0)
                   (let* ((slot (+ (- j (fo-edge-start record)) (if (= (tag record) "structure") 1 0)))
                          (ref (pos (at record j))) (pending (at objects ref)))
-                    (set-at! (at objects i) slot pending)
+                    (when (ci-ok s)
+                      (if (= (tag record) "structure")
+                        (progn (sd-store s (at objects i) slot pending) (progn0))
+                        (set-at! (at objects i) slot pending)))
                     (when (= (tag pending) "late-layout")
                       (push! (ci-get refs (decimal ref)) (two "edge" (iv-num i) (iv-num slot))))) 0))) 0))
         (when (ci-ok s)

@@ -1,4 +1,4 @@
-(let* ((s (float-test-state)) (kind (ca-element-kind (ci-two (node "unsigned-byte") (iv-num 5))))
+(let* ((s (float-test-state)) (kind (ca-raw-element-kind (ci-two (node "unsigned-byte") (iv-num 5))))
        (data (two "vector" (iv-num 3) (iv-num 127))) (word (iv-num 0))
        (v (two "array" (one "vector" (iv-num 2)) (one kind word)))
        (write-lane (lambda ((i i64) (bits i64)) unit
