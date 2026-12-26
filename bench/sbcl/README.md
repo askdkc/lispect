@@ -109,9 +109,46 @@ needs a separate outcome for each case stopped by that setting.
 
 The later 2,000-step diagnostic recorded 17,427 passes and 4,524 RT
 failures. The first reported value identified the evaluator's step
-limit in 1,189 of those failures. The replay uses the original executable
-and suite revision, with a separate 8-second wall-clock deadline for
-each case. See the [commands and classifications](../compat/README.md#retrying-evaluation-step-limits).
+limit in 1,189 of those failures. All 1,189 were replayed with the
+original executable and the upstream test forms at revision
+`941290a6151b1c0e5ede819739fe5f46d4b3d6b6`. The executable SHA-256 was
+`a82da27c912d8f95aa1086b6c8052d6afaf84f197d496497f6ca67f0f4756ecd`.
+Each attempt ran in a separate child process with an 8-second
+wall-clock deadline.
+The first two stages ran every selected case. Each subsequent stage
+ran only the cases that reported the step limit at the preceding cap.
+The top-level budget was 1,000,000,000 throughout.
+
+| Per-EVAL cap | Attempted | Passed | RT mismatch | Step limit | Timeout |
+|---:|---:|---:|---:|---:|---:|
+| 2,000 (isolated control) | 1,189 | 4 | 0 | 1,173 | 12 |
+| 10,000 | 1,189 | 388 | 27 | 743 | 31 |
+| 50,000 | 743 | 321 | 12 | 313 | 97 |
+| 250,000 | 313 | 60 | 1 | 12 | 240 |
+| 1,250,000 | 12 | 1 | 0 | 2 | 9 |
+| 1,000,000,000 | 2 | 2 | 0 | 0 | 0 |
+
+| Final outcome | Cases |
+|---|---:|
+| Passed after reproducing the control step limit | 768 |
+| Passed at the original cap in isolation | 4 |
+| Completed RT mismatch, passed by reference SBCL | 31 |
+| Completed RT mismatch, also failed by reference SBCL | 9 |
+| Timed out | 377 |
+| Remaining step limit or harness error | 0 |
+
+The nine shared failures are on the [expected-failure list](reference-failures.tsv)
+for the reference SBCL 2.6.11 runner. `NTH.1` and `NTH.2` passed only at the
+highest cap. The four passes at the original cap are
+`WITH-PACKAGE-ITERATOR` cases. The isolated run starts each case from
+suite initialization, so it leaves out state established by earlier
+tests in the full run.
+
+The [per-case table](ansi-step-replay.tsv) records every cap and the
+independent reference status. A dash marks a cap the case did not
+reach. The input details SHA-256 was
+`f3276f84644135f1fdf1ae3f165196eda3226d7352d39ba37f4833a2a6124895`.
+See the [commands and classifications](../compat/README.md#retrying-evaluation-step-limits).
 
 ### Generational heap and in-process ARM64 compiler
 
