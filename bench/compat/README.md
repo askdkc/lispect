@@ -109,6 +109,41 @@ count. It reads the lists produced by RT and performs no test selection.
 The `--continue-load` flag is reserved for debugging and was disabled for
 the reported run.
 
+### Retrying evaluation step limits
+
+[retry-ansi.py](retry-ansi.py) reads the `--details` report and selects
+rows whose first RT value was the evaluation step-limit condition.
+Use the original image and pass its recorded SHA-256. The runner copies
+that executable and exports the specified suite commit. On Darwin ARM64,
+it loads upstream `init.lsp` once per cap and calls RT's original
+`do-entry` for each selected form in a fresh fork of the loaded image.
+An external wall-clock deadline applies to each fork. Timed-out forks
+are killed and the parent remains available for the next case.
+
+For the [1,189-case replay](../sbcl/README.md#evaluation-step-limit-replay),
+use the baseline image and detail report from that run:
+
+```sh
+python3 bench/compat/retry-ansi.py \
+  --image "$baseline/lispect-cl" \
+  --image-sha256 a82da27c912d8f95aa1086b6c8052d6afaf84f197d496497f6ca67f0f4756ecd \
+  --suite target/compat/ansi-test --revision 941290a6151b1c0e5ede819739fe5f46d4b3d6b6 \
+  --baseline "$baseline/bounded.detail.tsv" --expected-count 1189 --baseline-cap 2000 \
+  --caps 10000 50000 250000 1250000 1000000000 --timeout 8 --jobs 6 \
+  --output target/compat/step-retry
+```
+
+The control and first higher cap each run all selected entries. Each
+later cap receives the cases that reported a step limit at the previous
+cap. `results.tsv` records the isolated control and final outcome per
+case. Each cap directory contains all attempts, elapsed times and the RT
+output. `PASS_AFTER_LIMIT` requires the isolated control to reproduce
+the limit. `PASS_WITHOUT_CONTROL_LIMIT` records the other isolated
+passes. `FAIL` is a completed RT failure without a reported step limit.
+`TIMEOUT`, a remaining `STEP_LIMIT` and `HARNESS_ERROR` are inconclusive.
+Each fork starts before any other test has run, so suite order and
+state left by earlier tests can affect agreement with the original run.
+
 ### Image primitive timings
 
 On the Apple M6, the [primitive benchmark](image-primitives.lisp) compared

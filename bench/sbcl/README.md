@@ -101,7 +101,17 @@ The optional `--details` output of
 condition class or `other`. This describes the first observed value,
 not a root-cause analysis. It checks the individual failure headings,
 printed failure list, final RT variables and independent inventory.
-All limit failures stay in the failed column.
+The failed column preserves RT's raw verdicts. The evaluator's step
+limit is a resource setting of the image. An ANSI compatibility count
+needs a separate outcome for each case stopped by that setting.
+
+### Evaluation step-limit replay
+
+The later 2,000-step diagnostic recorded 17,427 passes and 4,524 RT
+failures. The first reported value identified the evaluator's step
+limit in 1,189 of those failures. The replay uses the original executable
+and suite revision, with a separate 8-second wall-clock deadline for
+each case. See the [commands and classifications](../compat/README.md#retrying-evaluation-step-limits).
 
 ### Generational heap and in-process ARM64 compiler
 
