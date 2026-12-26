@@ -6,6 +6,48 @@
   (and (= (size stream) 5) (or (= (tag stream) "input-stream") (= (tag stream) "output-stream")
                               (= (tag stream) "binary-input") (= (tag stream) "binary-output"))))
 (defun sf-open? ((v node)) bool (and (sf-file? v) (dl-truth (at v 4))))
+(defun sf-composite? ((v node)) bool (ci-has " two-way-stream broadcast-stream " (tag v)))
+(defun sf-input-p ((v node)) bool
+  (ci-has " stdin input-stream binary-input two-way-stream " (tag v)))
+(defun sf-output-p ((v node)) bool
+  (ci-has " stdout stderr output-stream binary-output pretty-stream two-way-stream broadcast-stream " (tag v)))
+(defun sf-closed? ((v node)) bool
+  (or (= (tag v) "closed-stream") (and (sf-file? v) (not (sf-open? v)))
+      (and (sf-composite? v) (ci-null (at v 1)))))
+(defun sf-direction ((v node) (output bool)) node
+  (if (and (= (tag v) "two-way-stream") (not (sf-closed? v)))
+      (sf-direction (at (at v 0) (if output 1 0)) output) v))
+(defun sf-last-output ((v node)) node
+  (cond ((= (tag v) "two-way-stream") (sf-last-output (at (at v 0) 1)))
+        ((and (= (tag v) "broadcast-stream") (> (size (at v 0)) 0))
+         (sf-last-output (at (at v 0) (- (size (at v 0)) 1))))
+        (else v)))
+(defun sf-element-type ((s node) (v node)) node
+  (cond ((sf-file? v) (at v 3))
+        ((= (tag v) "two-way-stream")
+         (let ((left (sf-element-type s (at (at v 0) 0))) (right (sf-element-type s (at (at v 0) 1))))
+           (if (ci-equal s left right) left (ci-yes))))
+        ((= (tag v) "broadcast-stream")
+         (if (= (size (at v 0)) 0) (ci-yes) (sf-element-type s (sf-last-output v))))
+        ((or (sf-input-p v) (sf-output-p v) (= (tag v) "closed-stream")) (ci-cl-symbol s "character"))
+        (else (ci-wrong s "stream-element-type" v "stream"))))
+(defun sf-composite-call ((s node) (op str) (args node)) node
+  (let ((x (ci-arg args 0)) (y (ci-arg args 1)) (n (size args)))
+    (cond ((= op "make-two-way-stream")
+           (cond ((/= n 2) (ci-bad s op))
+                 ((not (sf-input-p x)) (ci-wrong s op x "input stream"))
+                 ((not (sf-output-p y)) (ci-wrong s op y "output stream"))
+                 (else (two "two-way-stream" (two "streams" x y) (ci-yes)))))
+          ((= op "make-broadcast-stream")
+           (each args (lambda ((stream node)) unit
+             (unless (sf-output-p stream) (ci-wrong s op stream "output stream") (progn0))))
+           (if (ci-ok s) (two "broadcast-stream" args (ci-yes)) (ci-nil)))
+          ((/= n 1) (ci-bad s op))
+          ((= op "broadcast-stream-streams")
+           (if (= (tag x) "broadcast-stream") (dl-suffix (at x 0) 0)
+             (ci-wrong s op x "broadcast-stream")))
+          ((/= (tag x) "two-way-stream") (ci-wrong s op x "two-way-stream"))
+          (else (at (at x 0) (if (= op "two-way-stream-input-stream") 0 1))))))
 ; Resolve a DEFTYPE before selecting the stream representation, using the
 ; same registered package-qualified compiler expander and budget as TYPEP.
 ; This is required for the pinned SB-ASSEM:ASSEMBLY-UNIT alias.
@@ -119,8 +161,12 @@
 (defun sf-flush ((s node) (op str) (args node)) node
   (let* ((stream (ci-arg args 0)) (dest (ct-output-destination s stream)))
     (cond ((> (size args) 1) (ci-bad s op))
-          ((or (and (sf-file? dest) (not (sf-open? dest))) (= (tag dest) "closed-stream"))
+          ((sf-closed? dest)
            (ci-error s "stream-error" "closed stream"))
+          ((= (tag dest) "broadcast-stream")
+           (each (at dest 0) (lambda ((stream node)) unit
+             (when (ci-ok s) (sf-flush s op (one "args" stream)) (progn0))))
+           (ci-nil))
           ((and (sf-file? dest) (or (= (tag dest) "output-stream") (= (tag dest) "binary-output")))
            (sf-publish-output s dest) (ci-nil))
           ((cf-type s dest (node "stream")) (ci-nil))
@@ -132,6 +178,7 @@
        (sf-publish-output s v))
      (set-at! v 4 (ci-nil)) (ci-yes))
     ((sf-file? v) (ci-yes))
+    ((sf-composite? v) (set-at! v 1 (ci-nil)) (ci-yes))
     ((or (= (tag v) "input-stream") (= (tag v) "output-stream")) (set-tag! v "closed-stream") (ci-yes))
     (else (ci-type-error s "close"))))
 (defun sf-with ((s node) (env node) (spec node) (body node)) node
@@ -205,19 +252,25 @@
            (else (iv-num (size (at x 0))))))
     ((= op "close") (sf-close s x (dl-truth (ci-opt args 1 "abort" (ci-nil)))))
     ((= op "open-stream-p")
-     (cond ((sf-file? x) (at x 4)) ((= (tag x) "closed-stream") (ci-nil))
-           ((cf-type s x (node "stream")) (ci-yes)) (else (ci-wrong s op x "stream"))))
-    ((= op "stream-element-type")
-     (cond ((sf-file? x) (at x 3)) ((cf-type s x (node "stream")) (cr-atom s "character")) (else (ci-type-error s op))))
+     (if (cf-type s x (node "stream")) (dl-bool (not (sf-closed? x))) (ci-wrong s op x "stream")))
+    ((= op "stream-element-type") (sf-element-type s x))
     ((= op "file-position") (sf-file-position s args x))
-    ((= op "write-byte") (sf-write-binary-byte s x y))
+    ((= op "write-byte")
+     (let ((out (sf-direction y true)))
+       (cond ((sf-closed? out) (ci-error s "stream-error" "closed stream"))
+             ((= (tag out) "broadcast-stream")
+              (each (at out 0) (lambda ((stream node)) unit
+                (when (ci-ok s) (sf-call s op (two "args" x stream) x stream) (progn0)))) x)
+             (else (sf-write-binary-byte s x out)))))
     ((= op "read-byte")
-     (if (and (sf-open? x) (= (tag x) "binary-input"))
-       (let ((i (pos (at x 1))))
-         (cond ((< i (size (at x 0))) (move (at x 1) (+ 1 i)) (at (at x 0) i))
-               ((and (> (size args) 1) (ci-null y)) (ci-arg args 2))
-               (else (ci-error s "end-of-file" op))))
-       (ci-type-error s op)))
+     (let ((in (sf-direction x false)))
+       (cond ((sf-closed? in) (ci-error s "stream-error" "closed stream"))
+             ((and (sf-open? in) (= (tag in) "binary-input"))
+              (let ((i (pos (at in 1))))
+                (cond ((< i (size (at in 0))) (move (at in 1) (+ 1 i)) (at (at in 0) i))
+                      ((and (> (size args) 1) (ci-null y)) (ci-arg args 2))
+                      (else (ci-error s "end-of-file" op)))))
+             (else (ci-type-error s op)))))
     (else (ci-unsupported s op))))
 
 
@@ -244,7 +297,10 @@
 (defun sf-transfer ((s node) (op str) (args node) (seq node) (stream node)) node
   (let* ((readp (= op "read-sequence")) (items (cf-sequence s seq)) (n (size items))
          (opts (dx-tail args 2)) (start (cq-limit s opts "start" 0 n)) (end (cq-limit s opts "end" n n))
-         (pos0 (iv-num start)) (bytesp (or (= (tag stream) "binary-input") (= (tag stream) "binary-output"))))
+         (pos0 (iv-num start)) (leaf (sf-direction stream (not readp)))
+         (bytesp (or (ci-has " binary-input binary-output " (tag leaf))
+                     (and (not readp) (= (tag leaf) "broadcast-stream")
+                          (= (tag (sf-last-output leaf)) "binary-output")))))
     (when (or (< (size args) 2) (< end start)) (ci-bad s op) (progn0))
     (if readp
       (let ((done (node "")) (marker (node "eof-marker")))

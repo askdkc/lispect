@@ -90,7 +90,7 @@
 ; method explicitly saves every slot. Do not invent a generic method.
 (defun fo-saving-slots-method? ((s node) (value node)) bool
   (let* ((g (ci-get (at s 1) "make-load-form"))
-         (m (if (= (tag g) "generic") (cg-select s g (one "args" value) false) (missing)))
+         (m (if (= (tag g) "generic") (cg-select s g (one "args" value)) (missing)))
          (f (if (found m) (at m 1) (missing))))
     (if (/= (tag f) "compiled") false
       (let* ((forms (at (at f 0) 1)) (params (ci-car forms))
@@ -132,7 +132,7 @@
        (fo-xc-float-layout? s key) (fo-xc-float-bits? key bits) (= (tag (sd-value value 1)) bits)))
 (defun fo-xc-float-method? ((s node) (value node) (key str) (bits str)) bool
   (let* ((method (ci-get (at s 1) "make-load-form")) (args (one "args" value)))
-    (and (= (tag method) "generic") (found (cg-select s method args false))
+    (and (= (tag method) "generic") (found (cg-select s method args))
          (let* ((reply (ce-call s (missing) method args))
                 (form (dl-primary reply)))
            (and (ci-ok s) (ci-pair form) (= (ci-key (ci-car form)) (fo-xc-float-ctor key))
@@ -180,7 +180,7 @@
        (= (size value) 3) (fo-xc-complex-layout? s)))
 (defun fo-xc-complex-method? ((s node) (value node)) bool
   (let* ((method (ci-get (at s 1) "make-load-form")) (args (one "args" value)))
-    (and (= (tag method) "generic") (found (cg-select s method args false))
+    (and (= (tag method) "generic") (found (cg-select s method args))
          (let* ((reply (ce-call s (missing) method args)) (form (dl-primary reply)))
            (and (ci-ok s) (ci-pair form) (= (ci-key (ci-car form)) "sb-xc::complex")
                 (ci-pair (ci-cdr form)) (ci-pair (ci-cdr (ci-cdr form)))
@@ -255,7 +255,7 @@
 (defun fo-layout-method-record ((s node) (value node)) node
   (let* ((method (ci-get (at s 1) "make-load-form")) (args (one "args" value))
          (fields (node "xc-layout")))
-    (if (and (= (tag method) "generic") (found (cg-select s method args false)))
+    (if (and (= (tag method) "generic") (found (cg-select s method args)))
       (let ((reply (ce-call s (missing) method args)))
         (if (and (ci-ok s) (ci-null (dl-get (dl-values reply) 1)))
           (progn (fo-layout-form-fields s fields (dl-primary reply) 0)

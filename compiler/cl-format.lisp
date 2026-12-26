@@ -182,8 +182,8 @@
             (move (at line 0) (ct-column-after text (pos (at line 0)))))))) 0)
   (progn0))
 (defun ct-output-destination ((s node) (stream node)) node
-  (cond ((ci-null stream) (ci-var s "*standard-output*"))
-        ((= (tag stream) "t") (ci-var s "*terminal-io*")) (else stream)))
+  (sf-direction (cond ((ci-null stream) (ci-var s "*standard-output*"))
+                      ((= (tag stream) "t") (ci-var s "*terminal-io*")) (else stream)) true))
 (defun ct-console-output? ((dest node)) bool
   (or (= (tag dest) "stdout") (= (tag dest) "stderr")))
  ; SBCL pretty-stream BUFFER-START-COLUMN records already committed output.
@@ -213,7 +213,7 @@
                    (+ column tail)))))))
         (else 0)))
 (defun ct-output-line ((s node) (stream node)) node
-  (let* ((dest (ct-output-destination s stream))
+  (let* ((dest (sf-last-output (ct-output-destination s stream)))
          (line (dl-bool (= (tag dest) "output-stream"))))
     (when (= (tag dest) "output-stream") (ct-line-update line (at dest 0) 0))
     (when (ct-console-output? dest) (set-tag! line (tag (dl-bool (dl-truth (at dest 0))))))
@@ -919,7 +919,10 @@
 
 (defun ct-emit ((s node) (stream node) (text str)) unit
   (let ((out (ct-output-destination s stream)))
-    (cond ((and (sf-file? out) (not (sf-open? out))) (ci-error s "stream-error" "closed stream") (progn0))
+    (cond ((sf-closed? out) (ci-error s "stream-error" "closed stream") (progn0))
+          ((= (tag out) "broadcast-stream")
+           (each (at out 0) (lambda ((target node)) unit
+             (when (ci-ok s) (ct-emit s target text)))))
           ((= (tag out) "pretty-stream") (ct-pretty-text out text))
           ((= (tag out) "output-stream") (put (at out 0) text))
           ((= (tag out) "stderr") (console "stderr" text) (ct-console-note-line out text))
@@ -929,9 +932,8 @@
 ; was emitted; unknown console position conservatively emits one.
 (defun ct-fresh-line ((s node) (stream node)) node
   (let ((dest (ct-output-destination s stream)))
-    (cond ((and (sf-file? dest) (not (sf-open? dest))) (ci-error s "stream-error" "closed stream"))
-          ((= (tag dest) "closed-stream") (ci-error s "stream-error" "closed stream"))
-          ((not (or (= (tag dest) "output-stream") (ct-console-output? dest))) (ci-wrong s "fresh-line" dest "output stream"))
+    (cond ((sf-closed? dest) (ci-error s "stream-error" "closed stream"))
+          ((not (sf-output-p dest)) (ci-wrong s "fresh-line" dest "output stream"))
           ((dl-truth (ct-output-line s dest)) (ci-nil))
           (else (ct-emit s dest "\n") (ci-yes)))))
 (defun ct-string-input ((s node) (args node) (text node)) node
@@ -976,11 +978,15 @@
          (progn (ct-emit s y (get x 0)) (when (= op "write-line") (ct-emit s y "\n")) x) (ci-type-error s op)))
       ((= op "write-to-string")
        (dl-text (ci-print-value s x (dl-truth (ci-opt args 1 "escape" (ci-yes))) 0)))
-      ((= op "input-stream-p") (dl-bool (or (= (tag x) "input-stream") (= (tag x) "stdin"))))
-      ((= op "output-stream-p") (dl-bool (or (= (tag x) "output-stream") (= (tag x) "stdout") (= (tag x) "stderr"))))
+      ((= op "input-stream-p") (dl-bool (sf-input-p x)))
+      ((= op "output-stream-p") (dl-bool (sf-output-p x)))
       (else
-        (let ((in (if (ci-null stream) (ci-var s "*standard-input*") stream)))
-          (if (or (and (sf-file? in) (not (sf-open? in))) (/= (tag in) "input-stream") (/= (get in 0) "text")) (ci-type-error s op)
+        (let ((in (sf-direction (cond ((ci-null stream) (ci-var s "*standard-input*"))
+                                      ((= (tag stream) "t") (ci-var s "*terminal-io*"))
+                                      (else stream)) false)))
+          (cond ((sf-closed? in) (ci-error s "stream-error" "closed stream"))
+                ((or (/= (tag in) "input-stream") (/= (get in 0) "text")) (ci-type-error s op))
+                (else
             (let* ((idx (at in 1)) (text (cp-text (at in 0))) (n (bytes text))
                    (errorp (or (dl-truth eof) (<= (size args) (if peek 2 1)))))
               (when (and peek (dl-truth x))
@@ -998,7 +1004,7 @@
                         (while (and (< (pos last) n) (= (logand (byte-at text (pos last)) 192) 128))
                           (move last (+ 1 (pos last))))
                         (unless peek (move idx (pos last)))
-                        (one "char" (node (slice text start (pos last))))))))))))))
+                        (one "char" (node (slice text start (pos last)))))))))))))))
 ; The stream is not a FORMAT argument. Keep the cursor relative to the
 ; control string arguments so absolute ~@* indices and # use the same base.
 (defun ct-formatter-arguments ((args node)) node

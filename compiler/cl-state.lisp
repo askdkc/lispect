@@ -479,11 +479,11 @@
   (let* ((g (ci-get (at s 1) "print-object"))
          (stream (one "output-stream" (node "")))
          (args (two "args" v stream))
-         (m (if (= (tag g) "generic") (cg-select s g args false) (missing))))
+         (m (if (= (tag g) "generic") (cg-select s g args) (missing))))
     (if (not (found m)) (sd-print-default s v escape depth)
       (let ((saved (at s 4)))
         (set-at! s 4 (ci-env saved "*print-escape*" (dl-bool escape)))
-        (ce-call s (missing) (at m 1) args)
+        (ce-call s (missing) g args)
         (set-at! s 4 saved)
         (join (at stream 0) "")))))
  ; SBCL PRINT.LISP DESCEND-INTO has a separate dynamically scoped current

@@ -111,11 +111,15 @@
                 (let ((key (ci-pop p)) (arg (ci-pop p)))
                   (when (= (ci-kw key) "initarg") (put allowed (ci-key arg))))))))))))
     (when (= (rem (size args) 2) 0) (ci-bad s "missing initarg value") (progn0))
-    (let ((open (dl-truth (ci-opt args 1 "allow-other-keys" (ci-nil)))))
+    (let* ((context (ci-var s "%initialization-initargs"))
+           (method-keys (if (and (found context) (same-node? (at context 0) (ci-arg args 0)))
+                            (at context 1) (missing)))
+           (open (or (= (tag method-keys) "all") (dl-truth (ci-opt args 1 "allow-other-keys" (ci-nil))))))
       (fold (i 0 (/ (size args) 2)) (unused 0)
         (let ((key (at args (+ 1 (* i 2)))))
           (cond ((not (dl-kind key "symbolp")) (ci-wrong s "initarg" key "symbol") (progn0))
-                ((or open (= (ci-kw key) "allow-other-keys") (found (lookup allowed (ci-key key)))) (progn0))
+                ((or open (= (ci-kw key) "allow-other-keys") (found (lookup allowed (ci-key key)))
+                     (found (lookup method-keys (ci-key key)))) (progn0))
                 (else (ci-bad s (cat "invalid initarg " (ci-key key))) (progn0)))) 0)
       (progn0))))
  ; Collect inherited initialization options in precedence order. The
@@ -138,11 +142,10 @@
                  (or ok (and (= (ci-kw (at opts (* 2 j))) "initarg")
                              (ci-eql key (at opts (+ 1 (* 2 j))))))))
         (at args (+ idx 1)) v))))
-(defun cg-instantiate ((s node) (model node) (args node) (initialize bool)) node
+(defun cg-allocate ((s node) (model node)) node
   (let ((order (cg-precedence s model)) (obj (two "object" model (ci-table 15))))
-    (when (and initialize (ci-ok s)) (cg-check-initargs s order args))
     (each order (lambda ((entry node)) unit
-      (when (ci-ok s) (cg-direct-slots s obj (at entry 0) args initialize order))))
+      (when (ci-ok s) (cg-direct-slots s obj (at entry 0) (node "args") false order))))
     obj))
 
 (defun cg-direct-slots ((s node) (obj node) (model node) (args node) (initialize bool) (order node)) unit
@@ -179,6 +182,38 @@
           ((= op "store") (dl-store cell value))
           ((found (at cell 0)) (at cell 0))
           (else (ci-error s "unbound-slot" key)))))
+(defun cg-initialize-slot ((s node) (cell node) (options node) (args node) (selected bool)) unit
+  (let ((given (cg-slot-arg args options)) (init (ci-opt options 0 "initform" (missing))))
+    (cond ((found given) (dl-store cell given) (progn0))
+          ((and selected (not (found (at cell 0))) (found init))
+           (let ((value (ce-one s (missing) init)))
+             (when (ci-ok s) (dl-store cell value) (progn0))))
+          (else (progn0)))))
+(defun cg-shared-initialize ((s node) (obj node) (slots node) (args node)) node
+  (cond ((/= (tag obj) "object") (ci-wrong s "shared-initialize" obj "standard-object"))
+        ((not (or (= (tag slots) "t") (dl-kind slots "listp")))
+         (ci-wrong s "shared-initialize" slots "list or t"))
+        (else
+         (let ((order (cg-precedence s (at obj 0))) (initargs (one "args" obj))
+               (selected (if (= (tag slots) "t") (node "slots") (ci-pack s slots))) (seen (ci-table 31)))
+           (fold (i 2 (size args)) (unused 0) (push! initargs (at args i)) 0)
+           (when (ci-ok s) (cg-check-initargs s order initargs))
+           (each order (lambda ((entry node)) unit
+             (let ((model (at entry 0)))
+               (when (> (size model) 3)
+                 (each (at model 3) (lambda ((raw node)) unit
+                   (let* ((field (if (ci-pair raw) (ci-car raw) raw)) (key (ci-key field))
+                          (cell (ci-get (at obj 1) key)))
+                     (when (and (ci-ok s) (found cell) (not (found (ci-get seen key))))
+                       (ci-put seen key (ci-yes))
+                       (cg-initialize-slot s cell (cg-slot-options s order key (missing)) initargs
+                         (or (= (tag slots) "t")
+                             (fold (i 0 (size selected)) (yes false)
+                               (or yes (ci-eql (at selected i) field)))))))))))))
+           obj))))
+(defun cg-call-with-initargs ((s node) (op str) (actual node) (args node)) node
+  (fold (i 1 (size args)) (unused 0) (push! actual (at args i)) 0)
+  (ce-call s (missing) (ci-cl-symbol s op) actual))
 (defun cg-op ((s node) (op str) (args node) (x node) (y node)) node
   (let ((model (if (= (tag x) "class") x (ci-get (at s 20) (ci-key x)))))
     (cond
@@ -186,8 +221,12 @@
                              (if (found model) (cr-atom s (get model 0)) (ci-type-error s op))))
       ((= op "allocate-instance")
        (if (and (= (tag x) "class") (> (size model) 3))
-         (cg-instantiate s model (node "args") false)
+         (cg-allocate s model)
          (ci-type-error s "expected standard class")))
+      ((= op "shared-initialize") (cg-shared-initialize s x y args))
+      ((or (= op "initialize-instance") (= op "reinitialize-instance"))
+       (cg-call-with-initargs s "shared-initialize"
+         (two "args" x (dl-bool (= op "initialize-instance"))) args))
       ((= op "make-condition")
        (if (and (found model) (> (size model) 3))
          (let ((obj (two "object" model (ci-table 15))))
@@ -200,9 +239,9 @@
       ((= op "make-instance")
        (if (not (found model))
          (ci-error s "error" (cat "unknown class " (ci-key x)))
-         (if (> (size model) 3)
-           (cg-instantiate s model args true)
-           (ci-type-error s "expected standard class"))))
+         (let ((obj (cg-call-with-initargs s "allocate-instance" (one "args" model) args)))
+           (when (ci-ok s) (cg-call-with-initargs s "initialize-instance" (one "args" obj) args) (progn0))
+           obj)))
       (else (cg-slot s x y op (missing))))))
 ; Package documentation belongs to the package object, not its name.
 (defun cg-package-doc-read ((pkg node)) node
@@ -254,9 +293,13 @@
     (push! types (ci-two (ci-cl-symbol s "eql") kind))
     types))
 (defun cg-doc-add-method ((s node) (g node) (owner str) (kind node) (writer bool) (handler str)) unit
-  (push! g (two "method" (cg-documentation-types s owner kind writer) (node handler))))
+  (let ((types (cg-documentation-types s owner kind writer)))
+    (cg-replace-method s g (cg-method types (node handler) (iv-num (size types)) (node "qualifiers")))
+    (progn0)))
 (defun cg-doc-define-generic ((s node) (writer bool)) node
-  (let ((g (node "generic")) (function (ci-cl-symbol s "function")))
+  (let* ((name (ci-cl-symbol s "documentation"))
+         (g (cg-generic (if writer (ci-two (ci-cl-symbol s "setf") name) name)))
+         (function (ci-cl-symbol s "function")))
     (cg-doc-add-method s g "package" (ci-yes) writer (if writer "package-doc-writer" "package-doc-reader"))
     (cg-doc-add-method s g "symbol" (ci-cl-symbol s "variable") writer (if writer "variable-doc-writer" "variable-doc-reader"))
     (cg-doc-add-method s g "function" (ci-yes) writer (if writer "function-doc-writer" "function-doc-reader"))

@@ -534,7 +534,7 @@ CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/runtime.lisp compiler/sbcl
            compiler/sbcl/debug-var-io.lisp compiler/sbcl/debug-api.lisp \
            compiler/sbcl/fasl.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
            compiler/cl-state.lisp compiler/cl-reader.lisp compiler/cl-eval.lisp \
-           compiler/cl-control.lisp compiler/cl-functions.lisp compiler/cl-data.lisp \
+           compiler/cl-control.lisp compiler/cl-functions.lisp compiler/cl-data.lisp compiler/cl-generic.lisp \
            compiler/cl-objects.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
            runtime/sbcl/lanes.lisp compiler/sbcl/array.lisp compiler/sbcl/packed-array.lisp compiler/sbcl/function-names.lisp \
            compiler/sbcl/specializable-array.lisp compiler/sbcl/specializable-api.lisp \
@@ -793,7 +793,7 @@ $(SBCL_UNIT_TESTS): test-sbcl-unit-%:
 	  $(if $(filter raw-slots,$*),tests/sbcl-unit/raw-helpers.txt) $(if $(filter sharp-reader,$*),tests/sbcl-unit/sharp-helpers.txt) \
 	  $(SOURCE) compiler/cl-state.lisp compiler/sbcl/generated.lisp \
 	  compiler/sbcl/compiler.lisp compiler/sbcl/runtime.lisp compiler/sbcl/characters.lisp \
-	  compiler/cl-reader.lisp compiler/cl-math.lisp compiler/cl-functions.lisp compiler/cl-data.lisp compiler/cl-sequences.lisp \
+	  compiler/cl-reader.lisp compiler/cl-math.lisp compiler/cl-functions.lisp compiler/cl-data.lisp compiler/cl-generic.lisp compiler/cl-sequences.lisp \
 	  compiler/sbcl/float-api.lisp compiler/sbcl/cross-api.lisp compiler/sbcl/fasl.lisp compiler/sbcl/fasl-objects.lisp > "$$probe"; \
 	cat $(DIALECT_RUNTIME) runtime/sbcl/lanes.lisp compiler/sbcl/float.lisp compiler/sbcl/float-trap.lisp \
 	  compiler/sbcl/bignum-float.lisp compiler/sbcl/cross-float-reader.lisp compiler/sbcl/cross-float.lisp \

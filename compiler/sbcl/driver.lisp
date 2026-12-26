@@ -32,7 +32,11 @@
                  "(s64-move-wide (+ 4068474880 (shl i 21) rd) h)")))
 (defun emit-driver ((timer bool)) unit
   (let* ((inputs (read-file "compiler/lispect.lisp"))
-         (compiler (splice-at (slice inputs 0 (- (bytes inputs) 7)) "(require (<= words 1048576) \"ARM64 code exceeds 4 MiB\")" "(require (<= words 2097152) \"ARM64 code exceeds 8 MiB\")"))
+         (capacity 16777216)
+         (compiler (splice-at (slice inputs 0 (- (bytes inputs) 7))
+                      "(require (<= words 1048576) \"ARM64 code exceeds 4 MiB\")"
+                      (cat "(require (<= words " (cat (decimal (/ capacity 4))
+                            ") \"ARM64 code exceeds CL image capacity\")"))))
          (names (if timer " p_bench_ns" ""))
          (calls (if timer " (bench-ns bench_ns i64)" ""))
          (checks (if timer " (bench-ns p_bench_ns i64)" ""))
@@ -68,13 +72,14 @@
                       "(mmap 6) (munmap 2 int) (mprotect 3 int) (cacheflush 2 ptr \\\"sys_icache_invalidate\\\") (calloc 2)"))
          (c (splice-at boot "(src (rt-source))" "(src (sb-runtime (rt-source)))"))
          (d (splice-at c "(calloc 2)" "(clock_gettime_nsec_np 1) (calloc 2)"))
-         (shell (splice-at d ".space 4194304" ".space 8388608")))
+         (shell (splice-at d ".space 4194304" (cat ".space " (decimal capacity)))))
     (unless (= (slice inputs (- (bytes inputs) 7) (bytes inputs)) "(main)\n") (error "unexpected compiler trailer"))
     (let* ((start (anchor b "(defun arm-args ")) (end (anchor b "(defun arm-call "))
            (tail (splice-at (slice b end (bytes b))
                     "(arm-imm f 9 n) (arm-word f 2334745599)))) ; add sp,sp,x9"
                     "(arm-imm f 0 n) (sb-service f \"sb_leave_args\"))))")))
       (print (slice b 0 start)) (print (read-file "compiler/sbcl/arm-args.lisp")) (print tail))
+    (print (cat "(defun sb-image-capacity () i64 " (cat (decimal capacity) ")")))
     (print (read-file "compiler/sbcl/link-runtime.lisp"))
     (print (if timer (splice-at shell "(put cmd \"runtime/image.lisp\") cmd))"
                      "(put cmd \"runtime/image.lisp\") (put cmd \"bench/sbcl/clock.lisp\") cmd))") shell))))
