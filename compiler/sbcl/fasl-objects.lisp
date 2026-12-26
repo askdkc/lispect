@@ -673,8 +673,9 @@
         (fold (i start (+ start n)) (dummy 0)
           (push! record (at source i)) 0)
         (set-at! reader 1 (iv-num (+ start n)))))))
-(defun fo-read-record ((s node) (reader node)) node
-  (let* ((code (fo-read-u32 s reader)) (kinds (fo-kinds)))
+; The opcode table is immutable within a decode; create it once per file.
+(defun fo-read-record-with-kinds ((s node) (reader node) (kinds node)) node
+  (let ((code (fo-read-u32 s reader)))
     (if (or (not (ci-ok s)) (>= code (size kinds))) (ci-error s "file-error" "unknown FASL opcode")
       (let* ((kind (get kinds code)) (record (node kind)))
         (cond
@@ -698,14 +699,16 @@
              (when (ci-ok s) (push! record (node (fo-read-text s reader)))) 0) (progn0))
           (else (progn0)))
         record))))
+(defun fo-read-record ((s node) (reader node)) node
+  (fo-read-record-with-kinds s reader (fo-kinds)))
 (defun fo-decode-state ((s node) (octets node) (defer-layouts bool)) node
   (if (> (size octets) 16777216) (ci-error s "file-error" "FASL byte limit")
     (let* ((reader (two "reader" octets (iv-num 0))) (magic (fo-read-text s reader)) (n (fo-read-u32 s reader))
-           (table (node "graph")))
+           (table (node "graph")) (kinds (fo-kinds)))
       (if (or (not (ci-ok s)) (/= magic "LPCG1") (= n 0) (> n (fo-object-limit)))
         (ci-error s "file-error" "invalid FASL object table header")
         (progn
-          (fold (i 0 n) (dummy 0) (when (ci-ok s) (push! table (fo-read-record s reader))) 0)
+          (fold (i 0 n) (dummy 0) (when (ci-ok s) (push! table (fo-read-record-with-kinds s reader kinds))) 0)
           (if (and (ci-ok s) (= (pos (at reader 1)) (size octets))) (fo-thaw-state s table defer-layouts)
             (ci-error s "file-error" "truncated or trailing FASL bytes")))))))
 

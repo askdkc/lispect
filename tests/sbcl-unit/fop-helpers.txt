@@ -1,3 +1,3 @@
 fail delimiter unescape read-string scan skip read-el-code read-el-vector read-one read-many read-all
 fo-opcode fo-kinds fo-edge-record? fo-edge-start fo-record-small? fo-put-text
-fo-emit-record fo-put-record fo-read-record fo-continuation? fo-utf8-width fo-utf8? fo-read-text
+fo-emit-record fo-put-record fo-read-record fo-read-record-with-kinds fo-continuation? fo-utf8-width fo-utf8? fo-read-text

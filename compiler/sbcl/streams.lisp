@@ -41,11 +41,14 @@
              (put out "00") (+ i 2))
             (else (put out (sf-hex-byte (byte-at text i))) (+ i 1))))
     (join out "")))
+; Canonical lower-case hex pairs are invariant within a binary conversion;
+; construct them once, then retain exactly the same octet validation.
 (defun sf-hex-octets ((s node) (data node)) str
-  (let ((out (node "")))
+  (let ((out (node ""))
+        (pairs (fold (i 0 256) (v (node "")) (add v (node (sf-hex-byte i))))))
     (each data (lambda ((x node)) unit
       (if (and (integer? (tag x)) (>= (pos x) 0) (<= (pos x) 255))
-        (put out (sf-hex-byte (pos x)))
+        (push! out (at pairs (pos x)))
         (progn (ci-type-error s "not an octet") (progn0)))))
     (join out "")))
 (defun sf-host-output ((s node) (v node)) unit
