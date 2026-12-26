@@ -231,9 +231,10 @@
                 (get-output-stream-string out)))))"
   "(\"\" \"\" \"\" \"\" \"\" \"\" \"X\" \"A X\" (65 10 88) (NIL \"\"))")
 (image-check "(let ((x 1)) (list (catch 'k (unwind-protect (throw 'k 2) (setq x 6))) x))" "(2 6)")
-(image-check "(list (handler-case (read-from-string \"(\") (reader-error () 'bad))
-             (handler-case (read-from-string \"\\\"unfinished\") (reader-error () 'bad))
-             (handler-case (/ 1 0) (division-by-zero () 3)))" "(BAD BAD 3)")
+(image-check "(list (handler-case (read-from-string \"(\") (end-of-file () :eof))
+             (handler-case (read-from-string \"\\\"unfinished\" nil :fallback) (end-of-file () :eof))
+             (handler-case (read-from-string \")\") (reader-error () :invalid))
+             (handler-case (/ 1 0) (division-by-zero () 3)))" "(:EOF :EOF :INVALID 3)")
 (image-check "(list (mismatch '(1 2 3 4) '(1 8 3 4) :from-end t)
               (search '(2 3) '(1 2 3 2 3) :from-end t)
               (substitute 'q 'a '(a b a) :from-end t :count 1)

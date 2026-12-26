@@ -574,6 +574,7 @@ test-cl-image: cl-image test-cl-heap
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
 	sh tests/cl-image/reader-case.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/read-preserving-whitespace.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-reader-list.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-array-default.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-array-package.cl

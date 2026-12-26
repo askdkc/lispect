@@ -1788,7 +1788,7 @@
   (cf-register s "write-printer" "write write-to-string")
   (cf-register s "format-logical" "lispect-sb::format-logical-body")
   (cf-register s "condition-reader" "simple-condition-format-control simple-condition-format-arguments")
-  (cf-register s "io" "read peek-char read-char read-line get-output-stream-string write-string write-char write-line input-stream-p output-stream-p")
+  (cf-register s "io" "read read-preserving-whitespace peek-char read-char read-line get-output-stream-string write-string write-char write-line input-stream-p output-stream-p")
   (cf-register s "pkg-op" "delete-package unuse-package package-use-list package-used-by-list package-shadowing-symbols unintern unexport")
   (cf-register s "reader" "set-macro-character get-macro-character set-dispatch-macro-character get-dispatch-macro-character")
   (cf-register s "char-order" "char= char/= char< char> char<= char>= char-equal char-not-equal char-lessp char-greaterp char-not-lessp char-not-greaterp")

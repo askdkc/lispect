@@ -9,7 +9,7 @@
           (cond ((and (= a 35) (= b 124)) (move n (+ 1 (pos n))) (move p (+ 2 (pos p))))
                 ((and (= a 124) (= b 35)) (move n (- (pos n) 1)) (move p (+ 2 (pos p))))
                 (else (move p (+ 1 (pos p)))))))
-      (unless (= (pos n) 0) (ci-error s "reader-error" "unterminated block comment") (progn0))
+      (unless (= (pos n) 0) (ci-error s "end-of-file" "unterminated block comment") (progn0))
       (move p (skip src (pos p))))))
 ; Decode escapes while folding only unescaped symbol segments to the requested case.
 (defun cr-token-case ((s node) (src str) (p node) (string bool) (uppercase bool)) str
@@ -18,7 +18,7 @@
       (let* ((i (pos p)) (b (byte-at src i)))
         (cond
           ((and (= b 92) (= (+ i 1) (bytes src)))
-           (ci-error s "reader-error" "unfinished escape") (move p (+ i 1)))
+           (ci-error s "end-of-file" "unfinished escape") (move p (+ i 1)))
           ((= b 92)
            (put parts (slice src (+ i 1) (+ i 2))) (move p (+ i 2)))
           ((and string (= b 34)) (move p (+ 1 i)) (set-tag! done "yes"))
@@ -33,7 +33,7 @@
                 (move p (+ 1 (pos p))))
               (put parts (if raw (slice src i (pos p)) (if uppercase (dialect-upper (slice src i (pos p))) (lower (slice src i (pos p)))))))))))
     (unless (and (= (tag quoted) "no") (or (not string) (= (tag done) "yes")))
-      (ci-error s "reader-error" "unfinished token") (progn0))
+      (ci-error s "end-of-file" "unfinished token") (progn0))
     (join parts "")))
 (defun cr-token ((s node) (src str) (p node) (string bool)) str
   (cr-token-case s src p string false))
@@ -196,7 +196,7 @@
               (else (push! items v))))
       (cr-space s src p))
     (when (ci-ok s)
-      (if (< (pos p) (bytes src)) (move p (+ (pos p) 1)) (progn (ci-error s "reader-error" "unclosed list") (progn0))))
+      (if (< (pos p) (bytes src)) (move p (+ (pos p) 1)) (progn (ci-error s "end-of-file" "unclosed list") (progn0))))
     (if vec (dl-vector items) (fold (i 0 (size items)) (rest (at tail 0)) (dl-pair (at items (- (- (size items) i) 1)) rest)))))
 (defun cr-list ((s node) (src str) (p node) (level i64) (off bool) (vec bool)) node
   (cr-list-body s src p level off vec (missing)))
@@ -216,7 +216,7 @@
   (let ((v (dl-box (cr-read s src p level off))))
     (while (and (< (pos p) (bytes src)) (not (found (at v 0))))
       (dl-store v (cr-read s src p level off)))
-    (if (found (at v 0)) (at v 0) (ci-error s "reader-error" "unexpected EOF"))))
+    (if (found (at v 0)) (at v 0) (ci-error s "end-of-file" "unexpected EOF"))))
 (defun cr-radix ((s node) (digits str) (base i64)) node
   (let ((neg (= (peek digits 0) 45)))
     (let ((value (fold (i (if (or neg (= (peek digits 0) 43)) 1 0) (bytes digits)) (v (iv-num 0))
@@ -261,12 +261,28 @@
               (cond ((not (ci-ok s)) (ci-nil))
                     ((same-node? value wrapper) (ci-error s "reader-error" "label references itself"))
                     (else (set-at! wrapper 0 value) (cr-label-substitute s value))))))))))
-(defun cr-stream-object ((s node) (text str) (idx node) (suppress bool) (recursive bool)) node
+; SBCL src/code/reader.lisp %READ-PRESERVING-WHITESPACE: skip
+; whitespace-equivalent macros; distinguish a clean EOF from a partial form.
+(defun cr-optional-object ((s node) (text str) (idx node) (suppress bool)) node
+  (let ((value-cell (dl-box (cr-read s text idx 0 suppress))))
+    (while (and (ci-ok s) (< (pos idx) (bytes text)) (not (found (at value-cell 0))))
+      (dl-store value-cell (cr-read s text idx 0 suppress)))
+    (at value-cell 0)))
+(defun cr-stream-object ((s node) (text str) (idx node) (suppress bool) (recursive bool)
+                         (errorp bool) (fallback node) (preserve bool)) node
   (let ((prior (at s 7)))
     (unless recursive (set-at! s 7 (ci-table 7)))
-    (let ((v (cr-required s text idx 0 suppress)))
+    (let ((v (cr-optional-object s text idx suppress)))
       (unless recursive (set-at! s 7 prior))
-      (if suppress (ci-nil) v))))
+      (cond ((not (ci-ok s)) (ci-nil))
+            ((not (found v)) (if errorp (ci-error s "end-of-file" "string input") fallback))
+            (else
+             ; READ consumes one trailing whitespace character outside
+             ; recursive reads. Preserve the delimiter for READ-PRESERVING-WHITESPACE.
+             (when (and (not preserve) (not recursive) (< (pos idx) (bytes text))
+                        (<= (peek text (pos idx)) 32))
+               (move idx (+ 1 (pos idx))))
+             (if suppress (ci-nil) v))))))
 (defun cr-dispatch ((s node) (src str) (p node) (level i64) (off bool)) node
   (let ((start (pos p)))
     (while (and (>= (peek src (pos p)) 48) (<= (peek src (pos p)) 57)) (move p (+ 1 (pos p))))
