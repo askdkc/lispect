@@ -1,0 +1,27 @@
+"pre (A  B)"
+"pre (A    B)"
+"pre (A  B)"
+"pre (AB)"
+"pre (A  B)"
+"pre (A  B)"
+"pre (A      B)"
+"pre (AB)"
+"pre (A   B)"
+"pre (A B)"
+"pre (A    B)"
+"pre (AB)"
+"pre (A   B)"
+"pre (A   B)"
+"pre (A     B)"
+"pre (AB)"
+"(aa
+ bbb
+ cccc)"
+"(aa  bbb cccc)"
+"(aa  bbb cccc)"
+"A"
+"(A   BBB CC
+ DDDD    EE)"
+"(A   BBB CC  DDDD
+ EE)"
+"(A   BBB CC  DDDD    EE)"

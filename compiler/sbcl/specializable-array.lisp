@@ -3,7 +3,7 @@
 ; See COPYING and CREDITS. Host array identity and target specialization
 ; remain separate, even if Lispect can use the specialized layout itself.
 (defun xa-kind ((spec node)) str
-  (let ((kind (ca-element-kind spec)) (name (ci-name spec)))
+  (let ((kind (ca-raw-element-kind spec)) (name (ci-name spec)))
     (cond ((= name "base-char") "base-char")
           ((or (= name "character") (= name "bit") (= name "fixnum") (= name "t")
                (= name "single-float") (= name "double-float")) name)

@@ -213,14 +213,18 @@
         (each decs (lambda ((spec node)) unit
           (when (= (ci-key (ci-car spec)) "special")
             (each (ci-pack s (ci-cdr spec)) (lambda ((sym node)) unit
-              (put names (ci-key sym)))))))))
+              (push! names sym))))))))
     names))
+; Persist SPECIAL declarations as Lisp symbols, not untyped key nodes.
+(defun ce-special-name? ((specials node) (key str)) bool
+  (fold (i 0 (size specials)) (found-name false)
+    (or found-name (= (ci-key (at specials i)) key))))
 (defun ce-let-bind ((s node) (env node) (key str) (v node) (specials node)) node
-  (if (found (lookup specials key)) (ci-special-bind s env key v)
+  (if (ce-special-name? specials key) (ci-special-bind s env key v)
     (ci-bind s env key v)))
  ; Install special references only in the lexical body, without binding a value.
 (defun ce-special-scope ((env node) (specials node)) node
-  (fold (i 0 (size specials)) (e env) (ci-special-reference e (get specials i))))
+  (fold (i 0 (size specials)) (e env) (ci-special-reference e (ci-key (at specials i)))))
 (defun ce-function-scope ((s node) (f node) (vs node) (whole node)) node
   (let* ((forms (at f 1)) (body (ci-cdr forms))
          (decs (if (and (= (tag (ci-car body)) "text") (ci-pair (ci-cdr body))) (ci-cdr body) body))
@@ -235,7 +239,7 @@
           ((or (/= (size parts) 2) (/= (tag sym) "sym") (ci-keyword? sym)
                (found (ci-get (at s 12) key))
                (found (ci-get (at s 21) (cat "constant:" key)))
-               (found (lookup specials key)))
+               (ce-special-name? specials key))
            (ci-bad s "symbol-macrolet binding") env)
           (else (ci-env env (cat "symbol-macro:" key) (ci-arg parts 1))))))
 (defun ce-symbol-macrolet ((s node) (env node) (forms node) (body node)) node

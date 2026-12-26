@@ -7,6 +7,8 @@
     (each (read-all src) (lambda ((form node)) unit
       (let ((name (get form 1)))
         (unless (found (lookup drop name))
+          (when (= name "program_capacity") (set-at! form 4 (node "8388608")))
+          (when (= name "call_depth_limit") (set-at! form 4 (node "4096")))
           (when (found (lookup rename name))
             (set-at! form 1 (node (cat "host_" (if (begins name "p_") (slice name 2 (bytes name)) name)))))
           (when (= name "append_value")

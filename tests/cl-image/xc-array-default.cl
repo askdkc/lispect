@@ -1,0 +1,18 @@
+(dolist (case '((single-float 0f0 1f0) (double-float 0d0 2d0)
+                ((complex single-float) #C(0f0 0f0) #C(1f0 -2f0))
+                ((complex double-float) #C(0d0 0d0) #C(1d0 -2d0))))
+  (destructuring-bind (kind zero value) case
+    (let ((a (sb-xc:make-array 11 :element-type kind))
+          (b (sb-xc:make-array 2 :element-type kind :initial-element value))
+          (c (sb-xc:make-array 2 :element-type kind :initial-contents (list value zero))))
+      (assert (equal (sb-xc:array-element-type a) kind))
+      (assert (equal (array-element-type a) kind))
+      (assert (= (length a) 11))
+      (assert (eql (aref a 10) zero))
+      (assert (eql (aref b 0) value))
+      (assert (eql (aref c 0) value))
+      (assert (eql (aref c 1) zero))
+      (assert (handler-case (progn (sb-xc:make-array 1 :element-type kind :initial-element 0) nil) (type-error () t))))))
+(assert (eql 0 (aref (sb-xc:make-array 1 :element-type '(unsigned-byte 8)) 0)))
+(assert (eql 0 (aref (sb-xc:make-array 1 :element-type t) 0)))
+t

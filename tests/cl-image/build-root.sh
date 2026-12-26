@@ -34,4 +34,16 @@ mkdir -p "$work/physical/root" "$work/default/root" "$work/negative/root" "$work
     test ! -e out/no-dir
     test ! -e root/abort.txt
 )
+# The upstream bootstrap uses stdin in multiple independent host processes.
+mkdir "$work/stdin"
+(
+    cd "$work/stdin"
+    form='(with-open-file (s "stage-proof.txt" :direction :output :if-exists :supersede :if-does-not-exist :create) (write-line "stage-proof" s))'
+    printf '%s\n' "$form" | "$image" --stdin --trace --step-limit=1000000000
+    test ! -e stage-proof.txt
+    printf '%s\n' "$form" | "$image" --stdin --trace --build-root="$(pwd -P)" --step-limit=1000000000
+    test "$(cat stage-proof.txt)" = stage-proof
+    printf '%s\n' '(with-open-file (s "stage-proof.txt") (assert (string= "stage-proof" (read-line s))))' |
+        "$image" --stdin --trace --build-root="$(pwd -P)" --step-limit=1000000000
+)
 printf '%s\n' 'Build root persistence and isolation passed'

@@ -1,0 +1,92 @@
+"(BLOCK HERE
+  (F AAA
+   BBB)
+  (G CCC
+   DDD))"
+"(PROGN
+ (FOO 1 2)
+ (BAR 3 4)
+ (BAZ 5 6))"
+"(IF (FOO 1
+     2)
+    (BAR 3
+     4)
+    (BAZ 5
+     6))"
+"(PROGV
+    '(A B)
+    '(1 2)
+  (FOO 1 2)
+  (BAR 3 4))"
+"(PROG2
+    (FOO 1
+     2)
+    (BAR 3
+     4)
+  (BAZ 5 6))"
+"(DEFVAR
+    A-VARIABLE
+  (FOO 1 2)
+  \"documentation\")"
+"(WHEN
+    CONDITION
+  (FOO 1 2)
+  (BAR 3 4))"
+"(BLOCK HERE
+  (F AAA BBB)
+  (G CCC DDD))"
+"(PROGN
+ (FOO 1 2)
+ (BAR 3 4)
+ (BAZ 5 6))"
+"(IF (FOO 1 2)
+    (BAR 3 4)
+    (BAZ 5 6))"
+"(PROGV
+    '(A B)
+    '(1 2)
+  (FOO 1 2)
+  (BAR 3 4))"
+"(PROG2 (FOO 1 2)
+    (BAR 3 4)
+  (BAZ 5 6))"
+"(DEFVAR A-VARIABLE
+  (FOO 1 2)
+  \"documentation\")"
+"(WHEN CONDITION
+  (FOO 1 2)
+  (BAR 3 4))"
+"(BLOCK HERE (F AAA BBB) (G CCC DDD))"
+"(PROGN (FOO 1 2) (BAR 3 4) (BAZ 5 6))"
+"(IF (FOO 1 2)
+    (BAR 3 4)
+    (BAZ 5 6))"
+"(PROGV '(A B) '(1 2) (FOO 1 2) (BAR 3 4))"
+"(PROG2 (FOO 1 2) (BAR 3 4) (BAZ 5 6))"
+"(DEFVAR A-VARIABLE (FOO 1 2) \"documentation\")"
+"(WHEN CONDITION (FOO 1 2) (BAR 3 4))"
+"(BLOCK)"
+"(BLOCK
+    TAG)"
+"(IF)"
+"(IF TEST)"
+"(PROGV)"
+"(PROGV X)"
+"(PROG2)"
+"(PROG2 A
+    B)"
+"(PROGN)"
+"(IF
+ (FOO 1 2)
+ (BAR 3 4)
+ (BAZ 5 6))"
+"(IF
+ (FOO 1 2)
+ (BAR 3 4)
+ (BAZ 5 6))"
+"(IF (FOO 1
+     2)
+    (BAR 3
+     4)
+    (BAZ 5
+     6))"

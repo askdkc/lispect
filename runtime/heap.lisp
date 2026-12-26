@@ -3,7 +3,7 @@
 ; Object header: next, gray, mark, bytes, length, capacity, text length,
 ; label (three words), items, code. String data follows at byte 96.
 (defun field ((p i64) (off i64)) i64 (ld (+ p off)))
-(defun global ((off i64)) i64 (field (state) off))
+(defun global ((off i64)) i64 (ld (+ (state) off)))
 (defun save ((off i64) (value i64)) i64 (st (+ (state) off) value))
 (defun item ((p i64) (i i64)) i64 (+ p (* i 24)))
 (defun obj ((v i64)) i64 (field v 8))
@@ -22,9 +22,12 @@
 ; State slots 0..56 hold root base, top, depth, heap, live count, bytes,
 ; collection count and trigger. Only slots below top are live roots.
 (defun clear ((p i64) (n i64)) i64 (sys_memset p 0 (* 24 n)))
+; The ordinary tool retains its original guard; the private CL image can
+; use a separately bounded depth for recursive host evaluation.
+(defun call_depth_limit () i64 1024)
 (defun enter ((n i64)) i64
   (let* ((top (global 8)) (p (item (global 0) top)))
-    (when (>= (global 16) 1024) (die (addr "E_LIMIT: call depth exceeded")))
+    (when (>= (global 16) (call_depth_limit)) (die (addr "E_LIMIT: call depth exceeded")))
     (when (> n (- 1048576 top)) (die (addr "root stack exhausted")))
     (save 16 (+ (global 16) 1)) (save 8 (+ top n)) (clear p n) p))
 (defun leave ((p i64)) i64

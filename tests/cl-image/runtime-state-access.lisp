@@ -1,0 +1,6 @@
+(defun state_load_probe ((off i64)) i64 (ld (+ (state) off)))
+(defun state_store_probe ((off i64) (v i64)) i64 (st (+ (state) off) v))
+(defun state_load_narrow ((off i64)) i64 (ld32 (+ (state) off)))
+(defun state_load_const ((off i64)) i64 (ld (+ (state) 8)))
+(defun state_load_effect ((off i64)) i64 (st (state) 0) (ld (+ (state) off)))
+(defun state_store_swapped ((off i64) (v i64)) i64 (st (+ (state) v) off))

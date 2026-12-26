@@ -7,6 +7,42 @@
           (else (ci-type-error s (cat "bad sequence " key)) 0))))
 (defun cq-key ((s node) (e node) (key node) (v node)) node
   (if (ci-null key) v (dl-primary (ce-call s e key (one "args" v)))))
+; SBCL src/code/seq.lisp REDUCE: key applies once to each sequence
+; element, never to the initial value or accumulator. Right reduction
+; visits the selected range backwards and reverses the operand order.
+(defun cq-reduce-index ((lo i64) (hi i64) (back bool) (offset i64)) i64
+  (if back (- (- hi 1) offset) (+ lo offset)))
+(defun cq-reduce-step ((s node) (e node) (fn node) (key node)
+                      (acc node) (item node) (back bool)) node
+  (let ((v (cq-key s e key item)))
+    (if (ci-ok s)
+      (dl-primary (ce-call s e fn (if back (two "args" v acc) (two "args" acc v))))
+      (ci-nil))))
+(defun cq-reduce-range ((s node) (e node) (fn node) (seq node) (opts node)) node
+  (let* ((start (ci-opt opts 0 "start" (iv-num 0)))
+         (lo (cq-limit s opts "start" 0 (size seq)))
+         (hi (cq-limit s opts "end" (size seq) (size seq)))
+         (init (ci-opt opts 0 "initial-value" (missing)))
+         (key (ci-opt opts 0 "key" (ci-nil)))
+         (back (dl-truth (ci-opt opts 0 "from-end" (ci-nil))))
+         (n (- hi lo)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((or (ci-null start) (< n 0)) (ci-bad s "reduce bounds"))
+          ((= n 0) (if (found init) init (dl-primary (ce-call s e fn (node "args")))))
+          (else
+            (let ((seed (if (found init) init
+                          (cq-key s e key (at seq (cq-reduce-index lo hi back 0))))))
+              (fold (i (if (found init) 0 1) n) (acc seed)
+                (if (and (ci-ok s) (ci-budget s))
+                  (cq-reduce-step s e fn key acc (at seq (cq-reduce-index lo hi back i)) back)
+                  (ci-nil))))))))
+(defun cq-reduce ((s node) (e node) (args node)) node
+  (if (sp-valid s args "reduce" 2 -1 "key from-end start end initial-value")
+    (let ((seq (ci-arg args 1)))
+      (if (cf-type s seq (node "sequence"))
+        (cq-reduce-range s e (ci-arg args 0) (cf-sequence s seq) (dx-tail args 2))
+        (ci-wrong s "reduce" seq "sequence")))
+    (ci-nil)))
 (defun cq-match ((s node) (e node) (test node) (a node) (b node) (inverse bool)) bool
   (/= inverse (if (ci-null test) (ci-eql a b) (dl-truth (dl-primary (ce-call s e test (two "args" a b)))))))
 (defun cq-output ((s node) (original node) (items node) (destructive bool)) node
@@ -81,14 +117,27 @@
     (cond ((not (ci-ok s)) (ci-nil))
           ((or sub fill) (cq-output s orig out (or fill (begins op "n"))))
           ((begins op "count") n) (else (at answer 0)))))
- ; REMOVE is non-destructive. Select the removed positions in traversal order,
-; then emit the surviving elements in source order and source sequence type.
+; DELETE on a proper list relinks only retained cons cells, after predicate
+; evaluation has completed. Vector deletion may return a fresh subsequence.
+(defun cq-delete-list ((original node) (flags node)) node
+  (let ((head (dl-box (ci-nil))) (tail (dl-box (ci-nil))) (cursor (dl-box original)))
+    (fold (i 0 (size flags)) (unused 0)
+      (let ((cell (at cursor 0)))
+        (ci-next cursor)
+        (when (ci-null (at flags i))
+          (if (ci-null (at head 0)) (progn (dl-store head cell) (progn0))
+            (progn (set-at! (at tail 0) 1 cell) (progn0)))
+          (dl-store tail cell) (progn0))) 0)
+    (unless (ci-null (at tail 0)) (set-at! (at tail 0) 1 (ci-nil)))
+    (at head 0)))
+; REMOVE / DELETE share selection of removed positions in traversal order.
+; The result keeps the surviving elements in source order and sequence type.
 (defun cq-remove ((s node) (e node) (op str) (args node)) node
   (let* ((orig (ci-arg args 1)) (seq (cf-sequence s orig)) (opts (dx-tail args 2))
          (lo (cq-limit s opts "start" 0 (size seq))) (hi (cq-limit s opts "end" (size seq) (size seq)))
          (key (ci-opt opts 0 "key" (ci-nil))) (neg (ci-opt opts 0 "test-not" (ci-nil)))
          (test (ci-opt opts 0 "test" neg)) (needle (ci-arg args 0))
-         (pred (repl-contains op "-if")) (inverse (= op "remove-if-not"))
+         (pred (repl-contains op "-if")) (inverse (repl-contains op "-if-not"))
          (back (dl-truth (ci-opt opts 0 "from-end" (ci-nil))))
          (count (ci-opt opts 0 "count" (ci-nil)))
          (limit (cond ((ci-null count) (size seq))
@@ -106,10 +155,50 @@
                           (cq-match s e test needle v (dl-truth neg)))))
         (when yes (set-at! flags j (ci-yes)) (move n (+ 1 (pos n))))
         (move i (+ 1 (pos i)))))
-    (if (not (ci-ok s)) (ci-nil)
-      (progn (fold (i 0 (size seq)) (k 0)
-               (when (ci-null (at flags i)) (push! out (at seq i))) 0)
-             (cq-output s orig out false)))))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((and (begins op "delete") (ci-pair orig))
+           (if (= (pos n) 0) orig (cq-delete-list orig flags)))
+          (else (fold (i 0 (size seq)) (k 0)
+                  (when (ci-null (at flags i)) (push! out (at seq i))) 0)
+                (cq-output s orig out false)))))
+ ; SBCL seq.lisp: default discards an earlier equal item, FROM-END
+; discards a later item. FROM-END compares only retained preceding items.
+; No mutation occurs until selection succeeds.
+(defun cq-duplicate-position? ((s node) (e node) (seq node) (flags node) (i i64)
+                              (lo i64) (hi i64) (back bool) (key node)
+                              (test node) (inverse bool)) bool
+  (let ((value (cq-key s e key (at seq i))) (j (iv-num (if back lo (+ i 1)))) (found-dup (iv-num 0)))
+    (while (and (< (pos j) (if back i hi)) (= (pos found-dup) 0) (ci-ok s) (ci-budget s))
+      (when (and (or (not back) (ci-null (at flags (pos j))))
+                 (cq-match s e test value (cq-key s e key (at seq (pos j))) inverse))
+        (move found-dup 1))
+      (move j (+ 1 (pos j))))
+    (= (pos found-dup) 1)))
+(defun cq-duplicate-flags ((s node) (e node) (seq node) (opts node)
+                           (lo i64) (hi i64)) node
+  (let* ((flags (fold (i 0 (size seq)) (v (node "flags")) (add v (ci-nil))))
+         (key (ci-opt opts 0 "key" (ci-nil))) (neg (ci-opt opts 0 "test-not" (ci-nil)))
+         (test (ci-opt opts 0 "test" neg)) (back (dl-truth (ci-opt opts 0 "from-end" (ci-nil)))))
+    (fold (i lo hi) (unused 0)
+      (when (and (ci-ok s) (ci-budget s)
+                 (cq-duplicate-position? s e seq flags i lo hi back key test (dl-truth neg)))
+        (set-at! flags i (ci-yes))) 0)
+    flags))
+(defun cq-duplicates ((s node) (e node) (op str) (args node)) node
+  (let* ((orig (ci-arg args 0)) (seq (cf-sequence s orig)) (opts (dx-tail args 1))
+         (lo (cq-limit s opts "start" 0 (size seq))) (hi (cq-limit s opts "end" (size seq) (size seq)))
+         (start (ci-opt opts 0 "start" (iv-num 0)))
+         (out (node "args")))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((or (> lo hi) (ci-null start)) (ci-bad s op))
+          (else
+            (let ((flags (cq-duplicate-flags s e seq opts lo hi)))
+              (cond ((not (ci-ok s)) (ci-nil))
+                    ((and (= op "delete-duplicates") (ci-pair orig)) (cq-delete-list orig flags))
+                    (else
+                      (fold (i 0 (size seq)) (unused 0)
+                        (when (ci-null (at flags i)) (push! out (at seq i))) 0)
+                      (cq-output s orig out false))))))))
 (defun cq-map ((s node) (env node) (op str) (args node)) node
   (let* ((target (ci-arg args 0)) (kind (ci-name target)) (into (= op "map-into"))
          (fn (ci-arg args 1)) (seqs (fold (i 2 (size args)) (v (node "")) (add v (cf-sequence s (at args i)))))
@@ -157,7 +246,7 @@
   (and (cf-array? x)
     (let* ((shape (cq-shape x)) (array (or (= name "array") (= name "simple-array")))
            (data (or array (= name "vector"))) (dims (if data (ci-cdr args) args))
-           (elem (if (and data (ci-pair args) (/= (ci-name (ci-car args)) "*")) (ca-element-kind (ci-car args)) "*"))
+           (elem (if (and data (ci-pair args) (/= (ci-name (ci-car args)) "*")) (ca-element-kind s (ci-car args)) "*"))
            (length0 (ci-car dims)))
       (and (or (and array (or (/= name "simple-array") (not (ca-view? x)))) (and (not array) (cf-type s x (node name))))
            (or (= elem "*") (= elem (cq-element x))
@@ -213,7 +302,7 @@
 (defun cq-make ((s node) (type node) (n node) (initial node)) node
   (let* ((name (cq-result-type-name type))
          (required (cq-fixed-length type name))
-         (elem (if (and (ci-pair type) (ci-pair (ci-cdr type))) (ca-element-kind (ci-first type 1)) "t"))
+         (elem (if (and (ci-pair type) (ci-pair (ci-cdr type))) (ca-element-kind s (ci-first type 1)) "t"))
          (kind (cond ((ci-has " string base-string simple-string simple-base-string " name) "character")
                      ((ci-has " bit-vector simple-bit-vector " name) "bit")
                      ((ci-has " vector array simple-array " name) elem)
@@ -300,7 +389,7 @@
     (let* ((old (cq-shape a)) (shape (if (dl-number? dims) (one "vector" dims) (ci-pack s dims)))
            (opts (dx-tail args 2)) (contents (ci-opt opts 0 "initial-contents" (missing)))
            (displaced (ci-opt opts 0 "displaced-to" (ci-nil)))
-           (kind (ca-element-kind (ci-opt opts 0 "element-type" (ca-element-form s (cq-element a))))))
+           (kind (ca-element-kind s (ci-opt opts 0 "element-type" (ca-element-form s (cq-element a))))))
       (cond ((/= (size old) (size shape)) (ci-error s "error" "array rank change"))
             ((/= kind (cq-element a)) (ci-error s "error" "adjust-array element type"))
             ((and (ca-adjustable? a) (cq-adjust-cycle? s a displaced)) (ci-error s "error" "circular displacement"))

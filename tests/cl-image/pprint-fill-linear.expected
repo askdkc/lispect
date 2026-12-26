@@ -1,0 +1,41 @@
+"(AAA
+ BBB
+ CCC
+ DDD)"
+"AAA
+BBB
+CCC DDD"
+"(AAA BBB
+ CCC DDD)"
+"AAA BBB CCC
+DDD"
+"(AAA BBB CCC DDD)"
+"AAA BBB CCC DDD"
+"()"
+"A"
+"(A B . C)"
+"(AAA
+ BBB
+ CCC
+ DDD)"
+"AAA
+BBB
+CCC
+DDD"
+"(AAA
+ BBB
+ CCC
+ DDD)"
+"AAA
+BBB
+CCC
+DDD"
+"(AAA BBB CCC DDD)"
+"AAA BBB CCC DDD"
+"()"
+"A"
+"(A B . C)"
+"pre (A B
+     C D
+     E)"
+"(A . #1=(B A . #1#))"

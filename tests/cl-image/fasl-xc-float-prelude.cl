@@ -1,0 +1,35 @@
+; Adapted from pinned SBCL src/code/cross-early.lisp. See compiler/sbcl/COPYING and CREDITS.
+(unless (find-package "SB-XC") (make-package "SB-XC" :use '("COMMON-LISP")))
+#+lispect
+(shadow '("FTRUNCATE" "SXHASH" "MAX" "*" "/" "<=" "<" "ARRAY-ELEMENT-TYPE" ">=" "FFLOOR" "SIMPLE-VECTOR" "CHAR-CODE" ">" "SQRT" "+" "-" "CODE-CHAR" "=" "MIN" "FCEILING" "MAKE-ARRAY" "/=" "FROUND") "SB-XC")
+(defpackage "SB-XC" (:use "COMMON-LISP") (:shadow "FLOAT" "FLOATP" "SINGLE-FLOAT" "DOUBLE-FLOAT"))
+(in-package "SB-XC")
+ ; The real SBCL cold-package setup imports these from SB-KERNEL. Stock
+ ; SBCL's own kernel functions must remain untouched in the reference run.
+#+lispect
+(shadowing-import '(sb-kernel::make-single-float sb-kernel::%make-double-float) "SB-XC")
+(defstruct (target-num (:constructor nil)))
+(defstruct (float (:include target-num) (:conc-name "FLONUM-") (:constructor nil) (:predicate floatp))
+  (bits (error "unspecified BITS") :type integer :read-only t))
+(defstruct (single-float (:include float (bits (error "unspecified %BITS") :type (signed-byte 32)))
+                         (:constructor %%make-single-float (bits))))
+(defmethod cl:make-load-form ((obj single-float) &optional env)
+  (declare (ignore env))
+  `(make-single-float ,(single-float-bits obj)))
+(defvar *interned-single-floats* (make-hash-table))
+(defun make-single-float (bits)
+  (declare (type (signed-byte 32) bits))
+  (let ((table *interned-single-floats*))
+    (or (gethash bits table) (setf (gethash bits table) (%%make-single-float bits)))))
+(defstruct (double-float (:include float (bits (error "unspecifier %BITS") :type (signed-byte 64)))
+                         (:constructor %%make-double-float (bits))))
+(defmethod cl:make-load-form ((obj double-float) &optional env)
+  (declare (ignore env))
+  `(%make-double-float ,(double-float-bits obj)))
+(defvar *interned-double-floats* (make-hash-table))
+(defun %make-double-float (bits)
+  (declare (type (signed-byte 64) bits))
+  (let ((table *interned-double-floats*))
+    (or (gethash bits table) (setf (gethash bits table) (%%make-double-float bits)))))
+(in-package "COMMON-LISP-USER")
+t

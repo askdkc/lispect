@@ -15,3 +15,11 @@ t
 (assert (= *persistent-complex* #C(3/7 -2/5)))
 (assert (= *persistent-big* 1267650600228229401496703205376))
 t
+(assert (eq (aref *persistent-packed* 0) (aref *persistent-packed* 1)))
+(assert (not (eq (aref *persistent-packed* 0) (aref *persistent-packed* 2))))
+(assert (equal (coerce (aref *persistent-packed* 0) 'list) '(0 128 255)))
+(assert (equal (coerce (aref *persistent-packed* 2) 'list) '(0 128 254)))
+(assert (= (length *persistent-packed-empty*) 0))
+(assert (equal (coerce *persistent-packed-signed* 'list) '(-32768 0 32767)))
+(assert (equal (coerce *persistent-packed-wide* 'list) '(0 18446744073709551615)))
+t

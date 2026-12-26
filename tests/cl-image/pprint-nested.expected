@@ -1,0 +1,64 @@
+nested-linear-40
+(aa [bb cc] dd)
+nested-linear-12
+(aa
+ [bb cc]
+ dd)
+nested-linear-6
+(aa
+ [bb
+  cc]
+ dd)
+nested-mandatory-80
+(aa
+ [b
+  c]
+ dddd)
+nested-mandatory-10
+(aa
+ [b
+  c]
+ dddd)
+nested-mandatory-6
+(aa
+ [b
+  c]
+ dddd)
+nested-fill-40
+(aa [bb cccc dd] ee)
+nested-fill-14
+(aa
+ [bb cccc dd]
+ ee)
+nested-fill-9
+(aa
+ [bb
+  cccc
+  dd]
+ ee)
+nested-fill-6
+(aa
+ [bb
+  cccc
+  dd]
+ ee)
+nested-per-line-40
+; a
+; > b  
+; > c
+; >   d
+; e
+nested-per-line-10
+; a
+; > b  
+; > c
+; >   d
+; e
+literal-parent-18
+(a 
+[b c]
+ dddd)
+literal-parent-7
+(a 
+[b c]
+ dddd)

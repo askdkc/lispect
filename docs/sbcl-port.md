@@ -349,8 +349,11 @@ probe replaces the full Unicode generation gate.
 
 ### Separate ARM64 diagnostics
 
-The stock target uses unmodified SBCL sources and process-local writes.
-The following checks changed the inputs or host options to isolate failures.
+The earlier stock target used unmodified SBCL sources and process-local writes.
+The following historical checks changed the inputs or host options to isolate failures.
+The current target verifies the pinned vendor checkout, applies the two source
+translators only in its temporary clone, and passes that clone as the trusted
+physical build root. Completion of all six stages remains unverified.
 
 | Check | Result |
 |---|---|
@@ -392,6 +395,23 @@ float, specialized vector and character payloads in the private graph
 envelope. They retain signed zero and NaN bits. Older readers do not
 recognize the added records. ARM64 instruction words and the constant pool are stored
 separately, not as process addresses or a printable source substitute.
+Existing package objects resolve by their primary name without creating
+new packages. Structures are supported only for an already-registered
+type with an installed compiled MAKE-LOAD-FORM method whose sole executable
+form is a direct MAKE-LOAD-FORM-SAVING-SLOTS call for all slots.
+Shared references and cycles are preserved; load verifies ordered slot
+layout and method before constructing the graph. Unknown types, arbitrary
+methods and changed layouts are rejected. `tests/cl-image/fasl-structure.sh`
+checks source-removed persistence and rejection cases. This is a bounded
+host prerequisite, not general CLOS FASL support.
+The object-table lookup avoids repeating kind classification for each
+previous object while retaining exact identity and scalar equality.
+Top-level MACROLET, SYMBOL-MACROLET and LOCALLY process their bodies
+with the correct lexical scope and per-form compile/load phase, based
+on SBCL PROCESS-TOPLEVEL-FORM. A compile-only marker must not leak into
+the FASL; local macro bindings must not leak outside the lexical body.
+Bounded fresh-process fixtures cover shared/cyclic graphs and DEFINE-RECORD
+expansion followed by an inherited structure.
 The object table is bounded (8192 objects, 4096 edges per object, 16 MiB
 payload). Integrity is checked on the canonical hex encoding; the checksum
 is corruption detection, not authentication. Loading physical LPCF2 files
@@ -415,8 +435,11 @@ pinned UCD source into `target/sbcl-port/ucd-port/tools-for-build`.
 The byte loop in `WITH-INPUT-UTF8-FILE` is translated to
 `lispect:ucd-normalize-stream`, and `SPLIT-STRING` to the single-scan
 `lispect:ucd-split-string` (including empty fields and UTF-8 separators). The five replacement counters, malformed
-continuations, and the original #xc2 behavior are retained. All other
-SBCL source forms remain verbatim. The upstream checkout is not modified.
+continuations, and the original #xc2 behavior are retained. The source port
+also adapts misc-record interning, ordered range lookup, missing-codepoint filling, canonical
+decomposition fixup, age fixup (ascending codepoint order), and packed page
+output. The existing hash and vector operations retain ownership of storage.
+Other SBCL source forms remain verbatim. The upstream checkout is not modified.
 The original and adapted source must each be tested against the reference
 UCD output manifest; this is not evidence of a completed SBCL host build.
 
@@ -463,3 +486,65 @@ a page is uniform only when the two UCD slots are equal at every
 codepoint. The direct output matches the reference high/low byte layout
 in a three-page differential. No full current ARM64 bootstrap result is
 asserted by these checks.
+The `THE` generalized-place case follows the pinned SBCL
+`src/code/defsetfs.lisp` expander: the type is syntax, not an evaluated place
+operand, and the underlying place supplies the captured operands and store
+operation. Lispect's native compiler already erases type assertions in
+`THE`; this port does not introduce a new type-checking policy. The
+cross-host `TRULY-THE` macro in `src/code/cross-misc.lisp` relies on this
+behavior. Single and multiple-value places, macro expansion and
+read-modify-write evaluation order are tested in `tests/cl-image/the-place.cl`.
+
+The cross-host single and double floating-point structures from
+`src/code/cross-early.lisp` use explicit interning constructors in their
+`MAKE-LOAD-FORM` methods. The private FASL format appends an `xc-float`
+record without renumbering existing opcodes. It preserves the signed bit
+payload and reuses the installed constructor, rather than allocating a
+new structure shell on load. Type/slot layout, bit width, constructor and
+the actual method recipe are checked. This bounded port does not support
+arbitrary constructor-shaped MAKE-LOAD-FORM forms, complex target numbers,
+or SBCL's binary FASL ABI. Fresh-process tests assert exact values and
+canonical EQ identity, including negative zero and a NaN bit payload.
+
+The pinned `src/code/seq.lisp` REDUCE implementation applies its key to
+each selected element exactly once, preserves the initial value and
+accumulator, and reverses argument order for right reduction. The
+unmodified `OUTPUTS-UP-TO-DATE` from `make-host-1.lisp` is exercised with
+newer, older and absent output files, rather than rewriting the upstream
+timestamp expression. The cross-float constructor symbols are owned by
+SB-KERNEL (imported by SB-IMPL); the actual host's MAKE-LOAD-FORM recipe
+was inspected after loading its first physical FASL.
+
+The native host build explicitly supplies a bounded evaluation budget via
+`SBCL_HOST_STEP_LIMIT` (default 1,000,000,000, configurable downwards).
+This keeps the ordinary image default unchanged and does not remove the
+budget. The actual upstream source build must still pass without cached
+Unicode outputs; the cloud source diagnostic passed the reported
+SLURP-PROPLIST point at 400,000,000 but is not native ARM64 validation.
+
+The nested compiled unit graph stores instruction bytes, the operand pool
+and lowering metadata; runtime-only fragment caches and compiler lexical
+environments are excluded. On loading, the native image links the saved
+instructions, and a runtime closure template binds actual lexical cells.
+The source-absent FASL fixture includes the pinned UCD PARSE-CODEPOINTS,
+independent captured values, FLET and recursive LABELS. The actual
+translated UCD file can now be compiled to a physical LPC file in the
+cloud diagnostic; the fresh full load still requires separate verification.
+
+### ARM64 SBCL 2.6.11 bootstrap status (2026-12-26)
+
+The tested Lispect host on macOS/ARM64 completed stages 1–3 of the
+six-stage bootstrap, including all 208 host FASLs, three before-XC
+files, Genesis C headers, and the native C runtime build. Stage 4
+reloaded all 208 host FASLs and produced the first cross-compiler
+artifact (1/307), `obj/from-xc/src/assembly/master.assem-obj` (4,742
+bytes, SHA-256
+`e886583a2ca21c2b92147bd5641618831ed551c766709227533aa52f337b6490`).
+The previous fixed-point `FORMAT ~F` progress-report failure was
+cleared; the actual run reached `src/code/show.lisp` (2/307) and
+exited with `node index out of range`. This file did not complete.
+The exact tested source snapshot passed the native `test-cl-image`
+and generic `test` targets plus the fixed-format differential
+fixture. No SBCL Lisp core has been produced. Stage 4 through stage 6
+and the current full ANSI suite remain incomplete; this is a
+checkpoint, not a completed SBCL port.

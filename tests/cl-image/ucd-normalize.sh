@@ -19,4 +19,14 @@ printf 'A\302\200B' > c2.txt
 printf 'AB' > c2.expected
 "$image" --build-root="$root" '--eval=(with-open-file (i "c2.txt" :element-type (quote (unsigned-byte 8))) (with-open-file (o "c2.actual" :direction :output :element-type (quote (unsigned-byte 8)) :if-exists :supersede) (lispect:ucd-normalize-stream i o 0 0 0 0 0)))'
 cmp c2.expected c2.actual
+# Arbitrary UTF-8 input uses the upstream byte filter, not the counted
+# normalizer. Check NUL, ASCII 126, excluded 127, high bytes, cursor and append.
+printf '\000A\176\177\200\377\303\237B\n' > arbitrary.txt
+printf 'XA\176B\n' > arbitrary.expected
+"$image" --build-root="$root" '--eval=(with-open-file (i "arbitrary.txt" :element-type (quote (unsigned-byte 8))) (assert (= (read-byte i) 0)) (with-open-file (o "arbitrary.actual" :direction :output :element-type (quote (unsigned-byte 8)) :if-exists :supersede) (write-byte 88 o) (lispect:ucd-filter-ascii-stream i o) (assert (null (read-byte i nil nil)))))'
+cmp arbitrary.expected arbitrary.actual
+: > empty.txt
+"$image" --build-root="$root" '--eval=(with-open-file (i "empty.txt" :element-type (quote (unsigned-byte 8))) (with-open-file (o "empty.actual" :direction :output :element-type (quote (unsigned-byte 8)) :if-exists :supersede) (lispect:ucd-filter-ascii-stream i o)))'
+cmp empty.txt empty.actual
+"$image" --build-root="$root" '--eval=(assert (handler-case (progn (with-open-file (i "arbitrary.txt") (with-open-file (o "text-invalid.actual" :direction :output :element-type (quote (unsigned-byte 8)) :if-exists :supersede) (lispect:ucd-filter-ascii-stream i o))) nil) (type-error () t)))'
 printf '%s\n' 'UCD normalization tests passed'

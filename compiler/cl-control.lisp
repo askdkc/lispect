@@ -63,15 +63,31 @@
                              (else (at (cq-shape x) 0)))))
               (if (ca-subscript? index len) (ca-linear-write s x index value)
                 (ca-index-error s "setf elt" index (pos len))))))))
+; The pinned cross-byte.lisp defines separate SB-XC generalized places
+; whose byte specifiers are converted by SB-INT::UNCROSS-BYTE.
+(defun co-field-op ((place node)) str
+  (let ((key (ci-key (ci-car place))))
+    (cond ((or (= key "ldb") (= key "sb-xc::ldb")) "ldb")
+          ((or (= key "mask-field") (= key "sb-xc::mask-field")) "mask-field")
+          (else ""))))
+(defun co-cross-field? ((place node)) bool
+  (ci-has " sb-xc::ldb sb-xc::mask-field " (ci-key (ci-car place))))
 (defun co-field-place? ((place node)) bool
-  (and (ci-pair place) (ci-has " ldb mask-field " (ci-key (ci-car place)))
+  (and (ci-pair place) (/= (co-field-op place) "")
        (ci-pair (ci-cdr place)) (ci-pair (ci-cdr (ci-cdr place)))
        (ci-null (ci-cdr (ci-cdr (ci-cdr place))))))
+(defun co-field-spec ((s node) (env node) (place node)) node
+  (let ((spec (ce-one s env (ci-first place 1))))
+    (if (and (ci-ok s) (co-cross-field? place))
+      (let ((fn (ci-get (at s 1) "sb-int::uncross-byte")))
+        (if (found fn) (dl-primary (ce-call s env fn (one "args" spec)))
+          (ci-error s "undefined-function" "SB-INT::UNCROSS-BYTE")))
+      spec)))
 (defun co-field-write ((s node) (env node) (place node) (v node)) node
-  (let* ((spec (ce-one s env (ci-first place 1))) (base (ci-first place 2))
-         (old (ce-one s env base))
-         (merged (sp-byte-op s (if (= (ci-key (ci-car place)) "ldb") "dpb" "deposit-field")
-                   (add (two "args" v spec) old))))
+  (let* ((spec (co-field-spec s env place)) (base (ci-first place 2))
+         (old (if (ci-ok s) (ce-one s env base) (ci-nil)))
+         (merged (if (ci-ok s) (sp-byte-op s (if (= (co-field-op place) "ldb") "dpb" "deposit-field")
+                   (add (two "args" v spec) old)) (ci-nil))))
     (if (ci-ok s) (progn (co-write s env base merged) v) (ci-nil))))
 (defun co-write-slot ((s node) (reader node) (object node) (value node)) node
   (let ((index (pos (at reader 2))))
@@ -212,12 +228,73 @@
             (dl-store expanded (at packet 0))
             (unless (dl-truth (at packet 1)) (set-tag! done "yes"))))))
     (dl-load expanded)))
+; Adapt SBCL src/code/setf.lisp GET-SETF-EXPANSION: preserve five values,
+; the lexical expansion environment and one evaluation of each place operand.
+(defun co-setf-packet ((temps node) (forms node) (stores node) (writer node) (reader node)) node
+  (add (add (add (two "values" temps forms) stores) writer) reader))
+(defun co-setf-writer ((s node) (place node) (store node)) node
+  (dl-pair (ci-cl-symbol s "setf") (ci-two place store)))
+(defun co-setf-variable-expansion ((s node) (place node)) node
+  (let ((store (cf-gensym-counter s "NEW")))
+    (co-setf-packet (ci-nil) (ci-nil) (ci-one store)
+      (dl-pair (ci-cl-symbol s "setq") (ci-two place store)) place)))
+(defun co-setf-call-expansion ((s node) (place node)) node
+  (let* ((forms (ci-pack s (ci-cdr place)))
+         (temps (fold (i 0 (size forms)) (out (node "args"))
+                  (add out (cf-gensym-counter s "ARG"))))
+         (store (cf-gensym-counter s "NEW"))
+         (reader (dl-pair (ci-car place) (dl-suffix temps 0))))
+    (if (ci-ok s)
+      (co-setf-packet (dl-suffix temps 0) (dl-suffix forms 0) (ci-one store)
+                     (co-setf-writer s reader store) reader) (ci-nil))))
+(defun co-setf-expander ((s node) (place node)) node
+  (if (ci-pair place)
+    (ci-get (at s 21) (cat "define-setf-expander:" (ci-key (ci-car place))))
+    (missing)))
+(defun co-setf-expansion ((s node) (env node) (place node) (depth i64)) node
+  (cond ((> depth 128) (ci-unsupported s "setf expansion depth"))
+        ((not (ci-ok s)) (ci-nil))
+        (else
+          (let ((expander (co-setf-expander s place)))
+            (if (found expander) (sh-expand s env expander place)
+              (let ((expanded (sh-macroexpand-step s env place)))
+                (cond ((not (ci-ok s)) (ci-nil))
+                      ((dl-truth (at expanded 1)) (co-setf-expansion s env (at expanded 0) (+ depth 1)))
+                      ((= (tag place) "sym") (co-setf-variable-expansion s place))
+                      ((co-the-place? place)
+                       (let ((parts (ci-pack s (ci-cdr place))))
+                         (if (= (size parts) 2) (co-setf-expansion s env (at parts 1) (+ depth 1))
+                           (ci-bad s "the place"))))
+                      ((and (ci-pair place) (= (tag (ci-car place)) "sym")
+                            (not (or (co-getf-place? place) (co-field-place? place) (co-values-place? place))))
+                       (co-setf-call-expansion s place))
+                      (else (ci-unsupported s "setf expansion for place")))))))))
+(defun co-get-setf-expansion ((s node) (args node)) node
+  (let ((n (size args)) (e (ci-arg args 1)))
+    (cond ((or (< n 1) (> n 2)) (ci-bad s "get-setf-expansion"))
+          ((not (or (ci-null e) (= (tag e) "environment")))
+           (ci-type-error s "setf expansion environment"))
+          (else (co-setf-expansion s (if (= (tag e) "environment") (at e 0) (missing))
+                                  (ci-arg args 0) 0)))))
 (defun co-capture-ordinal ((s node) (env node) (place node)) node
   (let ((cell (co-ordinal-cell s (ci-key (ci-car place)) (ce-one s env (ci-first place 1)))))
     (ci-two (ci-cl-symbol s "car") (ci-two (ci-cl-symbol s "quote") cell))))
+; SBCL src/code/defsetfs.lisp DEFINE-SETF-EXPANDER THE forwards
+; the underlying place, not the type as an evaluated operand. The native
+; compiler already treats THE as a declaration (sx-convert); preserve the
+; same rule here, including nested macros and multiple-value places.
+(defun co-the-place? ((place node)) bool
+  (and (ci-pair place) (= (ci-key (ci-car place)) "the")))
+(defun co-capture-the ((s node) (env node) (place node)) node
+  (let ((args (ci-cdr place)))
+    (if (and (ci-pair args) (ci-pair (ci-cdr args))
+             (ci-null (ci-cdr (ci-cdr args))))
+      (co-capture-place s env (ci-first args 1))
+      (ci-bad s "the place"))))
 (defun co-capture-place ((s node) (env node) (place node)) node
   (let ((expanded (co-expand-place s env place)))
-    (cond ((co-getf-place? expanded) (co-capture-getf s env expanded))
+    (cond ((co-the-place? expanded) (co-capture-the s env expanded))
+          ((co-getf-place? expanded) (co-capture-getf s env expanded))
           ((co-field-place? expanded) (co-capture-field s env expanded))
           ((co-values-place? expanded) (co-capture-values s env expanded))
           ((co-ordinal-place? expanded) (co-capture-ordinal s env expanded))
@@ -311,7 +388,9 @@
 (defun co-remf ((s node) (env node) (xs node)) node
   (if (and (ci-pair xs) (ci-pair (ci-cdr xs)) (ci-null (ci-cdr (ci-cdr xs))))
     (let* ((place (dl-primary (sh-macroexpand s env (ci-car xs) false)))
-           (captured (if (ci-pair place) (co-capture-place-arguments s env place) place))
+           (captured (cond ((co-the-place? place) (co-capture-the s env place))
+                           ((ci-pair place) (co-capture-place-arguments s env place))
+                           (else place)))
            (indicator (ce-one s env (ci-first xs 1)))
            (plist (ce-one s env captured))
            (removal (if (ci-ok s) (cf-remove-property s plist indicator) (two "property-removal" plist (ci-nil)))))
@@ -380,6 +459,30 @@
                  (packet (cs-request-store-value s condition)))
             (when (ci-ok s) (dl-store current (co-write s env captured (at packet 0))) (progn0))))))
     (if (and (ci-ok s) (found (at selected 0))) (ce-body s env (ci-cdr (at selected 0))) (ci-nil))))
+; Port the restartable CHECK-TYPE expansion from SBCL macros.lisp.
+; TYPE is syntax; evaluate a generalized place again after STORE-VALUE
+; just as the upstream DO expansion does.
+(defun co-check-type-condition ((s node) (value node) (type node) (description node)) node
+  (add (add (two "condition" (node "type-error")
+                 (node (if (= (tag description) "text") (get description 0) "check-type"))) value) type))
+(defun co-check-type ((s node) (env node) (xs node)) node
+  (let* ((args (ci-pack s xs)) (place (ci-arg args 0)) (type (ci-arg args 1)))
+    (if (or (< (size args) 2) (> (size args) 3)
+            (and (ci-pair type) (= (ci-key (ci-car type)) "quote")))
+      (ci-bad s "check-type")
+      (let ((value (dl-box (ce-one s env place))) (done (node "no")))
+        (while (and (ci-ok s) (= (tag done) "no") (ci-budget s))
+          (if (cf-type s (at value 0) type)
+            (set-tag! done "yes")
+            (when (ci-ok s)
+              (let* ((description (if (= (size args) 3) (ce-one s env (at args 2)) (ci-nil)))
+                     (condition (co-check-type-condition s (at value 0) type description))
+                     (packet (if (ci-ok s) (cs-request-store-value s condition) (ci-nil))))
+                (when (ci-ok s)
+                  (co-write s env (co-capture-place s env place) (at packet 0))
+                  (when (ci-ok s) (dl-store value (ce-one s env place)) (progn0))
+                  (progn0))))))
+        (ci-nil)))))
 (defun co-case-clause ((s node) (env node) (clause node) (err node)) node
   (let ((spec (ci-first clause 1)))
     (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env) (ci-cdr (ci-cdr clause)))))
@@ -627,6 +730,41 @@
     (let ((v (co-step s (at scope 0) d state started)))
       (when (and (ci-ok s) (or (not (found state)) (= (tag d) "range")))
         (co-bind-driver-value scope d v)))))
+; SBCL src/code/loop.lisp LOOP-OPTIONAL-TYPE and LOOP-DO-WITH.
+; The type form is syntax, not an initializer. WITH ... AND evaluates
+; the initializers in the same incoming scope; separate WITHs are sequential.
+(defun co-with-type ((s node) (p node)) node
+  (let ((name (co-peek p)))
+    (cond ((= name "of-type") (ci-pop p)
+           (if (ci-more p) (ci-pop p) (ci-bad s "missing LOOP WITH type")))
+          ((ci-has " t fixnum integer float single-float double-float real number symbol list character string vector " name)
+           (ci-pop p))
+          (else (missing)))))
+(defun co-with-default ((s node) (type node)) node
+  (cond ((or (not (found type)) (ci-null type)) (ci-nil))
+        ((cf-type s (ci-nil) type) (ci-nil))
+        ((cf-type s (iv-num 0) type) (iv-num 0))
+        ((cf-type s (dl-to-float (iv-num 0) "single") type) (dl-to-float (iv-num 0) "single"))
+        ((cf-type s (dl-to-float (iv-num 0) "double") type) (dl-to-float (iv-num 0) "double"))
+        ((cf-type s (one "char" (node "x")) type) (one "char" (node "x")))
+        ((cf-type s (dl-text "") type) (dl-text ""))
+        ((cf-type s (dl-vector (node "args")) type) (dl-vector (node "args")))
+        (else (ci-unsupported s "LOOP WITH implicit typed initializer"))))
+(defun co-with-group ((s node) (env node) (p node) (names node)) node
+  (let ((pending (node "")) (more (node "yes")))
+    (while (and (ci-ok s) (found more))
+      (let ((var (ci-pop p)))
+        (co-loop-variable s names var 0)
+        (let* ((type (co-with-type s p))
+               (v (if (= (co-peek p) "=")
+                    (progn (ci-pop p) (ce-one s env (ci-pop p)))
+                    (co-with-default s type))))
+          (when (ci-ok s) (push! pending (two "with-binding" var v)))))
+      (if (= (co-peek p) "and") (progn (ci-pop p) (progn0)) (set-tag! more "")))
+    (if (ci-ok s)
+      (fold (i 0 (size pending)) (scope env)
+        (let ((binding (at pending i))) (cg-bind scope (at binding 0) (at binding 1))))
+      env)))
 (defun co-loop ((s node) (env node) (xs node)) node
   (let ((p (dl-box xs)) (drivers (node "")) (names (node "")) (actions (node "")) (e (dl-box env))
         (label (dl-box (ci-nil))) (finish (dl-box (ci-nil))) (state (two "" (node "args") (ci-nil))) (limit (node "-1")) (again (iv-num 0)))
@@ -640,9 +778,7 @@
              (when (ci-ok s) (push! drivers d) (dl-store e (co-initial-driver-scope (at e 0) d))) (progn0)))
           ((= op "finally") (ci-pop p) (dl-store finish (at p 0)) (dl-store p (ci-nil)) (progn0))
           ((= op "with") (ci-pop p)
-           (co-loop-variable s names (ci-car (at p 0)) 0)
-           (let* ((name (ci-key (ci-pop p))) (v (if (= (co-peek p) "=") (progn (ci-pop p) (ce-one s (at e 0) (ci-pop p))) (ci-nil))))
-             (dl-store e (ci-env (at e 0) name v)) (progn0)))
+           (dl-store e (co-with-group s (at e 0) p names)) (progn0))
           ((= op "repeat") (ci-pop p)
            (let ((n (ce-one s (at e 0) (ci-pop p))))
              (if (integer? (tag n)) (move limit (dt-max (pos n) 0)) (progn (ci-type-error s "repeat") (progn0)))))

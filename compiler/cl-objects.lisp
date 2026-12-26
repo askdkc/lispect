@@ -12,14 +12,22 @@
             (when (or (= kind "reader") (= kind "writer") (= kind "accessor"))
               (ci-put (at s 1) (ci-key fn) (two "access" (node kind) field)) (progn0)))))))
     model))
+; Bare CL condition superclasses retain the standard hierarchy even when
+; the image has not materialized their complete class descriptors.
+(defun cg-standard-condition-is ((from str) (to str)) bool
+  (and (cf-known-condition? from) (cf-known-condition? to)
+       (cf-condition-is from to)))
 (defun cg-is ((s node) (class node) (key str) (depth i64)) bool
   (and (= (tag class) "class") (< depth 32)
     (or (= (get class 0) key)
+      (cg-standard-condition-is (get class 0) key)
       (and (> (size class) 2)
         (let ((supers (ci-pack s (at class 2))))
           (fold (i 0 (size supers)) (ok false)
-            (or ok (= (ci-key (at supers i)) key)
-                (cg-is s (ci-get (at s 20) (ci-key (at supers i))) key (+ depth 1)))))))))
+            (let ((super-key (ci-key (at supers i))))
+              (or ok (= super-key key)
+                  (cg-standard-condition-is super-key key)
+                  (cg-is s (ci-get (at s 20) super-key) key (+ depth 1))))))))))
 ; Class identity is independent of CLASS-NAME and the FIND-CLASS binding.
 (defun cg-is-class ((s node) (model node) (target node) (depth i64)) bool
   (and (= (tag model) "class") (< depth 32)
@@ -183,7 +191,11 @@
       ((= op "make-condition")
        (if (and (found model) (> (size model) 3))
          (let ((obj (two "object" model (ci-table 15))))
-           (cg-fill s obj model args true 0) obj)
+           (cg-fill s obj model args true 0)
+           (if (and (ci-ok s) (cg-is s model "simple-condition" 0))
+             (add obj (two "simple-fields" (ci-opt args 1 "format-control" (ci-nil))
+                                           (ci-opt args 1 "format-arguments" (ci-nil))))
+             obj))
          (cs-make-condition s args)))
       ((= op "make-instance")
        (if (not (found model))

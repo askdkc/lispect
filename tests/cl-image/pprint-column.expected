@@ -1,0 +1,37 @@
+"(AAA BBB)"
+";AAA BBB>"
+"(AAA BBB)"
+";AAA BBB>"
+"(AAA BBB)"
+";AAA BBB>"
+"pre (AAA
+     BBB)"
+"pre ;AAA
+    ;BBB>"
+"pre (AAA BBB)"
+"pre ;AAA BBB>"
+"pre (AAA BBB)"
+"pre ;AAA BBB>"
+"long pre (AAA
+          BBB)"
+"long pre ;AAA
+         ;BBB>"
+"long pre (AAA
+          BBB)"
+"long pre ;AAA
+         ;BBB>"
+"long pre (AAA BBB)"
+"long pre ;AAA BBB>"
+"漢字(AAA
+   BBB)"
+"漢字;AAA
+  ;BBB>"
+"漢字(AAA BBB)"
+"漢字;AAA BBB>"
+"漢字(AAA BBB)"
+"漢字;AAA BBB>"
+"previous
+pre (AAA
+     BBB)"
+pre (AAA
+     BBB)

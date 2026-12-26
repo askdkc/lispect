@@ -1,0 +1,5 @@
+(let ((*print-circle* t) (*print-pretty* nil) (x (list 'a 'b)))
+  (setf (cdr (last x)) x)
+  (write-line (with-output-to-string (s)
+    (pprint-logical-block (s x :prefix "(" :suffix ")")
+      (loop (prin1 (pprint-pop) s) (pprint-exit-if-list-exhausted) (write-char #\Space s))))))

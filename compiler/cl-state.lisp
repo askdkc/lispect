@@ -281,32 +281,283 @@
       (cat3 "|" (fold (i 0 (bytes raw)) (out "")
         (let ((c (peek raw i)) (ch (slice raw i (+ i 1))))
           (cat out (if (or (= c 124) (= c 92)) (cat (slice (cat "|" "\\") 1 2) ch) ch)))) "|"))))
+ ; The escaped spelling must not be case-folded; only ordinary
+; unescaped uppercase reader tokens may take PRINT-CASE presentation.
+ ; SBCL PRINT.LISP SYMBOL-QUOTEP finite-state scan and ASCII
+; CHARACTER-ATTRIBUTES. The existing token printer separately checks
+; case and escapes; this scan supplies its potential-number decision.
+(defun ci-quote-letter? ((c i64)) bool (or (and (>= c 65) (<= c 90)) (and (>= c 97) (<= c 122))))
+(defun ci-quote-sign? ((c i64)) bool (or (= c 43) (= c 45)))
+(defun ci-quote-extension? ((c i64)) bool (or (= c 94) (= c 95)))
+(defun ci-quote-other? ((c i64)) bool
+  (or (= c 33) (= c 64) (= c 36) (= c 37) (= c 38) (= c 42) (= c 61) (= c 126)
+      (= c 91) (= c 93) (= c 123) (= c 125) (= c 63) (= c 60) (= c 62)))
+(defun ci-quote-state ((state str) (c i64) (base i64)) str
+  (let ((letter (ci-quote-letter? c)) (digit (and (< c 128) (sh-int-digit? c base)))
+        (number (and (>= c 48) (<= c 57)))
+        (other (ci-quote-other? c)) (sign (ci-quote-sign? c))
+        (extension (ci-quote-extension? c)) (dot (= c 46)) (slash (= c 47)))
+    (cond
+      ((= state "start")
+       (cond (digit (if letter "last-alpha" "digit"))
+             ((or letter number other slash) "other")
+             (dot "dot-found") ((or sign extension) "start-stuff") (else "quote")))
+      ((= state "dot-found")
+       (cond (letter "start-dot-marker") (digit "dot-digit")
+             ((or number other) "other") ((or sign extension slash) "start-dot-stuff")
+             (dot "dot-found") (else "quote")))
+      ((= state "start-stuff")
+       (cond (digit (if letter "last-alpha" "digit"))
+             ((or number other) "other") (letter "start-marker")
+             (dot "start-dot-stuff") ((or sign extension slash) "start-stuff") (else "quote")))
+      ((= state "start-marker") (if letter "other" (ci-quote-state "start-stuff" c base)))
+      ((= state "start-dot-stuff")
+       (cond (letter "start-dot-stuff") (digit "dot-digit")
+             ((or sign extension dot slash) "start-dot-stuff") ((or number other) "other") (else "quote")))
+      ((= state "start-dot-marker") (if letter "other" (ci-quote-state "start-dot-stuff" c base)))
+      ((= state "dot-digit")
+       (cond (letter "dot-marker") (digit "dot-digit") ((or number other) "other")
+             ((or sign extension dot slash) "dot-digit") (else "quote")))
+      ((= state "dot-marker") (if letter "other" (ci-quote-state "dot-digit" c base)))
+      ((= state "last-alpha")
+       (cond ((or digit sign slash) "alpha-digit")
+             ((or letter number other dot) "other") (else "quote")))
+      ((= state "alpha-digit")
+       (cond ((or digit sign slash) (if letter "last-alpha" "alpha-digit"))
+             (letter "alpha-marker") ((or number other dot) "other") (else "quote")))
+      ((= state "alpha-marker") (if letter "other" (ci-quote-state "alpha-digit" c base)))
+      ((= state "digit")
+       (cond (digit (if letter "alpha-digit" "digit"))
+             ((or number other) "other") (letter "marker")
+             ((or extension slash sign) "digit") (dot "dot-digit") (else "quote")))
+      ((= state "marker") (if letter "other" (ci-quote-state "digit" c base)))
+      (else state))))
+(defun ci-radix-token? ((s node) (raw str)) bool
+  (let ((base (ci-var s "*print-base*")) (n (bytes raw)))
+    (if (or (= n 0) (not (integer? (tag base))) (< (dl-cmp base (iv-num 2)) 0)
+            (> (dl-cmp base (iv-num 36)) 0)) false
+      (let ((state (fold (i 0 n) (mode "start") (ci-quote-state mode (peek raw i) (pos base)))))
+        (or (= state "quote")
+            (and (not (ci-has " other start-stuff start-marker start-dot-stuff start-dot-marker " state))
+                 (not (ci-quote-sign? (peek raw (- n 1))))))))))
+(defun ci-print-case-token ((s node) (raw str) (escape bool)) str
+  (let* ((plain (if escape (ci-print-token raw) raw))
+         (token (if (and escape (= plain raw) (ci-radix-token? s raw)) (cat3 "|" raw "|") plain))
+         (mode (ci-name (ci-var s "*print-case*"))))
+    (if (and (= token raw) (= raw (dialect-upper raw)))
+      (cond ((= mode "downcase") (lower token))
+            ((= mode "capitalize") (cp-text (sp-string-case s "string-capitalize" (one "args" (dl-text token)))))
+            (else token))
+      token)))
 (defun ci-print-symbol ((s node) (v node) (escape bool)) str
   (let ((raw (cs-spelling v)) (home (ci-package s (get v 2))) (current (ci-var s "*package*")))
-    (cond ((not escape) raw)
-          ((ci-keyword? v) (cat ":" (ci-print-token raw)))
-          ((and (found current) (ci-eql v (cs-intern current raw false))) (ci-print-token raw))
-          ((not (found home)) (cat "#:" (ci-print-token raw)))
-          (else (cat3 (ci-print-token (dialect-upper (get home 0)))
-                     (if (ci-eql v (cs-external home raw)) ":" "::") (ci-print-token raw))))))
+    (cond ((not escape) (ci-print-case-token s raw false))
+          ((ci-keyword? v) (cat ":" (ci-print-case-token s raw true)))
+          ((and (found current) (ci-eql v (cs-intern current raw false))) (ci-print-case-token s raw true))
+          ((not (found home)) (cat (if (or (dl-truth (ci-var s "*print-gensym*"))
+                                            (dl-truth (ci-var s "*print-readably*"))) "#:" "")
+                                   (ci-print-case-token s raw true)))
+          (else (cat3 (ci-print-case-token s (dialect-upper (get home 0)) true)
+                     (if (ci-eql v (cs-external home raw)) ":" "::") (ci-print-case-token s raw true))))))
+; SBCL print.lisp: abbreviation uses dynamically bound PRINT-LENGTH and
+; PRINT-LEVEL, unless PRINT-READABLY is true. Diagnostic limits in CI-SHOW
+; are deliberately independent of serializable output.
+(defun ci-print-bound ((s node) (key str)) i64
+  (let ((readably (ci-var s "*print-readably*")) (x (ci-var s key)))
+    (if (or (and (found readably) (dl-truth readably)) (not (found x)) (ci-null x)) -1
+      (if (and (dl-number? x) (>= (dl-cmp x (iv-num 0)) 0))
+        (if (> (dl-cmp x (iv-num 1000000)) 0) -1 (pos x))
+        (progn (ci-type-error s "printer bound") -1)))))
+(defun ci-print-aggregate? ((v node)) bool
+  (or (ci-pair v) (ci-has " vector array fill-vector " (tag v))))
+(defun ci-print-list-cycle? ((v node)) bool
+  (let ((slow (dl-box v)) (fast (dl-box v)) (hit (node "no")))
+    (while (and (= (tag hit) "no") (ci-more fast) (ci-pair (ci-cdr (at fast 0))))
+      (set-at! slow 0 (ci-cdr (at slow 0)))
+      (set-at! fast 0 (ci-cdr (ci-cdr (at fast 0))))
+      (when (same-node? (at slow 0) (at fast 0)) (set-tag! hit "yes")))
+    (= (tag hit) "yes")))
+; Port from SBCL src/code/print.lisp CHECK-FOR-CIRCULARITY.
+; Result contains replacement entry, counter, marker and secondary initiate value.
+; A missing entry is "", assigned labels are positive decimal strings.
+(defun pc-result ((entry str) (counter i64) (marker str) (init str)) node
+  (let ((r (node entry)))
+    (push! r (node (decimal counter))) (push! r (node marker)) (push! r (node init)) r))
+(defun pc-transition ((enabled bool) (table bool) (second bool) (entry str)
+                      (counter i64) (assign bool) (mode str)) node
+  (cond ((not enabled) (pc-result entry counter "NIL" "NIL"))
+        ((not table) (pc-result entry counter "NIL" ":INITIATE"))
+        ((not second)
+         (cond ((= entry "") (pc-result mode counter "NIL" "NIL"))
+               ((= entry "logical") (pc-result "logical-circular" counter "T" "NIL"))
+               ((= entry "ordinary")
+                (if (= mode "logical") (pc-result "logical" counter "NIL" "NIL")
+                  (pc-result "0" counter "T" "NIL")))
+               ((or (= entry "0") (= entry "logical-circular")) (pc-result entry counter "T" "NIL"))
+               (else (pc-result entry counter "INVALID" "NIL"))))
+        ((or (= entry "") (= entry "ordinary") (= entry "logical"))
+         (pc-result entry counter "NIL" "NIL"))
+        ((= entry "logical-circular")
+         (cond ((/= mode "logical") (pc-result entry counter "NIL" "NIL"))
+               (assign (pc-result (decimal (+ counter 1)) (+ counter 1) (decimal (+ counter 1)) "NIL"))
+               (else (pc-result entry counter "T" "NIL"))))
+        ((= entry "0")
+         (if assign (pc-result (decimal (+ counter 1)) (+ counter 1) (decimal (+ counter 1)) "NIL")
+           (pc-result entry counter "T" "NIL")))
+        ((and (integer? entry) (> (integer entry) 0))
+         (pc-result entry counter (decimal (- 0 (integer entry))) "NIL"))
+        (else (pc-result entry counter "INVALID" "NIL"))))
+
+; Runtime context uses EQ table identity and two passes, as OUTPUT-OBJECT.
+(defun ci-circle-on? ((s node)) bool
+  (let ((flag (ci-var s "*print-circle*"))) (and (found flag) (dl-truth flag))))
+(defun ci-circle-context ((s node)) node (ci-var s "%printer-circle-state"))
+(defun ci-circle-new ((s node)) node
+  (two "discover" (cf-hash-create s (node "args") "eq") (iv-num 0)))
+(defun ci-circle-eligible? ((v node)) bool
+  (not (or (ci-null v) (= (tag v) "t") (dl-numeric? v) (= (tag v) "char")
+           (and (= (tag v) "sym") (/= (get v 2) "")))))
+(defun ci-circle-compound? ((v node)) bool
+  (or (ci-print-aggregate? v) (= (tag v) "struct")))
+(defun ci-circle-check ((s node) (v node) (assign bool) (mode str)) str
+  (let ((state (ci-circle-context s)))
+    (if (or (not (ci-circle-on? s)) (not (found state)) (not (ci-circle-eligible? v))) "NIL"
+      (let* ((table (at state 0)) (old (cf-hash-value s table v))
+             (entry (if (found old) (tag old) ""))
+             (next (pc-transition true true (= (tag state) "emit") entry
+                          (pos (at state 1)) assign mode)))
+        (when (/= entry (tag next)) (cf-hash-set s table v (node (tag next))) (progn0))
+        (move (at state 1) (integer (tag (at next 0))))
+        (tag (at next 1))))))
+(defun ci-circle-label ((marker str)) str
+  (if (integer? marker)
+      (let ((value (integer marker)))
+        (cat3 "#" (decimal (if (< value 0) (- 0 value) value)) (if (< value 0) "#" "=")))
+      ""))
+(defun ci-print-list ((s node) (v node) (escape bool) (depth i64)) str
+  (ci-print-list-mode s v escape depth "ordinary"))
+ ; SBCL's deferred logical marker is normally consumed by pretty dispatch.
+; An ordinary, unbounded traversal of that unresolved marker is not safe.
+(defun ci-circle-deferred-ordinary? ((s node) (obj node)) bool
+  (let ((state (ci-circle-context s)))
+    (and (ci-circle-on? s) (found state) (= (tag state) "emit")
+         (not (dl-truth (ci-var s "*print-pretty*")))
+         (= (tag (cf-hash-value s (at state 0) obj)) "logical-circular"))))
+(defun ci-print-list-mode ((s node) (v node) (escape bool) (depth i64) (mode str)) str
+  (let ((bound (ci-print-bound s "*print-length*")) (parts (node "")) (cur (dl-box v)))
+    (when (and (< bound 0) (not (and (ci-circle-on? s) (found (ci-circle-context s)))) (ci-print-list-cycle? v))
+      (ci-error s "print-not-readable" "circular list without print-length") (progn0))
+    (while (and (ci-ok s) (ci-more cur) (< (size parts) (if (< bound 0) 1000000 bound))
+                (or (not (found (ci-circle-context s))) (ci-budget s)))
+      (when (and (< bound 0) (= mode "ordinary") (ci-circle-deferred-ordinary? s (at cur 0)))
+        (ci-unsupported s "unbounded ordinary print of deferred logical circle") (progn0))
+      (when (ci-ok s) (push! parts (node (ci-print-value s (ci-pop cur) escape (+ depth 1)))))
+      ; PRINT.LISP cons PRINT-OBJECT checks the cdr before advancing.
+      (when (and (ci-ok s) (not (ci-null (at cur 0)))
+                 (or (not (ci-more cur))
+                     (and (or (/= mode "logical") (< bound 0) (< (size parts) bound))
+                          (/= (ci-circle-check s (at cur 0) false mode) "NIL"))))
+        (put parts (cat ". " (ci-print-value s (at cur 0) escape (+ depth 1))))
+        (set-at! cur 0 (ci-nil))))
+    (when (and (ci-ok s) (not (ci-null (at cur 0))))
+      (cond ((not (ci-more cur)) (put parts (cat ". " (ci-print-value s (at cur 0) escape (+ depth 1)))))
+            ((>= bound 0) (put parts "..."))
+            (else (ci-error s "print-not-readable" "printer list resource limit") (progn0))))
+    (cat3 "(" (join parts " ") ")")))
+(defun ci-print-vector ((s node) (v node) (escape bool) (depth i64)) str
+  (let* ((bound (ci-print-bound s "*print-length*")) (parts (node ""))
+         (n (dt-min (size v) (if (< bound 0) 1000000 bound))))
+    (when (and (< bound 0) (< n (size v)))
+      (ci-error s "print-not-readable" "printer vector resource limit") (progn0))
+    (fold (i 0 n) (unused 0)
+      (when (ci-ok s) (put parts (ci-print-value s (at v i) escape (+ depth 1)))) 0)
+    (when (and (ci-ok s) (< n (size v))) (put parts "..."))
+    (cat3 "#(" (join parts " ") ")")))
+; Render a structure through its installed PRINT-OBJECT primary method.
+; The caller's printer owns the output buffer and dynamically bound escape flag.
+(defun ci-print-structure ((s node) (v node) (escape bool)) str
+  (let* ((g (ci-get (at s 1) "print-object"))
+         (stream (one "output-stream" (node "")))
+         (args (two "args" v stream))
+         (m (if (= (tag g) "generic") (cg-select s g args false) (missing))))
+    (if (not (found m)) (ci-show v escape 0)
+      (let ((saved (at s 4)))
+        (set-at! s 4 (ci-env saved "*print-escape*" (dl-bool escape)))
+        (ce-call s (missing) (at m 1) args)
+        (set-at! s 4 saved)
+        (join (at stream 0) "")))))
+ ; SBCL PRINT.LISP DESCEND-INTO has a separate dynamically scoped current
+; printer level; the public *PRINT-LEVEL* binding is never decremented.
+(defun ci-pretty-depth ((s node)) i64
+  (let ((depth (ci-var s "%pretty-depth"))) (if (found depth) (pos depth) 0)))
+ ; Ordinary OUTPUT-OBJECT may dispatch conses through a logical block.
+; The default list representation here retains the existing string printer,
+; with the source's separate logical-block marker mode.
+(defun ci-circle-pretty-cons ((s node) (v node) (escape bool) (depth i64)) str
+  (let ((marker (ci-circle-check s v true "logical")) (level (ci-print-bound s "*print-level*")))
+    (cond ((= marker "T") "")
+          ((and (integer? marker) (< (integer marker) 0)) (ci-circle-label marker))
+          (else (cat (ci-circle-label marker)
+            (if (and (>= level 0) (>= (+ depth (ci-pretty-depth s)) level)) "#"
+              (ci-print-list-mode s v escape depth "logical")))))))
+(defun ci-circle-print ((s node) (v node) (escape bool) (depth i64)) str
+  (let ((marker (ci-circle-check s v true "ordinary")))
+    (cond ((= marker "T") "")
+          ((and (integer? marker) (< (integer marker) 0)) (ci-circle-label marker))
+          (else (cat (ci-circle-label marker)
+            (if (and (ci-pair v) (dl-truth (ci-var s "*print-pretty*")))
+                (ci-circle-pretty-cons s v escape depth)
+                (ci-print-plain s v escape depth)))))))
+(defun ci-circle-root ((s node) (v node) (escape bool) (depth i64)) str
+  (let* ((saved (at s 4)) (state (ci-circle-new s)))
+    (set-at! s 4 (ci-env saved "%printer-circle-state" state))
+    (ci-circle-print s v escape depth)
+    (set-tag! state "emit")
+    (move (at state 1) 0)
+    (let ((output (if (ci-ok s) (ci-circle-print s v escape depth) "")))
+      (set-at! s 4 saved) output)))
 (defun ci-print-value ((s node) (v node) (escape bool) (depth i64)) str
-  (cond ((> depth 16) "#")
-        ((= (tag v) "sym") (ci-print-symbol s v escape))
-        ((ci-pair v)
-         (let ((parts (node "")) (cur (dl-box v)))
-           (while (and (ci-more cur) (< (size parts) 100))
-             (push! parts (node (ci-print-value s (ci-pop cur) escape (+ depth 1)))))
-           (unless (ci-null (at cur 0))
-             (put parts (if (ci-more cur) "..." (cat ". " (ci-print-value s (at cur 0) escape (+ depth 1))))))
-           (cat3 "(" (join parts " ") ")")))
-        ((and (= (tag v) "array") (= (cq-element v) "nil")) "#<NIL-ARRAY>")
-        ((ca-vector-view? v) (ci-print-value s (ca-convert s (cq-element v) (ca-view-sequence s v)) escape depth))
-        ((= (tag v) "fill-vector") (ci-print-value s (sh-active v) escape depth))
-        ((= (tag v) "vector")
-         (let ((parts (node "")))
-           (fold (i 0 (dt-min (size v) 100)) (n 0) (put parts (ci-print-value s (at v i) escape (+ depth 1))) 0)
-           (cat3 "#(" (join parts " ") ")")))
-        (else (ci-show v escape depth))))
+  (cond ((or (not (ci-circle-on? s)) (not (ci-circle-eligible? v)))
+         (ci-print-plain s v escape depth))
+        ((found (ci-circle-context s)) (ci-circle-print s v escape depth))
+        ((ci-circle-compound? v) (ci-circle-root s v escape depth))
+        (else (ci-print-plain s v escape depth))))
+ ; SBCL PRINT.LISP OUTPUT-INTEGER / %OUTPUT-RADIX and ratio printing.
+(defun ci-radix-prefix ((base i64)) str
+  (cond ((= base 2) "#b") ((= base 8) "#o") ((= base 16) "#x") (else (cat3 "#" (decimal base) "r"))))
+(defun ci-base-integer ((v node) (base i64)) str
+  (if (= base 10) (tag v)
+    (cat (if (dl-neg? (tag v)) "-" "") (ct-base-digits v base false "" 1))))
+(defun ci-print-rational ((s node) (v node)) str
+  (let ((base (ci-var s "*print-base*")) (radix (dl-truth (ci-var s "*print-radix*"))))
+    (if (not (and (integer? (tag base)) (>= (dl-cmp base (iv-num 2)) 0)
+                  (<= (dl-cmp base (iv-num 36)) 0)))
+      (progn (ci-type-error s "print-base") "")
+      (let ((b (pos base)))
+        (if (= (tag v) "ratio")
+          (cat4 (if radix (ci-radix-prefix b) "") (ci-base-integer (dl-num v) b) "/" (ci-base-integer (dl-den v) b))
+          (cat3 (if (and radix (/= b 10)) (ci-radix-prefix b) "") (ci-base-integer v b)
+                (if (and radix (= b 10)) "." "")))))))
+(defun ci-print-array-allowed? ((s node)) bool
+  (or (dl-truth (ci-var s "*print-array*")) (dl-truth (ci-var s "*print-readably*"))))
+(defun ci-print-plain ((s node) (v node) (escape bool) (depth i64)) str
+  (let ((level (ci-print-bound s "*print-level*")))
+    (cond ((> depth 256) (ci-error s "print-not-readable" "printer depth resource limit") "#")
+          ((and (>= level 0) (>= (+ depth (ci-pretty-depth s)) level) (ci-print-aggregate? v)) "#")
+          ((= (tag v) "sym") (ci-print-symbol s v (or escape (dl-truth (ci-var s "*print-readably*")))))
+          ((dl-rational? v) (ci-print-rational s v))
+          ((= (tag v) "complex") (cat4 "#C(" (ci-print-value s (at v 0) escape (+ depth 1))
+                                        " " (cat (ci-print-value s (at v 1) escape (+ depth 1)) ")")))
+          ((and (cf-array? v) (not (cf-string-object? v))
+                (not (ci-print-array-allowed? s)))
+           (cat3 "#<" (dialect-upper (cf-builtin-type-name v)) ">"))
+          ((ci-pair v) (ci-print-list s v escape depth))
+          ((and (= (tag v) "array") (= (cq-element v) "nil")) "#<NIL-ARRAY>")
+          ((ca-vector-view? v) (ci-print-value s (ca-convert s (cq-element v) (ca-view-sequence s v)) escape depth))
+          ((= (tag v) "fill-vector") (ci-print-value s (sh-active v) escape depth))
+          ((= (tag v) "vector") (ci-print-vector s v escape depth))
+          ((= (tag v) "struct") (ci-print-structure s v escape))
+          (else (ci-show v escape 0)))))
 (defun ci-arg ((a node) (i i64)) node (if (< i (size a)) (at a i) (ci-nil)))
 (defun ci-opt ((args node) (i i64) (name str) (default node)) node
   ; A repeated keyword uses its leftmost value.
@@ -348,17 +599,24 @@
     (push! s (dl-random-state)) ; 47 private HASH-LAYOUT-NAME random state
     (push! s (ci-table 31)) ; 48 function name syntax checkers
     (put s "") ; 49 optional trusted build directory
+    (push! s (missing)) ; 50 active compilation unit
     (let ((cl (ci-new-pkg s "common-lisp")) (user (ci-new-pkg s "common-lisp-user")))
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)
       (each (read-all (cat (ci-builtins) "")) (lambda ((n node)) unit (ci-intern cl (tag n)) (progn0)))
-      (each (read-all "*package* *read-base* *read-default-float-format* *read-suppress* *debug-io* *query-io* *standard-input* *terminal-io* *readtable* *standard-output* *error-output* *trace-output* *print-circle* *print-pretty* *random-state* *gensym-counter*
+      (each (read-all "*package* *read-base* *read-default-float-format* *read-suppress* *debug-io* *query-io* *standard-input* *terminal-io* *readtable* *standard-output* *error-output* *trace-output* *print-circle* *print-pretty* *print-right-margin* *print-miser-width* *print-pprint-dispatch* *print-base* *print-radix* *print-case* *print-array* *print-gensym* *print-lines* *print-length* *print-level* *print-readably* *print-escape* *random-state* *gensym-counter*
               *default-pathname-defaults* *load-truename* *load-pathname* *compile-file-truename*
               *compile-file-pathname* *load-verbose* *load-print* *compile-print* *compile-verbose* *features*")
         (lambda ((n node)) unit
           (ci-intern cl (tag n)) (ci-put (at s 12) (tag n) (ci-yes)) (ci-global s (tag n) (ci-nil)) (progn0)))
       (ci-global s "*package*" user)
       (ci-global s "*read-base*" (iv-num 10))
+      (ci-global s "*print-escape*" (ci-yes))
+      (ci-global s "*print-base*" (iv-num 10))
+      (ci-global s "*print-case*" (ci-keyword s "upcase"))
+      (ci-global s "*print-array*" (ci-yes))
+      (ci-global s "*print-gensym*" (ci-yes))
+      (ci-global s "*print-pprint-dispatch*" (pp-dispatch-table))
       (ci-global s "*read-default-float-format*" (ci-intern cl "single-float"))
       (ci-global s "*random-state*" (at s 14))
       (ci-global s "*gensym-counter*" (iv-num 0))
@@ -366,7 +624,7 @@
       (ci-global s "*readtable*" (sh-readtable (ci-nil) (ci-keyword s "upcase")))
       (each (read-all "*debug-io* *query-io* *standard-input* *terminal-io* *trace-output*")
         (lambda ((x node)) unit (ci-global s (tag x) (node "stdin")) (progn0)))
-      (ci-global s "*standard-output*" (node "stdout")) (ci-global s "*error-output*" (node "stderr"))
+      (ci-global s "*standard-output*" (one "stdout" (ci-nil))) (ci-global s "*error-output*" (one "stderr" (ci-nil)))
       (ci-global s "*default-pathname-defaults*" (one "path" (node "./")))
       (let ((keys (node "args")) (internal (ci-new-pkg s "sb-int")))
         (each (read-all (sp-lambda-keys)) (lambda ((name node)) unit

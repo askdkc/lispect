@@ -1,0 +1,38 @@
+"(AAA
+ BBB
+ CCC)"
+"AAA BBB"
+"pre (AAA
+     BBB)"
+"\"atom\""
+"[AAA
+ BBB]"
+"; AAA
+; BBB!"
+"AAA BBB"
+"(AA BB)"
+"(AAA
+ BBB
+ CCC)"
+"(a (BBB
+    CCC))"
+"(AAA
+ ...)"
+"(AAA
+ ...)"
+"x (ABC  D) y end"
+"(A
+ (BB CC)
+ D)"
+"(A B)/C"
+"A"
+"(AAA BBB
+ CCC)"
+"(one
+ two
+ three)"
+"(AAA BBB)/z"
+"(AAABBB
+ CCC)"
+"(AAA
+ BBB CCC)"

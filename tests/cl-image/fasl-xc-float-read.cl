@@ -1,0 +1,12 @@
+(in-package "SB-XC")
+(assert (eq *single-neg-zero* (make-single-float -2147483648)))
+(assert (eq *single-positive* (make-single-float 1065353216)))
+(assert (eq *double-neg-zero* (%make-double-float -9223372036854775808)))
+(assert (eq *double-nan* (%make-double-float 9221120237041090561)))
+(assert (cl:= (double-float-bits *double-neg-zero*) -9223372036854775808))
+(assert (cl:= (double-float-bits *double-nan*) 9221120237041090561))
+(assert (eq (first *shared*) (second *shared*)))
+(assert (eq (first *shared*) *single-neg-zero*))
+(assert (eq (third *shared*) *double-nan*))
+(format t "CROSS-FLOAT-FASL OK~%")
+t

@@ -6,6 +6,20 @@
   (and (= (size stream) 5) (or (= (tag stream) "input-stream") (= (tag stream) "output-stream")
                               (= (tag stream) "binary-input") (= (tag stream) "binary-output"))))
 (defun sf-open? ((v node)) bool (and (sf-file? v) (dl-truth (at v 4))))
+; Resolve a DEFTYPE before selecting the stream representation, using the
+; same registered package-qualified compiler expander and budget as TYPEP.
+; This is required for the pinned SB-ASSEM:ASSEMBLY-UNIT alias.
+(defun sf-expand-element-type ((s node) (type node)) node
+  (let ((expander (cf-defined-type-expander s type)))
+    (cond ((not (found expander)) type)
+          ((not (and (ci-ok s) (ci-budget s) (ci-eval-depth-allowed? s)))
+           (if (ci-ok s) (ci-unsupported s "recursive stream element type expansion limit") (ci-nil)))
+          (else
+            (let ((args (if (ci-pair type) (ci-pack s (ci-cdr type)) (node "args"))))
+              (move (at s 11) (+ 1 (pos (at s 11))))
+              (let* ((expanded (dl-primary (ce-call s (missing) expander args)))
+                     (resolved (if (ci-ok s) (sf-expand-element-type s expanded) (ci-nil))))
+                (move (at s 11) (- (pos (at s 11)) 1)) resolved))))))
 (defun sf-binary? ((type node)) bool
   (let ((name (ci-name (if (ci-pair type) (ci-car type) type))))
     (or (= name "signed-byte") (= name "unsigned-byte") (= name "bit") (= name "integer"))))
@@ -45,10 +59,11 @@
          (output (= dir "output")) (probe (= dir "probe"))
          (missing-file (ci-opt args 1 "if-does-not-exist" (if probe (ci-nil) (ci-keyword s (if output "create" "error")))))
          (existing (ci-opt args 1 "if-exists" (ci-keyword s "new-version")))
-         (old (sf-object s path)) (type (ci-opt args 1 "element-type" (cr-atom s "character")))
+         (old (sf-object s path)) (type (sf-expand-element-type s (ci-opt args 1 "element-type" (cr-atom s "character"))))
          (binary (sf-binary? type)) (present (or (found old) (cp-present path))))
     (when (= (tag s) "trace") (console "stderr" (cat4 "OPEN " dir " " (cat path "\n"))))
     (cond
+      ((not (ci-ok s)) (ci-nil))
       ((or (= (cp-text spec) "") (/= (rem (size args) 2) 1)) (ci-bad s "invalid open arguments"))
       ((and (ci-null (ci-opt args 1 "allow-other-keys" (ci-nil)))
             (fold (i 0 (/ (- (size args) 1) 2)) (bad false)
@@ -87,14 +102,31 @@
                              (progn (cp-host-io s "write" path "" "") empty))))))
                (kind (if output (if binary "binary-output" "output-stream")
                                 (if binary "binary-input" "input-stream"))))
-          (add (add (add (two kind data (iv-num 0)) (node path)) type) (dl-bool (not probe))))))))
+          (add (add (add (two kind data (iv-num (if (and binary output (= (ci-kw existing) "append")) (size data) 0))) (node path)) type) (dl-bool (not probe))))))))
+; SBCL native stream misc FINISH-OUTPUT/FORCE-OUTPUT publish pending
+; output without closing. The overlay gets an independent snapshot, and
+; trusted file writes retain the existing checked/atomic host path.
+(defun sf-publish-output ((s node) (v node)) unit
+  (if (= (cp-host-root s) "")
+    (let ((snapshot (if (= (tag v) "binary-output")
+                      (fold (i 0 (size (at v 0))) (out (node "binary")) (add out (at (at v 0) i)))
+                      (dl-text (join (at v 0) "")))))
+      (ci-put (at s 31) (get v 2) snapshot) (progn0))
+    (sf-host-output s v)))
+(defun sf-flush ((s node) (op str) (args node)) node
+  (let* ((stream (ci-arg args 0)) (dest (ct-output-destination s stream)))
+    (cond ((> (size args) 1) (ci-bad s op))
+          ((or (and (sf-file? dest) (not (sf-open? dest))) (= (tag dest) "closed-stream"))
+           (ci-error s "stream-error" "closed stream"))
+          ((and (sf-file? dest) (or (= (tag dest) "output-stream") (= (tag dest) "binary-output")))
+           (sf-publish-output s dest) (ci-nil))
+          ((cf-type s dest (node "stream")) (ci-nil))
+          (else (ci-wrong s op dest "stream")))))
 (defun sf-close ((s node) (v node) (abort bool)) node
   (cond
     ((sf-open? v)
      (when (and (not abort) (or (= (tag v) "output-stream") (= (tag v) "binary-output")))
-       (if (= (cp-host-root s) "")
-         (progn (ci-put (at s 31) (get v 2) (if (= (tag v) "binary-output") (at v 0) (dl-text (join (at v 0) "")))) (progn0))
-         (sf-host-output s v)))
+       (sf-publish-output s v))
      (set-at! v 4 (ci-nil)) (ci-yes))
     ((sf-file? v) (ci-yes))
     ((or (= (tag v) "input-stream") (= (tag v) "output-stream")) (set-tag! v "closed-stream") (ci-yes))
@@ -115,6 +147,43 @@
                             (= (slice name 2 (bytes name)) (slice (tag b) (cp-after (tag b) 46) (bytes (tag b)))))))
           (push! entries (cp-path (tag b))))))))
     (dl-suffix entries 0)))
+ ; Pinned SBCL FILE-POSITION in src/code/stream.lisp and GENESIS
+; OUTPUT-GSPACE: binary file seeks are in element units, and writing
+; overwrites at the cursor, zero-filling any formerly unallocated gap.
+; SBCL compiler/main.lisp source offsets use FILE-POSITION on the
+; source character file stream. The immutable UTF-8 buffer cursor is
+; already measured in bytes; binary streams remain in element units.
+(defun sf-position-end ((stream node)) i64
+  (if (= (tag stream) "input-stream") (bytes (cp-text (at stream 0)))
+      (size (at stream 0))))
+(defun sf-file-position ((s node) (args node) (stream node)) node
+  (cond ((or (< (size args) 1) (> (size args) 2)) (ci-bad s "file-position"))
+        ((not (sf-open? stream)) (ci-type-error s "file-position"))
+        ((not (or (= (tag stream) "binary-input") (= (tag stream) "binary-output") (= (tag stream) "input-stream")))
+         (ci-unsupported s "character output file-position"))
+        ((= (size args) 1) (iv-num (pos (at stream 1))))
+        (else
+          (let ((value (at args 1)))
+            (cond ((= (ci-kw value) "start") (move (at stream 1) 0) (ci-yes))
+                  ((= (ci-kw value) "end") (move (at stream 1) (sf-position-end stream)) (ci-yes))
+                  ((and (integer? (tag value)) (>= (pos value) 0))
+                   (move (at stream 1) (pos value)) (ci-yes))
+                  (else (ci-type-error s "file-position")))))))
+(defun sf-write-binary-byte ((s node) (value node) (stream node)) node
+  ; SBCL's binary stream writer checks the element before advancing the
+; position or touching buffered output. In particular, Genesis octet
+; streams must reject out-of-range integers at WRITE-BYTE, not CLOSE.
+  (if (and (sf-open? stream) (= (tag stream) "binary-output")
+           (dl-number? value) (cf-type s value (at stream 3)))
+    (let ((data (at stream 0)) (cursor (at stream 1)))
+      (while (and (< (size data) (pos cursor)) (ci-budget s))
+        (push! data (iv-num 0)))
+      (if (ci-ok s)
+        (progn
+          (if (< (pos cursor) (size data)) (set-at! data (pos cursor) value) (push! data value))
+          (move cursor (+ 1 (pos cursor))) value)
+        (ci-nil)))
+    (ci-type-error s "write-byte")))
 (defun sf-call ((s node) (op str) (args node) (x node) (y node)) node
   (cond
     ((= op "ensure-directories-exist")
@@ -137,9 +206,8 @@
            ((cf-type s x (node "stream")) (ci-yes)) (else (ci-wrong s op x "stream"))))
     ((= op "stream-element-type")
      (cond ((sf-file? x) (at x 3)) ((cf-type s x (node "stream")) (cr-atom s "character")) (else (ci-type-error s op))))
-    ((= op "write-byte")
-     (if (and (sf-open? y) (= (tag y) "binary-output") (dl-number? x))
-       (progn (push! (at y 0) x) x) (ci-type-error s op)))
+    ((= op "file-position") (sf-file-position s args x))
+    ((= op "write-byte") (sf-write-binary-byte s x y))
     ((= op "read-byte")
      (if (and (sf-open? x) (= (tag x) "binary-input"))
        (let ((i (pos (at x 1))))
@@ -189,3 +257,43 @@
             (if bytesp (sf-call s "write-byte" args item stream)
               (ct-io s "write-char" args item stream))
             (move pos0 (+ (pos pos0) 1)))) seq))))
+
+
+; Host UTF-8 boundary of SBCL src/code/octets.lisp STRING-TO-OCTETS.
+; The Lispect text representation is already UTF-8 except internal NUL
+; (C0 80). Convert that representation to canonical octets without
+; losing character-indexed START/END semantics.
+(defun sf-utf8-octets ((s node) (text str) (null-pad bool)) node
+  (let ((out (node "vector")))
+    (if (not (fo-utf8? text)) (ci-error s "error" "invalid UTF-8 character")
+      (progn
+        (fold (i 0 (bytes text)) (next 0)
+          (cond ((< i next) next)
+                ((and (= (byte-at text i) 192) (= (peek text (+ i 1)) 128))
+                 (push! out (iv-num 0)) (+ i 2))
+                (else (push! out (iv-num (byte-at text i))) (+ i 1))))
+        (when null-pad (push! out (iv-num 0)))
+        (let* ((type (ci-two (ci-cl-symbol s "unsigned-byte") (iv-num 8)))
+               (args (add (add (add (two "args" (iv-num (size out)) (ci-keyword s "element-type"))
+                           type) (ci-keyword s "initial-contents")) (dl-vector out))))
+          (ca-make s "make-array" args))))))
+(defun sf-string-to-octets ((s node) (args node)) node
+  (let ((x (ci-arg args 0)))
+    (cond ((not (sp-valid s args "string-to-octets" 1 -1 "external-format start end null-terminate")) (ci-nil))
+          ((not (cf-string-object? x)) (ci-wrong s "string-to-octets" x "string"))
+          (else
+            (let* ((format0 (ci-opt args 1 "external-format" (ci-keyword s "default")))
+                   (value (cf-string-text s x)) (text (get value 0)) (n (pos (dl-vlength value)))
+                   (start (ci-opt args 1 "start" (iv-num 0))) (end0 (ci-opt args 1 "end" (ci-nil)))
+                   (end (if (ci-null end0) (iv-num n) end0)))
+              (cond ((not (or (ci-eql format0 (ci-keyword s "utf-8")) (ci-eql format0 (ci-keyword s "default"))))
+                     (ci-unsupported s "string-to-octets external format"))
+                    ((not (and (integer? (tag start)) (integer? (tag end))
+                       (>= (dl-cmp start (iv-num 0)) 0) (<= (dl-cmp start end) 0)
+                       (<= (dl-cmp end (iv-num n)) 0)))
+                     (ci-type-error s "string-to-octets bounds"))
+                    (else (sf-utf8-octets s (slice text (dl-byte-pos text (pos start)) (dl-byte-pos text (pos end)))
+                                    (dl-truth (ci-opt args 1 "null-terminate" (ci-nil)))))))))))
+(defun sf-install-octets ((s node)) unit
+  (let ((key (ci-key (ci-export-name (ci-package s "sb-ext") "string-to-octets"))))
+    (ci-put (at s 18) key (node "string-to-octets")) (progn0)))

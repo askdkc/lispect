@@ -1,0 +1,10 @@
+(in-package :cl-user)
+(assert (equal (parse-codepoints " A  BC ") '(10 188)))
+(assert (= (parse-codepoints "41" :singleton-list nil) 65))
+(let ((a (capture-value 10)) (b (capture-value 20)))
+  (assert (= (funcall a 1) 11))
+  (assert (= (funcall b 1) 21)))
+(assert (= (local-function 10) 11))
+(assert (= (local-recursion 5) 15))
+(format t "CLOSURE FASL OK~%")
+t

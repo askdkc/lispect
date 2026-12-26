@@ -1,0 +1,41 @@
+"(aa
+ bb
+ cc
+ dd)"
+"(aa ..)"
+"(aa ..)"
+"(aa
+ bb ..)"
+"(aa
+ bb
+ cc ..)"
+"(aa
+ bb
+ cc
+ dd)"
+"(aa
+ bb
+ cc
+ dd)"
+"(aa bb cc dd)"
+"(aa bb cc dd)"
+"(aa bb cc dd)"
+"[outer ..]"
+"[outer
+ (inner ..)]"
+"[outer
+ (inner
+  next ..)]"
+"(aa
+bb)"
+"[first
+(second ..)]"
+"(aa ..)"
+"(aa ..)"
+"(aa ..)"
+"(aa ..)"
+"(aa bb cc dd)"
+"(aa bb cc dd)"
+"(aa bb cc dd)"
+"> aa  ..!"
+"[<<aaa ..>>]"

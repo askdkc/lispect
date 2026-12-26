@@ -1,0 +1,10 @@
+(T 98 0 200)
+T
+T
+T
+T
+(4 4)
+(T 3)
+(T T (UNSIGNED-BYTE 8))
+ERROR
+T

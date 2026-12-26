@@ -110,6 +110,36 @@
   (let ((v (ci-var s "*read-base*")))
     (if (and (integer? (tag v)) (>= (pos v) 2) (<= (pos v) 36)) (pos v)
       (progn (ci-type-error s "read-base") 10))))
+; A colon inside a vertical-bar or backslash escape belongs to the
+; symbol spelling, not the package separator. Split the original token
+; before folding the unescaped segments of each name.
+(defun cr-unescaped-colon ((raw str)) i64
+  (let ((i (iv-num 0)) (quoted (node "no")) (separator (iv-num -1)))
+    (while (and (< (pos i) (bytes raw)) (< (pos separator) 0))
+      (let ((ch (peek raw (pos i))))
+        (cond ((= ch 92) (move i (+ (pos i) 2)))
+              ((= ch 124) (set-tag! quoted (if (= (tag quoted) "yes") "no" "yes"))
+                          (move i (+ (pos i) 1)))
+              ((and (= ch 58) (= (tag quoted) "no")) (move separator (pos i)))
+              (else (move i (+ (pos i) 1))))))
+    (pos separator)))
+(defun cr-escaped-symbol ((s node) (raw str)) node
+  (let ((colon (cr-unescaped-colon raw)) (n (bytes raw)))
+    (if (< colon 0)
+      (cs-intern (ci-var s "*package*") (cr-token-case s raw (iv-num 0) false true) true)
+      (let* ((internal (= (peek raw (+ colon 1)) 58))
+             (suffix (slice raw (+ colon (if internal 2 1)) n))
+             (home (if (= colon 0) "keyword"
+                       (lower (cr-token-case s (slice raw 0 colon) (iv-num 0) false true))))
+             (pkg (ci-package s home)))
+        (cond ((or (and (= colon 0) internal) (>= (cr-unescaped-colon suffix) 0))
+               (ci-error s "reader-error" "invalid package marker"))
+              ((not (found pkg)) (ci-error s "package-error" raw))
+              (else
+                (let* ((name (cr-token-case s suffix (iv-num 0) false true))
+                       (value (if (or (= colon 0) internal) (cs-intern pkg name true)
+                                 (cs-external pkg name))))
+                  (if (found value) value (ci-error s "reader-error" (cat "not exported " raw))))))))))
 (defun cr-atom ((s node) (a str)) node
   (let* ((b (peek a 0)) (n (bytes a)) (numeric (or (= b 46) (= b 43) (= b 45) (and (>= b 48) (<= b 57))))
          (base (cr-read-base s)) (slash (if (= base 10) (if numeric (dc-ratio-slash a) -1) (cr-radix-ratio-slash a base)))
@@ -298,10 +328,8 @@
             (let* ((a (cr-token s src p false)) (raw (slice src i (pos p))))
               (cond (off (ci-nil))
                     ((= c 58) (cs-intern (ci-package s "keyword") (cr-token-case s raw (iv-num 1) false true) true))
-                    ((and (/= (cr-read-base s) 10) (or (repl-contains raw "\\") (repl-contains raw "|")))
-                     (cs-intern (ci-var s "*package*") (cr-token-case s raw (iv-num 0) false true) true))
-                    ((= c 124) (cs-intern (ci-var s "*package*") a true))
-                    ((repl-contains raw "\\:") (ci-intern (ci-var s "*package*") a))
+                    ((or (repl-contains raw "\\") (repl-contains raw "|"))
+                     (cr-escaped-symbol s raw))
                     (else (cr-atom s a))))))))
 
 

@@ -150,6 +150,15 @@
           (cn-fit s (dl-scale rounded 2 shift) kind))))))
  ; ABS in src/code/irrat.lisp uses HYPOT for floating components. Form
 ; the squared magnitude exactly so intermediate products cannot overflow.
+; Pinned SBCL src/code/numbers.lisp SIGNUM preserves numeric zero,
+; returns a unit of the input real format, or divides a complex by ABS.
+(defun cn-signum ((s node) (x node)) node
+  (cond ((not (dl-numeric? x)) (ci-wrong s "signum" x "number"))
+        ((cn-number-equal x (iv-num 0)) x)
+        ((= (tag x) "complex") (cn-op s x (cn-complex-abs s x) "/"))
+        ((cn-nan? x) (cn-invalid s "signum"))
+        ((dl-float? x) (cn-fit s (iv-num (if (cn-sign-bit-set x) -1 1)) (tag x)))
+        (else (iv-num (if (< (dl-qcmp x (iv-num 0)) 0) -1 1)))))
 (defun cn-complex-abs ((s node) (z node)) node
   (let ((a (at z 0)) (b (at z 1)))
     (cond ((or (cn-signaling? a) (cn-signaling? b)) (cn-invalid s "abs"))

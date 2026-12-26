@@ -18,7 +18,7 @@
              (p (sys_mmap 0 limit 3 4098 -1 0)))
         (if (= p -1)
           (literal (+ o 56) (addr "code-map-error"))
-          (let* ((n (decode_words src p)))
+          (let* ((n (decode_words src p limit)))
             (sys_cacheflush p n)
             (if (= (sys_mprotect p limit 5) 0)
               (progn (st (+ o 48) (- 0 limit)) (st (+ o 88) p)

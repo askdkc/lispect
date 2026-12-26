@@ -35,7 +35,12 @@
       (let* ((args (add (two "args" dims (ci-keyword s "element-type")) (ca-element-form s kind)))
              (supplied (found contents)))
         (push! args (ci-keyword s (if supplied "initial-contents" "initial-element")))
-        (push! args (if supplied contents init))
+        ; Unlike a rectangular integer vector, float and complex lanes
+        ; cannot accept an integer zero. Preserve explicit initial-element
+        ; validation, but construct the appropriate zero when omitted.
+        (push! args (cond (supplied contents) ((found init) init)
+                         ((sa-numeric-kind? kind) (sa-numeric-zero kind))
+                         (else (iv-num 0))))
         (xa-register s (ca-make s "make-array" args) kind keep)))))
 (defun xa-from-octets ((s node) (raw node) (type node) (stride node)) node
   (if (not (and (cf-type s raw (node "vector")) (sx-fixnum? stride) (> (pos stride) 0)))
@@ -59,7 +64,7 @@
   (cond ((= op "make-array")
          (if (sp-valid s args op 1 -1 "element-type initial-contents initial-element retain-specialization-for-after-xc-core")
            (xa-make s x (ci-opt args 1 "element-type" (ci-yes)) (ci-opt args 1 "initial-contents" (missing))
-                    (ci-opt args 1 "initial-element" (iv-num 0))
+                    (ci-opt args 1 "initial-element" (missing))
                     (ci-opt args 1 "retain-specialization-for-after-xc-core" (ci-nil)))
            (ci-nil)))
         ((= op "clear") (if (= (size args) 0) (progn (xa-clear (xa-registry s)) (ci-nil)) (ci-bad s op)))

@@ -142,7 +142,70 @@
              (rt-out c (cat "b " begin)) (rt-out c (cat end ":"))
              (rt-out c (cat "ldr x0" (rt-slot c (+ s 2))))))
           (else (rt-call c env x s)))))
+; A typechecked two-argument scalar indexed load has the same address
+; arithmetic as AArch64 LDR (register offset). Match the entire body;
+; never elide calls, stores, additional expressions or other widths.
+(defun rt-indexed-load? ((d node)) bool
+  (and (= (size d) 5) (= (get d 3) "i64")
+       (let ((ps (at d 2)) (body (at d 4)))
+         (and (= (size ps) 2)
+              (= (get (at ps 0) 1) "i64") (= (get (at ps 1) 1) "i64")
+              (iv-arity body "ld" 1)
+              (let ((address (at body 1)))
+                (and (iv-arity address "+" 2)
+                     (not (group? (at address 1))) (not (group? (at address 2)))
+                     (= (get address 1) (head (at ps 0)))
+                     (= (get address 2) (head (at ps 1)))))))))
+; The state base is a fixed image-local address. These checked scalar
+; leaf forms preserve the exact 64-bit effective address and ST's
+; returned address, not just the store effect.
+(defun rt-state-offset? ((x node) (param node)) bool
+  (and (iv-arity x "+" 2) (iv-arity (at x 1) "state" 0)
+       (not (group? (at x 2))) (= (get x 2) (head param))))
+(defun rt-state-load? ((d node)) bool
+  (and (= (size d) 5) (= (get d 3) "i64")
+       (let ((ps (at d 2)) (body (at d 4)))
+         (and (= (size ps) 1) (= (get (at ps 0) 1) "i64")
+              (iv-arity body "ld" 1)
+              (rt-state-offset? (at body 1) (at ps 0))))))
+(defun rt-state-store? ((d node)) bool
+  (and (= (size d) 5) (= (get d 3) "i64")
+       (let ((ps (at d 2)) (body (at d 4)))
+         (and (= (size ps) 2) (= (get (at ps 0) 1) "i64") (= (get (at ps 1) 1) "i64")
+              (iv-arity body "st" 2) (rt-state-offset? (at body 1) (at ps 0))
+              (not (group? (at body 2))) (= (get body 2) (head (at ps 1)))))))
+; A complete three-slot scalar write, using distinct typed formals,
+; can keep all inputs in argument registers. Preserve the three separate
+; stores and their order, and the explicit constant numeric result.
+(defun rt-triple-slot? ((x node) (base node) (val node) (off str)) bool
+  (and (iv-arity x "st" 2) (not (group? (at x 2)))
+       (= (get x 2) (head val))
+       (let ((addr (at x 1)))
+         (if (= off "0")
+           (and (not (group? addr)) (= (tag addr) (head base)))
+           (and (iv-arity addr "+" 2) (not (group? (at addr 1)))
+                (not (group? (at addr 2))) (= (get addr 1) (head base))
+                (= (get addr 2) off))))))
+(defun rt-triple-store? ((d node)) bool
+  (and (= (size d) 8) (= (get d 3) "i64")
+       (let ((ps (at d 2)))
+         (and (= (size ps) 4)
+              (fold (i 0 4) (ok true) (and ok (= (get (at ps i) 1) "i64")))
+              (rt-triple-slot? (at d 4) (at ps 0) (at ps 1) "0")
+              (rt-triple-slot? (at d 5) (at ps 0) (at ps 2) "8")
+              (rt-triple-slot? (at d 6) (at ps 0) (at ps 3) "16")
+              (not (group? (at d 7))) (= (get d 7) "0")))))
 (defun rt-function ((c node) (d node)) unit
+  (cond ((rt-indexed-load? d)
+         (print (cat3 "_rt_" (get d 1) ":\nldr x0,[x0,x1]\nret")))
+        ((rt-state-load? d)
+         (print (cat3 "_rt_" (get d 1) ":\nadrp x1,_state@PAGE\nadd x1,x1,_state@PAGEOFF\nldr x0,[x1,x0]\nret")))
+        ((rt-state-store? d)
+         (print (cat3 "_rt_" (get d 1) ":\nadrp x2,_state@PAGE\nadd x2,x2,_state@PAGEOFF\nadd x0,x2,x0\nstr x1,[x0]\nret")))
+        ((rt-triple-store? d)
+         (print (cat3 "_rt_" (get d 1) ":\nstr x1,[x0]\nstr x2,[x0,#8]\nstr x3,[x0,#16]\nmov x0,#0\nret")))
+        (else (rt-stack-function c d))))
+(defun rt-stack-function ((c node) (d node)) unit
   (let* ((ps (at d 2)) (env (node "")) (body (node "")))
     (set-at! c 0 body) (move (at c 2) 0)
     (fold (i 0 (size ps)) (k 0)

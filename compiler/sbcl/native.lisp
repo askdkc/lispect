@@ -14,11 +14,13 @@
   (let* ((table (at s 39)) (share (<= (bytes text) 3072))
          (hit (if share (ci-get table text) (missing))))
     (if (found hit) hit
-      (let ((code (sx-code text)))
+      (let* ((words (sx-code-words text)) (code (sn-link-code text words))
+             (entry (two "linked-unit" code (node words))))
         (when (and share (= (tag code) "machine-code"))
           (when (>= (pos (at s 40)) 384)
             (set-at! s 39 (ci-table 511)) (move (at s 40) 0))
-          (ci-put (at s 39) text code) (move (at s 40) (+ 1 (pos (at s 40))))) code))))
+          (ci-put (at s 39) text entry) (move (at s 40) (+ 1 (pos (at s 40))))) entry))))
+(defun sn-link-code ((text str) (words str)) node (sb-link-raw words))
  ; Split IR before printing the private Lispect entry. A nested CL call
 ; expands into several Lispect forms. Bound reader and emitter nesting
 ; independently of source depth and keep the original dynamic frame.
@@ -34,9 +36,11 @@
         ir))))
 (defun sn-unit ((s node) (ir node)) node
   (if (not (ci-ok s)) (missing)
-    (let* ((pool (node "args")) (text (sx-lower pool (sn-partition s ir 0))) (code (sn-code s text)))
+    (let* ((pool (node "args")) (text (sx-lower pool (sn-partition s ir 0)))
+           (entry (sn-code s text)) (code (at entry 0)))
       (if (= (tag code) "machine-code")
-        (progn (move (at s 44) (+ 1 (pos (at s 44)))) (add (two "unit" code pool) (node "fragments")))
+        (progn (move (at s 44) (+ 1 (pos (at s 44))))
+               (add (add (add (two "unit" code pool) (node "fragments")) (at entry 1)) (node text)))
         (progn (ci-error s "error" (tag code)) (missing))))))
 (defun sn-enter ((s node) (unit-data node) (env node) (compiled node) (saved node)) node
   (if (not (ci-ok s)) (ci-nil)
@@ -77,6 +81,12 @@
             (move (at s 11) (- (pos (at s 11)) 1)) v))))
 (defun sn-operand ((s node) (env node) (x node)) node
   (sn-evaluate s env x (at s 38)))
+; A runtime closure template intentionally excludes its compile-time
+; lexical environment. SN-CLOSURE binds the actual runtime environment.
+(defun sn-runtime-template ((compiled node)) node
+  (let* ((original (at compiled 0)) (f (ce-fn (missing) (at original 0) (at original 1))))
+    (when (> (size original) 3) (push! f (ci-yes)))
+    (two "runtime-template" f (at compiled 1))))
 (defun sn-closure ((template node) (env node)) node
   (let* ((original (at template 0)) (f (ce-fn env (at original 0) (at original 1))))
     (when (> (size original) 3) (push! f (ci-yes)))
@@ -85,6 +95,22 @@
   (if (and (ci-pair forms) (dl-kind (ci-car forms) "listp"))
     (sx-lambda s (ce-fn env name forms))
     (ci-bad s "invalid function lambda list")))
+; DEFTYPE's bare optional/key parameters default to the quoted wildcard,
+; not NIL. Explicit initialization forms remain unchanged.
+(defun sn-deftype-parameters ((s node) (parameters node)) node
+  (let ((mode (node "required")) (names (ci-pack s parameters)) (out (node "args")))
+    (each names (lambda ((parameter node)) unit
+      (let ((key (ci-name parameter)))
+        (cond ((and (= (tag parameter) "sym") (begins key "&"))
+               (set-tag! mode key) (push! out parameter))
+              ((and (= (tag parameter) "sym")
+                    (or (= (tag mode) "&optional") (= (tag mode) "&key")))
+               (push! out (ci-two parameter (ci-two (ci-cl-symbol s "quote") (ci-cl-symbol s "*")))))
+              (else (push! out parameter))))))
+    (dl-suffix out 0)))
+(defun sn-deftype-forms ((s node) (forms node)) node
+  (if (ci-pair forms) (dl-pair (sn-deftype-parameters s (ci-car forms)) (ci-cdr forms))
+    forms))
 (defun sn-function ((s node) (env node) (name node)) node
   (let ((f (ce-function s env name false)))
     (cond ((found f) f)
@@ -114,6 +140,64 @@
                   (ce-let-bind s e (ci-key (at names i)) (ci-arg values i) specials)))
          (v (sn-enter s body (ce-special-scope scope specials) (missing) saved)))
     (set-at! s 4 saved) v))
+; Adapt the dynamic compilation-unit boundary from SBCL 2.6.11
+; src/compiler/main.lisp %WITH-COMPILATION-UNIT. The native compiler
+; records unresolved named function references during translation of
+; function bodies, then checks definitions at the owning unit's exit.
+; Other compiler diagnostics and SBCL-specific policy options are not
+; implemented by this first port.
+(defun cu-note-call ((s node) (env node) (name node)) unit
+  (let ((unit-data (at s 50)))
+    (when (and (found unit-data) (> (pos (at s 41)) 0)
+               (= (tag name) "sym") (not (ci-keyword? name))
+               (not (found (ce-function s env name false)))
+               (not (found (sx-defined s name))))
+      (let ((key (sx-name name)))
+        (unless (found (ci-get (at unit-data 0) key))
+          (ci-put (at unit-data 0) key name)
+          (push! (at unit-data 1) name)))) (progn0)))
+(defun cu-options ((s node) (env node) (options node)) node
+  (let ((p (dl-box options)) (override (dl-box (ci-nil))) (seen (node "")))
+    (while (and (ci-ok s) (ci-more p))
+      (let ((key (ci-pop p)))
+        (cond ((or (/= (ci-kw key) "override") (not (ci-more p)) (found seen))
+               (ci-bad s "invalid or unsupported compilation unit option") (progn0))
+              (else (set-tag! seen "yes")
+                    (dl-store override (ce-one s env (ci-pop p))) (progn0)))))
+    (unless (ci-null (at p 0)) (ci-bad s "invalid compilation unit options") (progn0))
+    (at override 0)))
+(defun cu-warn-unresolved ((s node) (name node)) unit
+  (let ((message (dl-text (cat "undefined function: " (sx-name name)))))
+    (cs-notify-condition s (two "condition" (node "style-warning") message))
+    (if (= (get s 5) "muffle") (progn (ci-take s) (progn0))
+      (when (ci-ok s) (console "stderr" (cat3 "Style warning: " (get message 0) "\n"))))))
+(defun cu-note-definition ((s node) (name node)) unit
+  (let ((unit-data (at s 50)))
+    (when (and (found unit-data) (= (tag name) "sym") (ci-ok s))
+      (ci-put (at unit-data 2) (sx-name name) name) (progn0))))
+(defun cu-file-body ((s node) (forms node)) node
+  ; Persistent native DEFUNs bypass SX-LAMBDA but still translate a
+  ; function body. Count the same nesting only during translation.
+  (let ((depth (at s 41)))
+    (move depth (+ 1 (pos depth)))
+    (let ((ir (sx-sequence s (missing) (ci-cdr forms) 0)))
+      (move depth (- (pos depth) 1)) ir)))
+(defun cu-finish ((s node) (unit-data node)) unit
+  (each (at unit-data 1) (lambda ((name node)) unit
+    (when (and (ci-ok s) (not (found (ci-get (at unit-data 2) (sx-name name))))
+               (not (found (sx-defined s name))))
+      (cu-warn-unresolved s name)))))
+(defun cu-run ((s node) (env node) (options node) (body node)) node
+  (let* ((saved (at s 50)) (override (cu-options s env options)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((and (found saved) (ci-null override)) (ce-body s env body))
+          (else
+           (let ((unit-data (add (two "compilation-unit" (ci-table 255) (node "args")) (ci-table 255))))
+             (set-at! s 50 unit-data)
+             (let ((v (ce-body s env body)))
+               (set-at! s 50 saved)
+               (when (ci-ok s) (cu-finish s unit-data))
+               v))))))
 ; Runtime operations with binding syntax or deferred operands. The
 ; compiler selects the operation. Executable subexpressions use native
 ; fragments and never re-enter a tree evaluator.
@@ -131,6 +215,7 @@
            (one "formatter" (ct-parse s (get a 0) (iv-num 0) 0)) (ci-type-error s "format control")))
       ((or (= op "with-input-from-string") (= op "with-output-to-string"))
        (ct-stream s env a tail (= op "with-output-to-string")))
+      ((= op "pprint-logical-block") (ct-pretty-block s env a tail))
       ((= op "progv") (ce-progv s env xs))
       ((or (= op "setq") (= op "setf") (= op "psetq") (= op "psetf")) (co-assign s env xs (= (byte-at op 0) 112)))
       ((or (= op "rotatef") (= op "shiftf")) (co-shift-places s env xs (= op "rotatef")))
@@ -172,17 +257,22 @@
        (ci-put (at s 21) (cat "short-setter:" (ci-key a)) b) a)
       ((or (= op "define-compiler-macro") (= op "deftype") (= op "define-setf-expander"))
        (when (= op "deftype") (ci-put (at s 21) (cat "type:" (ci-key a)) a) (progn0))
-       (let ((fn (sn-template s env a tail)))
+       (let ((fn (sn-template s env a (if (= op "deftype") (sn-deftype-forms s tail) tail))))
          (when (ci-ok s) (ci-put (at s 21) (cat3 op ":" (ci-key a)) fn) (progn0)) a))
       ((or (= op "define-method-combination") (= op "defsetf"))
        (ci-put (at s 21) (cat3 op ":" (ci-key a)) (one "definition" tail)) a)
+      ((= op "with-compilation-unit")
+       (if (ci-pair xs) (cu-run s env a tail) (ci-bad s "with-compilation-unit options")))
       ((= op "with-standard-io-syntax")
-       (let ((saved (at s 4))) (set-at! s 4 (ci-env (ci-env saved "*package*" (ci-package s "cl-user")) "*read-base*" (iv-num 10)))
+       (let* ((saved (at s 4)) (base (ci-env (ci-env saved "*package*" (ci-package s "cl-user")) "*read-base*" (iv-num 10)))
+              (printer (ci-env (ci-env (ci-env base "*print-length*" (ci-nil)) "*print-level*" (ci-nil)) "*print-readably*" (ci-yes))))
+         (set-at! s 4 printer)
          (let ((v (ce-body s env xs))) (set-at! s 4 saved) v)))
       ((= op "defstruct") (cf-structure s env a tail))
       ((= op "loop-finish") (ci-exit s "loop-finish" (ci-nil) (ci-nil)))
       ((= op "loop") (co-loop s env xs))
       ((= op "multiple-value-setq") (co-set-values s env a b))
+      ((= op "check-type") (co-check-type s env xs))
       ((or (= op "ccase") (= op "ctypecase")) (co-correctable-case s env op a tail))
       ((or (= op "case") (= op "ecase") (= op "typecase") (= op "etypecase")) (co-case s env op (ce-one s env a) tail))
       ((or (= op "handler-case") (= op "handler-bind") (= op "ignore-errors")) (co-handler s env op xs))
@@ -324,13 +414,77 @@
               ((or (= kw "load-toplevel") (= name "load")) (logior mask 2))
               ((or (= kw "execute") (= name "eval")) (logior mask 4))
               (else (ci-bad s "invalid eval-when situation") mask))))))
-(defun sn-process-file ((s node) (code node) (form node) (also bool) (depth i64)) unit
+ ; PROCESS-TOPLEVEL-FORM preserves top-level status in MACROLET,
+; SYMBOL-MACROLET and LOCALLY. Keep lexical wrappers on each emitted
+; leaf, rather than executing an entire lexical body at compile time.
+(defun sn-file-copy ((items node)) node
+  (fold (i 0 (size items)) (copy (node (tag items))) (add copy (at items i))))
+(defun sn-file-wrap ((wrappers node) (form node)) node
+  (fold (i 0 (size wrappers)) (v form)
+    (let ((prefix (sn-file-copy (at wrappers (- (- (size wrappers) 1) i)))))
+      (dl-suffix (add prefix v) 0))))
+(defun sn-file-macro-scope ((s node) (env node) (bindings node)) node
+  (fold (i 0 (size bindings)) (scope env)
+    (let* ((def (at bindings i)) (name (ci-car def))
+           (fn (if (and (ci-ok s) (= (tag name) "sym"))
+                 (sn-template s env name (ci-cdr def))
+                 (ci-bad s "invalid local macro"))))
+      (if (ci-ok s) (ci-env scope (cat "m:" (sx-name name)) fn) scope))))
+(defun sn-file-local ((s node) (code node) (form node) (also bool) (depth i64)
+                      (env node) (wrappers node)) unit
+  (let* ((op (ci-key (ci-car form))) (args (ci-cdr form))
+         (body (if (= op "locally") args (ci-cdr args)))
+         (bindings (if (= op "locally") (node "args") (ci-pack s (ci-car args))))
+         (specials (ce-let-specials s body))
+         (scope (cond ((= op "macrolet") (sn-file-macro-scope s env bindings))
+                      ((= op "symbol-macrolet")
+                       (fold (i 0 (size bindings)) (e env)
+                         (ce-symbol-macro-binding s e (at bindings i) specials)))
+                      (else env)))
+         (prefix (one "args" (ci-car form))) (rest (dl-box body)))
+    (unless (= op "locally") (push! prefix (ci-car args)))
+    (while (and (ci-more rest) (= (ci-key (ci-car (ci-car (at rest 0)))) "declare") (ci-ok s))
+      (push! prefix (ci-pop rest)))
+    (let ((next (add (sn-file-copy wrappers) prefix)) (local (ce-special-scope scope specials)))
+      (each (ci-pack s (at rest 0)) (lambda ((part node)) unit
+        (when (ci-ok s) (sn-file-scoped s code part also (+ 1 depth) local next)))))))
+; A plain MACROLET scope must be compiled while compile-time data exists.
+; Preserve the native lexical wrapper as well, because intrinsic forms and
+; lambda-list initialization still evaluate operands in their own scope.
+(defun sn-file-macro-only? ((wrappers node)) bool
+  (and (> (size wrappers) 0)
+       (fold (i 0 (size wrappers)) (ok true)
+         (let ((prefix (at wrappers i)))
+           (and ok (= (size prefix) 2) (= (ci-key (at prefix 0)) "macrolet"))))))
+(defun sn-file-leaf ((s node) (code node) (form node) (also bool) (wrappers node)) unit
+  (let* ((op (ci-key (ci-car form))) (wrapped (sn-file-wrap wrappers form))
+         (component (cond ((= (cp-host-root s) "") (sx-toplevel s wrapped))
+                          ; The host macro expander returns %SPECIAL:DEFUN.
+                          ; Compile it while compile-time-only macro metadata
+                          ; exists rather than persisting the unexpanded form.
+                          ((or (and (= op "%special:defun") (= (size wrappers) 0))
+                               (and (or (= op "defun") (= op "%special:defun"))
+                                    (sn-file-macro-only? wrappers)))
+                           (sx-toplevel s wrapped))
+                          (else (fo-file-entry s wrapped)))))
+    (when (ci-ok s)
+      (when (or (= op "defun") (= op "%special:defun"))
+        (cu-note-definition s (ci-first form 1)))
+      (push! code component)
+      (when (or also (ci-has " in-package defmacro defpackage defconstant deftype defstruct define-condition define-symbol-macro declaim " op))
+        (sx-load s component) (progn0)))))
+(defun sn-file-scoped ((s node) (code node) (form node) (also bool) (depth i64)
+                       (env node) (wrappers node)) unit
   (let ((op (ci-key (ci-car form))) (args (ci-cdr form)))
     (cond
       ((> depth 128) (ci-bad s "top-level nesting") (progn0))
       ((= op "progn")
        (each (ci-pack s args) (lambda ((part node)) unit
-         (when (ci-ok s) (sn-process-file s code part also (+ 1 depth))))))
+         (when (ci-ok s) (sn-file-scoped s code part also (+ 1 depth) env wrappers)))))
+      ((ci-has " macrolet symbol-macrolet locally " op)
+       (if (and (/= op "locally") (not (ci-pair args)))
+         (progn (ci-bad s op) (progn0))
+         (sn-file-local s code form also depth env wrappers)))
       ((= op "eval-when")
        (unless (ci-pair args) (ci-bad s op) (progn0))
        (let* ((flags (sn-situations s (ci-car args)))
@@ -338,19 +492,15 @@
               (emit (/= (logand flags 2) 0)))
          (each (ci-pack s (ci-cdr args)) (lambda ((part node)) unit
            (when (ci-ok s)
-             (if emit (sn-process-file s code part now (+ 1 depth))
-               (when now (sx-load s part) (progn0))))))))
-      ((and (ci-pair form) (found (ce-function s (missing) (ci-car form) true)))
-       (let* ((macro (ce-function s (missing) (ci-car form) true))
-              (expanded (dl-primary (sh-expand s (missing) macro form))))
-         (when (ci-ok s) (sn-process-file s code expanded also (+ depth 1)))))
-      (else
-       (let ((component (if (= (cp-host-root s) "") (sx-toplevel s form)
-                          (fo-file-entry s form))))
-         (when (ci-ok s)
-           (push! code component)
-           (when (or also (ci-has " in-package defmacro defpackage defconstant deftype defstruct define-condition define-symbol-macro declaim " op))
-             (sx-load s component) (progn0))))))))
+             (if emit (sn-file-scoped s code part now (+ 1 depth) env wrappers)
+               (when now (sx-load s (sn-file-wrap wrappers part)) (progn0))))))))
+      ((and (ci-pair form) (found (ce-function s env (ci-car form) true)))
+       (let* ((macro (ce-function s env (ci-car form) true))
+              (expanded (dl-primary (sh-expand s env macro form))))
+         (when (ci-ok s) (sn-file-scoped s code expanded also (+ depth 1) env wrappers))))
+      (else (sn-file-leaf s code form also wrappers)))))
+(defun sn-process-file ((s node) (code node) (form node) (also bool) (depth i64)) unit
+  (sn-file-scoped s code form also depth (missing) (node "file-wrappers")))
 
 ; src/code/restart.lisp RESTART-CASE. Retain each clause as a native
 ; closure and use the restart identity as its dynamic escape target.
@@ -368,7 +518,7 @@
   (let* ((name (ci-car clause)) (args (ci-first clause 1))
          (body (dl-box (ci-cdr (ci-cdr clause)))) (options (sn-restart-options s body)))
     (if (and (dl-kind name "symbolp") (ci-pair (ci-cdr clause)) (dl-kind args "listp"))
-      (add (two "clause" name (sn-template s env (ci-nil) (dl-pair args (at body 0)))) options)
+      (add (two "clause" name (sn-runtime-template (sn-template s env (ci-nil) (dl-pair args (at body 0))))) options)
       (ci-bad s "invalid restart clause"))))
 (defun sn-restart-case ((s node) (env node) (args node) (depth i64)) node
   (if (not (ci-pair args)) (sn-invalid s "empty restart-case")

@@ -1,0 +1,10 @@
+(assert (handler-case (progn (write-to-string 1 :base 1) nil) (type-error () t)))
+(assert (handler-case (progn (write-to-string 1 :base 100000000000000000000) nil) (type-error () t)))
+(assert (handler-case (progn (write-to-string 1 :case :bad) nil) (type-error () t)))
+(assert (handler-case (progn (write-to-string 1 :pprint-dispatch 1) nil) (type-error () t)))
+(assert (handler-case (progn (write-to-string 1 :stream nil) nil) (program-error () t)))
+(assert (string= (write-to-string 15 :base 16 :base 10) "F"))
+(let ((*print-base* 10) (*print-case* :upcase))
+  (assert (handler-case (progn (write-to-string 1 :base 16 :case :bad) nil) (type-error () t)))
+  (assert (= *print-base* 10)) (assert (eq *print-case* :upcase)))
+t

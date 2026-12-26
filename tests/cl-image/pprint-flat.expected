@@ -1,0 +1,27 @@
+fill-final-suffix
+(1234
+ 5678)
+fill-multiple
+(ab cdef
+ ghi jk)
+fill-wide
+(ab cd)
+miser-fit
+(ab cd)
+miser-broken
+(ab
+ cdef
+ ghi)
+literal
+; abc  
+; def
+;    ghi
+unicode
+(日本語
+ 文字列)
+fill-no-suffix
+ab cd
+ef
+suffix-one-column-boundary
+(abc
+ def)

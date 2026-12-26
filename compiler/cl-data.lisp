@@ -137,11 +137,38 @@
   (fold (i 0 (pos (ca-view-length x))) (out (node (if (= (cq-element x) "bit") "bits" "vector")))
     (add out (ca-linear-read s x (iv-num i)))))
 ; Keep constructor, TYPEP and ARRAY-ELEMENT-TYPE in agreement.
-(defun ca-element-kind ((type node)) str
+(defun ca-raw-element-kind ((type node)) str
   (let ((name (ci-name type)))
     (cond ((= name "nil") "nil") ((= name "bit") "bit")
           ((ci-has " character base-char standard-char " name) "character")
           (else (sa-upgrade-number type)))))
+ ; The cross compiler's SB-XC float types name boxed target-number
+; structures. They are distinct from COMMON-LISP float types even when
+; their print names coincide. Host array storage must retain the objects.
+(defun ca-target-float-symbol? ((v node)) bool
+  (and (= (tag v) "sym") (= (get v 2) "sb-xc")
+       (ci-has " single-float double-float short-float long-float " (ci-name v))))
+(defun ca-target-float-type? ((type node)) bool
+  (or (ca-target-float-symbol? type)
+      (and (ci-pair type) (= (ci-name (ci-car type)) "complex")
+           (ci-pair (ci-cdr type)) (ci-null (ci-cdr (ci-cdr type)))
+           (ca-target-float-symbol? (ci-first type 1)))))
+; A user DEFTYPE can expand to a specialized array element type.
+; Use the same bounded expander as TYPEP before storage selection, while
+; retaining the host/target floating point distinction of the cross compiler.
+(defun ca-expanded-element-kind ((s node) (type node) (expander node)) str
+  (if (and (ci-ok s) (ci-budget s) (ci-eval-depth-allowed? s))
+    (let ((args (if (ci-pair type) (ci-pack s (ci-cdr type)) (node "args"))))
+      (move (at s 11) (+ 1 (pos (at s 11))))
+      (let* ((expanded (dl-primary (ce-call s (missing) expander args)))
+             (kind (if (ci-ok s) (ca-element-kind s expanded) "t")))
+        (move (at s 11) (- (pos (at s 11)) 1)) kind))
+    (progn (when (ci-ok s) (ci-unsupported s "recursive array element type expansion limit") (progn0)) "t")))
+(defun ca-element-kind ((s node) (type node)) str
+  (if (ca-target-float-type? type) "t"
+    (let ((expander (cf-defined-type-expander s type)))
+      (if (found expander) (ca-expanded-element-kind s type expander)
+        (ca-raw-element-kind type)))))
 (defun ca-element-form ((s node) (kind str)) node
   (cond ((sa-byte-type? kind)
          (ci-two (ci-cl-symbol s (if (begins kind "(signed") "signed-byte" "unsigned-byte"))
@@ -255,7 +282,7 @@
                   (let ((v (at shape i)))
                     (if (and (integer? (tag v)) (>= (pos v) 0) (< (pos v) (ca-size-limit)) (< (* n (pos v)) (ca-size-limit)))
                       (* n (pos v)) (progn (ci-unsupported s "array size") 0)))))
-         (kind (if (= op "make-string") "character" (ca-element-kind (ci-opt args 1 "element-type" (ci-yes)))))
+         (kind (if (= op "make-string") "character" (ca-element-kind s (ci-opt args 1 "element-type" (ci-yes)))))
          (base (ci-opt args 1 "displaced-to" (ci-nil))) (off (ci-opt args 1 "displaced-index-offset" (iv-num 0)))
          (initial (ci-opt args 1 "initial-element"
                     (cond ((or (= kind "character") (= kind "base-char")) (one "char" (node " ")))
@@ -384,24 +411,46 @@
           ((/= (size args) 2) (ci-bad s op))
           ((and (sh-pointer? x) (/= op "elt")) (cf-index s (at x 1) idx))
           (else (cf-index s x idx)))))
-(defun ca-replace ((s node) (x node) (i node) (end node) (v node)) node
+; SBCL src/code/seq.lisp REPLACE: use both independent intervals.
+; Snapshot the selected source before any destination write, including
+; self-replacement and overlapping displaced vector views.
+(defun ca-replace-bounds? ((start node) (stop node) (n i64)) bool
+  (and (integer? (tag start)) (integer? (tag stop)) (<= 0 (pos start))
+       (<= (pos start) (pos stop)) (<= (pos stop) n)))
+(defun ca-replace-range ((s node) (x node) (i node) (end node) (v node)
+                          (start2 node) (end2 node)) node
   (let* ((items (cf-sequence s x)) (stop (if (ci-null end) (iv-num (size items)) end))
-         (src (if (= (tag v) "char") (one "" v) (copy (cf-sequence s v)))))
-    (if (and (integer? (tag i)) (integer? (tag stop)) (<= 0 (pos i)) (<= (pos i) (pos stop)) (<= (pos stop) (size items)))
-      (progn
-        (fold (j 0 (dt-min (size src) (- (pos stop) (pos i)))) (k 0)
+         (source (if (= (tag v) "char") (one "" v) (cf-sequence s v)))
+         (stop2 (if (ci-null end2) (iv-num (size source)) end2)))
+    (if (and (ci-ok s) (ca-replace-bounds? i stop (size items))
+             (ca-replace-bounds? start2 stop2 (size source)))
+      (let* ((n (dt-min (- (pos stop2) (pos start2)) (- (pos stop) (pos i))))
+             (src (fold (j 0 n) (snapshot (node "")) (add snapshot (at source (+ (pos start2) j))))))
+        (fold (j 0 n) (k 0)
           (set-at! items (+ (pos i) j) (at src j)) 0)
         (cond ((ci-pair x)
                (let ((cur (dl-box (cf-nthcdr s i x))))
-                 (fold (j 0 (dt-min (size src) (- (pos stop) (pos i)))) (dummy 0)
+                 (fold (j 0 n) (dummy 0)
                    (when (and (ci-ok s) (ci-more cur))
                      (set-at! (at cur 0) 0 (at src j)) (ci-next cur)) 0)) (progn0))
               ((= (tag x) "fill-vector")
-               (fold (j 0 (dt-min (size src) (- (pos stop) (pos i)))) (dummy 0)
+               (fold (j 0 n) (dummy 0)
                  (when (ci-ok s) (ca-linear-write s x (iv-num (+ (pos i) j)) (at src j)) (progn0)) 0) (progn0))
-              ((ca-vector-view? x) (cq-output s x items true) (progn0))
+              ((ca-vector-view? x)
+               (fold (j 0 n) (dummy 0)
+                 (when (ci-ok s) (ca-linear-write s x (iv-num (+ (pos i) j)) (at src j)) (progn0)) 0) (progn0))
               ((= (tag x) "text") (let ((str (ca-text s items))) (when (ci-ok s) (sh-sync-string x items) (set-at! x 0 (at str 0)))) (progn0)) (else (progn0))) v)
       (ci-type-error s "sequence bounds"))))
+(defun ca-replace ((s node) (x node) (i node) (end node) (v node)) node
+  (ca-replace-range s x i end v (iv-num 0) (ci-nil)))
+(defun ca-replace-call ((s node) (args node) (x node) (y node)) node
+  (cond ((not (sp-valid s args "replace" 2 -1 "start1 end1 start2 end2")) (ci-nil))
+        ((not (cf-type s x (node "sequence"))) (ci-wrong s "replace" x "sequence"))
+        ((not (cf-type s y (node "sequence"))) (ci-wrong s "replace" y "sequence"))
+        (else
+         (ca-replace-range s x (ci-opt args 2 "start1" (iv-num 0)) (ci-opt args 2 "end1" (ci-nil))
+                           y (ci-opt args 2 "start2" (iv-num 0)) (ci-opt args 2 "end2" (ci-nil)))
+         x)))
 (defun ca-extra ((s node) (env node) (op str) (args node) (x node) (y node)) node
   (cond
     ((and (= op "coerce") (cf-type s x y)) x)
@@ -423,6 +472,9 @@
        (sh-readtable from (if (= (tag from) "readtable") (at from 0) (ci-keyword s "upcase")))))
     ((= op "proclaim") (if (= (size args) 1) (cs-proclaim s x) (ci-bad s op)))
     ((and (= op "class-of") (= (tag x) "object")) (at x 0))
+    ((and (= op "class-of") (= (tag x) "struct"))
+     (let* ((key (get x 0)) (model (ci-get (at s 20) key)))
+       (if (found model) model (ci-error s "error" "unknown structure class"))))
     ((= op "class-of")
      (if (= (tag x) "object") (at x 0)
        (let ((name (cond ((dl-number? x) "integer") ((ci-pair x) "cons") ((ci-null x) "null")

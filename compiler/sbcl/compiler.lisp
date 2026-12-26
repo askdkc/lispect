@@ -7,6 +7,7 @@
 
 (defun sx-reference ((kind str) (value node)) node (one kind value))
 (defun sx-combination ((s node) (env node) (name node) (forms node) (depth i64)) node
+  (cu-note-call s env name)
   (let ((args (ci-pack s forms)))
     (if (> (size args) 127) (sn-wide-call s env name args depth)
       (fold (i 0 (size args)) (ir (one "call" name))
@@ -106,7 +107,7 @@
       (when (ci-ok s)
         (let* ((name (ci-car b)) (f (ce-fn (if recursive (at scope 0) env) name (ci-cdr b))))
           (when (ci-null name) (push! f (ci-yes)))
-          (push! templates (sx-lambda s f))))))
+          (push! templates (sn-runtime-template (sx-lambda s f)))))))
     (two "flet" templates (sn-locally s (at scope 0) body (+ depth 1)))))
 (defun sn-locally ((s node) (env node) (body node) (depth i64)) node
   (let ((specials (ce-let-specials s body)))
@@ -116,8 +117,8 @@
 (defun sn-invalid ((s node) (op str)) node
   (ci-bad s op) (sx-reference "constant" (ci-nil)))
 (defun sn-control? ((op str)) bool
-  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet define-symbol-macro destructuring-bind define-compiler-macro define-method-combination deftype defsetf define-setf-expander with-standard-io-syntax defstruct loop-finish loop multiple-value-setq ccase ctypecase case ecase typecase etypecase handler-case handler-bind ignore-errors assert " op))
-(defun sn-intrinsic ((op str) (xs node)) node (two "intrinsic" (node op) xs))
+  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string pprint-logical-block progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet define-symbol-macro destructuring-bind define-compiler-macro define-method-combination deftype defsetf define-setf-expander with-compilation-unit with-standard-io-syntax defstruct loop-finish loop multiple-value-setq check-type ccase ctypecase case ecase typecase etypecase handler-case handler-bind ignore-errors assert " op))
+(defun sn-intrinsic ((op str) (xs node)) node (two "intrinsic" (dl-text op) xs))
  ; SBCL src/code/defstruct.lisp DSD-PRIMITIVES pairs a boxed slot
 ; reader with an instance write. Capture the object once before the
 ; new value. Do not build a new quoted expression for each store.
@@ -199,7 +200,7 @@
              (each (ci-pack s a) (lambda ((def node)) unit
                (when (ci-ok s)
                  (let* ((name (ci-car def)) (fn (sn-template s env name (ci-cdr def))))
-                   (push! templates fn)
+                   (push! templates (sn-runtime-template fn))
                    (dl-store scope (ci-env (at scope 0) (cat "m:" (sx-name name)) fn)) (progn0)))))
              (two "flet" templates (sn-locally s (at scope 0) tail next))))
           ((or (= op "flet") (= op "labels")) (sx-local-functions s env a tail depth (= op "labels")))
@@ -222,12 +223,12 @@
           ((and (= op "setq") (= (tag a) "sym") (ci-pair tail) (ci-null (ci-cdr tail))
                 (not (found (ci-symbol-macro-cell s env (ci-key a)))))
            (two "set" a (sx-convert s env b next)))
-          ((= op "lambda") (one "closure" (sn-template s env (ci-nil) args)))
+          ((= op "lambda") (one "closure" (sn-runtime-template (sn-template s env (ci-nil) args))))
           ((= op "function")
            (if (and (ci-pair a) (= (ci-key (ci-car a)) "lambda"))
-             (one "closure" (sn-template s env (ci-nil) (ci-cdr a))) (one "function-ref" a)))
+             (one "closure" (sn-runtime-template (sn-template s env (ci-nil) (ci-cdr a)))) (one "function-ref" a)))
           ((or (= op "defun") (= op "defmacro"))
-           (two op a (sn-template s env a tail)))
+           (two op a (sn-runtime-template (sn-template s env a tail))))
           ((= op "eval-when")
            (if (/= (logand (sn-situations s a) 4) 0)
              (sx-sequence s env tail next) (sx-reference "constant" (ci-nil))))
@@ -449,7 +450,7 @@
       ((= op "slot-write") (sx-slot-write s env record args))
       ((= op "range-membership") (sx-guarded-range s frame record))
       ((= op "region") (sn-enter s (at record 0) env (at frame 3) (at frame 4)))
-      ((= op "intrinsic") (sn-invoke-primitive s env (get record 0) (at record 1)))
+      ((= op "intrinsic") (sn-invoke-primitive s env (get (at record 0) 0) (at record 1)))
       ((= op "function-ref") (sn-function s env (at record 0)))
       ((= op "closure") (sn-closure (at record 0) env))
       ((or (= op "defun") (= op "defmacro"))
@@ -530,6 +531,8 @@
   (cond
     ((not (ci-ok s)) (ci-nil))
     ((> depth 128) (ci-bad s "top-level nesting"))
+    ((= (tag form) "deferred-fasl-entry")
+     (sx-load-top s (fo-deferred-entry s form) (+ depth 1)))
     ((= (tag form) "install-compiled")
      (ci-put (at s 1) (sx-name (at form 0)) (at form 1)) (at form 0))
     ((and (ci-pair form) (= (ci-key (ci-car form)) "progn"))
@@ -541,7 +544,7 @@
         (sn-enter s (at component 0) (missing) (missing) (at s 4))))))
 (defun sx-install ((s node)) unit
   (let ((pkg (ci-new-pkg s "lispect")))
-    (each (read-all "ucd-normalize-stream ucd-split-string ucd-output-pages") (lambda ((n node)) unit
+    (each (read-all "ucd-normalize-stream ucd-filter-ascii-stream ucd-property-values ucd-split-string ucd-output-pages ucd-hash-misc ucd-range-member ucd-fill-unallocated ucd-bidi-class ucd-fixup-decompositions ucd-fixup-ages") (lambda ((n node)) unit
       (let ((sym (ci-intern pkg (tag n))))
         (ci-put (at pkg 1) (cat "." (tag n)) sym)
         (ci-put (at s 18) (ci-key sym) (node "ucd")) (progn0))))

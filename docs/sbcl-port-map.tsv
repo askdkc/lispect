@@ -373,7 +373,7 @@ src/code/common-os.lisp	未移植	-	未検証	-	-
 src/code/cross-byte.lisp	未移植	-	未検証	-	-
 src/code/cross-char.lisp	移植済み	compiler/sbcl/cross-char.lisp	動作検証済み	tests/sbcl-cross-char.lisp	SB-XC standard character CODE-CHAR and CHAR-CODE including newline
 src/code/cross-condition.lisp	未移植	-	未検証	-	-
-src/code/cross-early.lisp	未移植	-	未検証	-	-
+src/code/cross-early.lisp	部分移植	compiler/sbcl/fasl-objects.lisp	動作検証済み	tests/cl-image/fasl-xc-float.sh	Interned target single/double float literals persisted by their explicit MAKE-LOAD-FORM constructors. Fresh-process bit and EQ identity, missing/changed method rejection verified in cloud diagnostic and stock SBCL positive fixture. Package-qualified DEFTYPE expansion in cl-functions.lisp tested in source and fresh FASL; cross-float actual rerun, complex target numbers and native host build still unverified
 src/code/cross-float-reader.lisp	部分移植	compiler/sbcl/cross-float-reader.lisp	動作検証済み	tests/sbcl-unit/cross-reader.lisp	Rational conversion and decimal reader. Journal records and memo expansion checked separately. Package and file integration pending
 src/code/cross-float.lisp	部分移植	compiler/sbcl/cross-float.lisp	動作検証済み	tests/sbcl-unit/cross-arithmetic.lisp	Format selection, coercion, comparisons, arithmetic, rounding and seven-step SQRT. Memo table integration is unverified
 src/code/cross-io.lisp	未移植	-	未検証	-	-
@@ -390,7 +390,7 @@ src/code/defbangstruct.lisp	未移植	-	未検証	-	-
 src/code/defbangtype.lisp	未移植	-	未検証	-	-
 src/code/defmacro.lisp	未移植	-	未検証	-	-
 src/code/defpackage.lisp	未移植	-	未検証	-	-
-src/code/defsetfs.lisp	未移植	-	未検証	-	-
+src/code/defsetfs.lisp	部分移植	compiler/cl-control.lisp	動作検証済み	tests/cl-image/the-place.cl	THE generalized place forwards its underlying place without evaluating the type form. SETF/PSETF, INCF, SHIFTF/ROTATEF, multiple values, symbol macros and REMF tested under portable diagnostic and reference SBCL. Native target build unverified
 src/code/defstruct.lisp	部分移植	compiler/sbcl/structure-ctor.lisp	動作検証済み	tests/sbcl-unit/structure-ctor.lisp	BOA slot defaults, aliased keys, supplied-p and auxiliary bindings. Native constructor integration pending. Slot stores in compiler/sbcl/compiler.lisp
 src/code/deftype.lisp	未移植	-	未検証	-	-
 src/code/deftypes-for-target.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/ratio.lisp	Six target exponent and significand range predicates
@@ -472,7 +472,7 @@ src/code/misc.lisp	移植済み	compiler/sbcl/convert.lisp	動作検証済み	te
 src/code/module.lisp	未移植	-	未検証	-	-
 src/code/ntrace.lisp	未移植	-	未検証	-	-
 src/code/number-dispatch.lisp	未移植	-	未検証	-	-
-src/code/numbers.lisp	部分移植	compiler/sbcl/complex.lisp	動作検証済み	tests/sbcl-unit/complex.lisp	Canonical complex arithmetic and Smith-style division. Selected integer and byte operations in generated.lisp
+src/code/numbers.lisp	部分移植	compiler/sbcl/complex.lisp	動作検証済み	tests/sbcl-unit/complex.lisp	Canonical complex arithmetic and Smith-style division. Selected integer and byte operations in generated.lisp. SIGNUM in compiler/cl-math.lisp checked with tests/cl-image/signum.cl against reference SBCL and diagnostic; actual cold-host float file loaded
 src/code/octets.lisp	未移植	-	未検証	-	-
 src/code/package.lisp	未移植	-	未検証	-	-
 src/code/parse-body.lisp	未移植	-	未検証	-	-
@@ -500,7 +500,7 @@ src/code/run-program.lisp	未移植	-	未検証	-	-
 src/code/rwlock.lisp	未移植	-	未検証	-	-
 src/code/save.lisp	未移植	-	未検証	-	-
 src/code/sc-offset.lisp	未移植	-	未検証	-	-
-src/code/seq.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	List reversal, image sequence operations are separate
+src/code/seq.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	List reversal; REDUCE range, order, KEY, initial value and empty/singleton in compiler/cl-sequences.lisp, tests/cl-image/reduce-key.cl and reduce-timestamp.sh. Actual OUTPUTS-UP-TO-DATE tested against stock and diagnostic; native build unverified
 src/code/serve-event.lisp	未移植	-	未検証	-	-
 src/code/setf-funs.lisp	未移植	-	未検証	-	-
 src/code/setf.lisp	未移植	-	未検証	-	-
@@ -662,7 +662,7 @@ src/compiler/debug-dump.lisp	未移植	-	未検証	-	-
 src/compiler/debug.lisp	未移植	-	未検証	-	-
 src/compiler/dfo.lisp	未移植	-	未検証	-	-
 src/compiler/disassem.lisp	未移植	-	未検証	-	-
-src/compiler/dump.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-roundtrip.lisp	Numeric and character record writers including packed data vectors. See exact-fop.lisp and text-fop.lisp. File envelope is LPCF2
+src/compiler/dump.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-roundtrip.lisp	Numeric and character record writers including packed data vectors. See exact-fop.lisp and text-fop.lisp. Private LPCF2 object-table identity, bounded structure/package records, nested compiled units and runtime closure templates in fasl-objects.lisp. Source-absent tests/cl-image/fasl-closure.sh passes; actual UCD persistence compile passes, fresh full UCD load remains unverified; not SBCL FASL ABI
 src/compiler/dyncount.lisp	未移植	-	未検証	-	-
 src/compiler/early-assem.lisp	未移植	-	未検証	-	-
 src/compiler/early-c.lisp	未移植	-	未検証	-	-
@@ -743,7 +743,7 @@ src/compiler/loop.lisp	未移植	-	未検証	-	-
 src/compiler/ltn.lisp	未移植	-	未検証	-	-
 src/compiler/ltv.lisp	部分移植	compiler/sbcl/convert.lisp	未検証	tests/cl-image/native.cl	LOAD-TIME-VALUE signature only
 src/compiler/macros.lisp	未移植	-	未検証	-	-
-src/compiler/main.lisp	部分移植	compiler/sbcl/convert.lisp	動作検証済み	tests/cl-image/native.cl	COMPILE, COMPILE-FILE-PATHNAME and selected top-level phases
+src/compiler/main.lisp	部分移植	compiler/sbcl/native.lisp	動作検証済み	tests/cl-image/fasl-top-level-scope.sh	COMPILE, COMPILE-FILE-PATHNAME and selected top-level phases, including lexical MACROLET/SYMBOL-MACROLET/LOCALLY body processing. Portable diagnostic fixture plus reference SBCL; native host build unverified
 src/compiler/meta-vmdef.lisp	未移植	-	未検証	-	-
 src/compiler/mips/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/mips/arith.lisp	未移植	-	未検証	-	-
@@ -1236,7 +1236,7 @@ tools-for-build/os-provides-wakebyaddr-test.c	未移植	-	未検証	-	-
 tools-for-build/pending-deprecations.lisp	未移植	-	未検証	-	-
 tools-for-build/readcore.lisp	未移植	-	未検証	-	-
 tools-for-build/rtf.lisp	未移植	-	未検証	-	-
-tools-for-build/ucd.lisp	部分移植	compiler/sbcl/compiler.lisp	動作検証済み	tests/cl-image/ucd.cl	ORDERED-RANGES-MEMBER native guard and range lookup. Full UCD artifacts still required
+tools-for-build/ucd.lisp	部分移植	compiler/sbcl/ucd-port.lisp	動作検証済み	tests/cl-image/ucd-flood.cl	SHA-pinned source adaptation in ucd-port.lisp and single-purpose helpers in ucd-utf8.lisp for normalization, arbitrary ASCII octet filtering, splitting, misc interning, range lookup, unallocated fill, canonical decomposition, age ordering and packed output. Portable diagnostic fixtures plus complete source-absent UCD initial load verified; 10 initial artifacts byte-identical to stock SBCL. Full UCD artifact parity and native host build still required
 tools-for-build/ucrt-test.c	未移植	-	未検証	-	-
 tools-for-build/unicode-phash.lisp-expr	未移植	-	未検証	-	-
 tools-for-build/wxs.lisp	未移植	-	未検証	-	-

@@ -566,18 +566,73 @@ test-cl-heap: $(CL_DRIVER) $(CL_HEAP) tests/cl-heap.lisp
 	"$(CL_DRIVER)" build "$$work" tests/cl-heap.lisp; \
 	"$$work/first"; LISPECT_GC_STRESS=1 "$$work/first"
 test-cl-image: cl-image test-cl-heap
+	sh tests/cl-image/static-capacity.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect" "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/private-depth.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect"
 	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
+	sh tests/cl-image/reader-case.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-reader-list.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-array-default.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/xc-array-package.cl
+	$(ARM_OUT)/lispect-cl tests/cl-image/assembly-unit-type.cl | cmp tests/cl-image/assembly-unit-type.expected -
+	$(ARM_OUT)/lispect-cl tests/cl-image/pprint-format-fixed.cl | cmp tests/cl-image/pprint-format-fixed.expected -
+	sh tests/cl-image/stream-flush.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/binary-position.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/character-input-position.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/octet-validation.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/runtime-indexed-load.sh "$(abspath $(CL_DRIVER))"
+	sh tests/cl-image/runtime-state-access.sh "$(abspath $(CL_DRIVER))"
+	sh tests/cl-image/runtime-triple-store.sh "$(abspath $(CL_DRIVER))"
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/compilation-unit.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/get-setf-expansion.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/copy-structure.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/global-symbol-macro.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/the-place.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/check-type.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/cross-byte-place.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/printer-bounds.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/print-object.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/fresh-line.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/simple-condition-fields.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/warning-designator.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/error-designator.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/inherited-simple-condition.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reduce-key.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/replace-ranges.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/loop-with-type.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/structure-root.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/structure-class-instance.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/delete-if.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/duplicates.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/signum.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/deftype.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/rational-range.cl
+	sh tests/cl-image/reduce-timestamp.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/ucd-output-pages.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-flood.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-decomp.cl
+	$(ARM_OUT)/lispect-cl '--eval=(defparameter *decomp-element-type* (quote (unsigned-byte 24)))' --require-true tests/cl-image/ucd-decomp.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-age.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/sbcl-cross-early-struct.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/structure-readonly.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/restart-case.cl
 	sh tests/cl-image/build-root.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/stream-element-alias.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/string-to-octets.cl
+	sh tests/cl-image/pprint-output.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/fasl-persistence.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-structure.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-xc-float.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-layout.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-late-layout.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-special.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-xc-complex.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-closure.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-graph-scale.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/fasl-top-level-scope.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/ucd-normalize.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-property.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/ucd-split.cl
 	sh tests/cl-image/step-limit.sh "$(abspath $(ARM_OUT))/lispect-cl"
 ansi-image-report: cl-image
@@ -587,6 +642,8 @@ ansi-image-report: cl-image
 # tests. A normal image build uses the checked-in Lispect translation.
 SBCL_SOURCE ?= target/sbcl-port/sbcl
 SBCL_WORK ?= target/sbcl-port
+# A single upstream Unicode generation form exceeded the 100M default.
+SBCL_HOST_STEP_LIMIT ?= 1000000000
 SBCL_TOOL = $(ARM_OUT)/lispect-sbcl
 SBCL_TRANSLATION = compiler/sbcl/generated.lisp
 .PHONY: sbcl-port sync-sbcl-port check-sbcl-port test-sbcl-port benchmark-sbcl-port
@@ -773,8 +830,12 @@ bootstrap-sbcl: cl-image
 	git -c advice.detachedHead=false clone -q --no-local "$(abspath $(SBCL_SOURCE))" "$$run/src"; \
 	test "$$(git -C "$$run/src" rev-parse HEAD)" = "$(SBCL_REV)"; \
 	cp "$(ARM_OUT)/lispect-cl" "$$run/lispect-cl"; \
+	"$(ARM_OUT)/lispect" run compiler/sbcl/ucd-port.lisp "$$run/src/tools-for-build/ucd.lisp" > "$$run/ucd.lisp"; \
+	"$(ARM_OUT)/lispect" run compiler/sbcl/cold-reader-port.lisp "$$run/src/src/cold/shebang.lisp" > "$$run/shebang.lisp"; \
+	mv "$$run/ucd.lisp" "$$run/src/tools-for-build/ucd.lisp"; \
+	mv "$$run/shebang.lisp" "$$run/src/src/cold/shebang.lisp"; \
 	cd "$$run/src"; \
-	sh make.sh --prefix="$$run/prefix" --xc-host="$$run/lispect-cl --stdin --trace" >"$$run/build.log" 2>&1 || \
+	sh make.sh --prefix="$$run/prefix" --xc-host="$$run/lispect-cl --stdin --trace --build-root=$$run/src --step-limit=$(SBCL_HOST_STEP_LIMIT)" >"$$run/build.log" 2>&1 || \
 	  { rc=$$?; tail -n 12 "$$run/build.log"; exit "$$rc"; }; \
 	test -s output/sbcl.core && test -x src/runtime/sbcl
 

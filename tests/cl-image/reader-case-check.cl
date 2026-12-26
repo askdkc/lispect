@@ -1,0 +1,13 @@
+(in-package "CL-USER")
+(assert (string= (symbol-name 'case-port::|List|) "List"))
+(assert (eq 'case-port::|List| (intern "List" "CASE-PORT")))
+(assert (not (eq 'case-port::|List| 'cl:list)))
+(assert (eq 'case-port::|List*| (intern "List*" "CASE-PORT")))
+(assert (string= (symbol-name 'case-port::|a:b|) "a:b"))
+(assert (string= (symbol-name '|a:b|) "a:b"))
+(assert (string= (symbol-name 'abc\:def) "ABC:DEF"))
+(assert (string= (symbol-name 'abc|De|F) "ABCDeF"))
+(assert (string= (symbol-name :|Mixed Key|) "Mixed Key"))
+(export 'case-port::|List| "CASE-PORT")
+(assert (eq (read-from-string "CASE-PORT:|List|") 'case-port::|List|))
+t

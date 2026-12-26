@@ -53,7 +53,7 @@
                  (ci-error s "error" "declaration conflicts with type")
                  (ci-put store (cat "decl:" key) (ci-yes))) (progn0)))) (ci-nil))
           ((and (begins (ci-key (ci-car spec)) "#") (not (found (ci-get store (cat "decl:" (ci-key (ci-car spec)))))))
-           (cs-warn s (dl-text (cat "unknown declaration " op))))
+           (cs-warn s (one "args" (dl-text (cat "unknown declaration " op)))))
           (else (ci-nil)))))
 ; A proclamation is global, unlike a local DECLARE. Validate the complete
 ; declaration list before registering any SPECIAL binding.
@@ -101,35 +101,84 @@
         (else (dl-text (cs-spelling name)))))
 (defun cs-missing-package ((s node) (name node)) node
   (cs-package-error s (cs-package-name-designator s name) (ci-name name)))
+ ; Keep the original FORMAT control and argument objects, independently
+; of the diagnostic display string. SBCL target-error.lisp SIMPLE-CONDITION.
+(defun cs-simple-condition ((kind str) (control node) (arguments node)) node
+  (add (two "condition" (node kind) (node (if (ci-null control) "" (ci-show control false 0))))
+       (two "simple-fields" control arguments)))
+(defun cs-simple-condition-field ((s node) (op str) (args node)) node
+  (let ((c (ci-arg args 0)) (control (= op "simple-condition-format-control")))
+    (cond ((/= (size args) 1) (ci-bad s op))
+          ((not (cf-type s c (node "simple-condition"))) (ci-wrong s op c "simple-condition"))
+          ((and (> (size c) 2) (= (tag (at c 2)) "simple-fields"))
+           (at (at c 2) (if control 0 1)))
+          ; Internal runtime errors synthesized from a literal diagnostic
+          ; have a control string but no FORMAT arguments.
+          ((= (tag c) "condition") (if control (dl-text (get c 1)) (ci-nil)))
+          (else (ci-unsupported s "simple-condition inherited slots unavailable")))))
 (defun cs-make-condition ((s node) (args node)) node
   (let* ((designator (ci-arg args 0))
          (kind (if (= (tag designator) "class") (get designator 0) (ci-name designator)))
          (package (ci-opt args 1 "package" (missing))))
     (if (= (size args) 0) (ci-bad s "make-condition")
-      (if (and (= kind "package-error") (found package))
-        (cs-package-condition package (node ""))
-        (two "condition" (node kind) (node ""))))))
+      (cond ((and (= kind "package-error") (found package))
+             (cs-package-condition package (node "")))
+            ((ci-has " simple-condition simple-error simple-warning simple-style-warning " kind)
+             (cs-simple-condition kind (ci-opt args 1 "format-control" (ci-nil))
+                                      (ci-opt args 1 "format-arguments" (ci-nil))))
+            (else (two "condition" (node kind) (node "")))))))
 (defun cs-package-error-package ((s node) (args node)) node
   (let ((condition (ci-arg args 0)))
     (cond ((/= (size args) 1) (ci-bad s "package-error-package"))
           ((not (cf-type s condition (node "package-error"))) (ci-wrong s "package-error-package" condition "package-error"))
           ((< (size condition) 3) (ci-unsupported s "package-error package slot unavailable"))
           (else (at condition 2)))))
-(defun cs-signal-condition ((s node) (args node)) node
+; A condition designator may be an existing condition, a format control
+; string, or a condition class name with initargs. Keep its identity, class,
+; and subclass slots rather than converting all errors to a printable name.
+(defun cs-condition-designator ((s node) (op str) (default-kind str) (args node)) node
   (let ((datum (ci-arg args 0)))
-    (cond ((= (size args) 0) (ci-bad s "signal"))
+    (cond ((= (size args) 0) (ci-bad s op))
           ((cf-type s datum (node "condition"))
            (if (= (size args) 1) datum (ci-bad s "condition arguments")))
-          ((= (tag datum) "text") (two "condition" (node "simple-condition") datum))
-          ((= (tag datum) "sym") (cs-make-condition s args))
-          (else (ci-wrong s "signal" datum "condition designator")))))
+          ((= (tag datum) "text") (cs-simple-condition default-kind datum (dl-suffix args 1)))
+          ((= (tag datum) "sym") (cg-op s "make-condition" args datum (ci-nil)))
+          (else (ci-wrong s op datum "condition designator")))))
 (defun cs-signal ((s node) (args node)) node
-  (let ((condition (cs-signal-condition s args)))
+  (let ((condition (cs-condition-designator s "signal" "simple-condition" args)))
     (if (ci-ok s) (cs-notify-condition s condition) (ci-nil))))
-(defun cs-warn ((s node) (message node)) node
-  (cs-notify-condition s (two "condition" (node "warning") message))
-  (if (= (get s 5) "muffle") (ci-take s)
-    (progn (when (ci-ok s) (console "stderr" (cat3 "Warning: " (ci-show message false 0) "\n"))) (ci-nil))))
+(defun cs-error ((s node) (args node)) node
+  (let ((c (cs-condition-designator s "error" "simple-error" args)))
+    (when (ci-ok s) (cs-notify-condition s c))
+    (when (ci-ok s)
+      ; HANDLER-BIND clusters have already seen this precise object.
+      (set-at! s 5 (add (two "error" (at c 0) c) (node "notified"))))
+    (ci-nil)))
+; Decode WARN's condition designator without discarding the class, initargs
+; or identity of an existing warning. The active restart belongs to that
+; same condition and is removed even on a nonlocal handler exit.
+(defun cs-warning-condition ((s node) (args node)) node
+  (let ((c (cs-condition-designator s "warn" "simple-warning" args)))
+    (if (and (ci-ok s) (not (cf-type s c (node "warning"))))
+      (ci-wrong s "warn" c "warning") c)))
+(defun cs-warning-report ((s node) (c node)) unit
+  (let ((message (if (= (tag c) "object")
+                   (ci-show (cf-type-of s c) false 0)
+                   (if (and (> (size c) 2) (= (tag (at c 2)) "simple-fields")
+                            (= (tag (at (at c 2) 0)) "text"))
+                     (get (cf-format s (ci-nil) (at (at c 2) 0) (ci-pack s (at (at c 2) 1))) 0)
+                     (get c 1)))))
+    (when (ci-ok s) (ct-emit s (ci-var s "*error-output*") (cat3 "Warning: " message "\n")))) (progn0))
+(defun cs-warn ((s node) (args node)) node
+  (let* ((c (cs-warning-condition s args)) (saved (at s 35))
+         (r (two "restart" (ci-cl-symbol s "muffle-warning") c)))
+    (when (ci-ok s)
+      (set-at! s 35 (dl-pair r saved))
+      (cs-notify-condition s c)
+      (set-at! s 35 saved))
+    (cond ((and (= (get s 5) "restart") (same-node? (at (at s 5) 0) r)) (ci-take s))
+          ((ci-ok s) (cs-warning-report s c) (ci-nil))
+          (else (ci-nil)))))
 (defun cs-handlers ((s node) (env node) (xs node)) node
   (let* ((saved (at s 27)) (clauses (ci-pack s (ci-car xs)))
          (handlers (fold (i 0 (size clauses)) (v saved)
@@ -188,9 +237,7 @@
           ((ci-ok s) (set-at! s 5 (add (two "error" (at condition 0) condition) (node "notified"))) (ci-nil))
           (else (ci-nil)))))
 (defun cs-cerror-condition ((s node) (args node)) node
-  (let ((datum (ci-arg args 1)))
-    (if (= (tag datum) "text") (two "condition" (node "simple-error") datum)
-      (cs-signal-condition s (dx-tail args 1)))))
+  (cs-condition-designator s "cerror" "simple-error" (dx-tail args 1)))
 (defun cs-cerror ((s node) (args node)) node
   (if (< (size args) 2) (ci-bad s "cerror")
     (let* ((c (cs-cerror-condition s args)) (saved (at s 35))

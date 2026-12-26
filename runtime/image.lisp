@@ -1,5 +1,7 @@
 ; Darwin arm64 thin Mach-O. Only the linker-created shell is inherited.
-; The entire 4 MiB program area starts at zero on each build.
+; The program area starts at zero on each build.
+; The private CL shell overrides the ordinary 4 MiB capacity.
+(defun program_capacity () i64 4194304)
 (defun guard_image ((valid bool)) i64
   (unless valid (die (addr "E_BUILD: invalid ARM64 image"))) 0)
 (defun big32 ((p i64) (off i64) (n i64)) i64 (st32 (+ p off) (swap32 n)))
@@ -33,13 +35,13 @@
           (when (and (= kind 25) (>= len 72) (= (sys_strncmp (+ cmd 8) (addr "__TEXT") 16) 0))
             (st (+ info 8) (field cmd 48)))
           (+ pos len)))))
-    (guard_image (>= (field info 8) (+ offset 4194304)))
+    (guard_image (>= (field info 8) (+ offset (program_capacity))))
     (sign_pages image size (ld info) (field info 8)) (sys_free info)))
-(defun decode_words ((code i64) (out i64)) i64
+(defun decode_words ((code i64) (out i64) (capacity i64)) i64
   (let* ((p (storage 24)))
     (st p (+ code 20))
     (while (/= (ld8 (ld p)) 0)
-      (guard_image (and (digit (ld8 (ld p))) (< (field p 8) 4194304)))
+      (guard_image (and (digit (ld8 (ld p))) (<= (+ (field p 8) 4) capacity)))
       (st (+ p 16) 0)
       (while (digit (ld8 (ld p)))
         (let* ((v (+ (* (field p 16) 10) (- (ld8 (ld p)) 48))))
@@ -52,14 +54,14 @@
     (let* ((n (field p 8))) (sys_free p) n)))
 (defun build_image ((code i64) (dest i64)) bool
   (let* ((path (storage 4104)) (cap (+ path 4096)) (offset (- (program) (base)))
-         (tail (+ offset 4194304)))
+         (tail (+ offset (program_capacity))))
     (st32 cap 4096) (guard_image (= (sys_imagepath path cap) 0))
     (let* ((f (sys_fopen path (addr "rb"))))
       (sys_free path)
       (guard_image (and (/= f 0) (= (sys_fseek f 0 2) 0)))
       (let* ((size (sys_ftell f)) (rest (- size tail)))
         (guard_image (and (>= offset 32) (>= rest 0) (<= rest 16777216)))
-        (let* ((image (storage size)) (n (decode_words code (+ image offset))))
+        (let* ((image (storage size)) (n (decode_words code (+ image offset) (program_capacity))))
           (guard_image (and (= (sys_fseek f 0 0) 0) (= (sys_fread image 1 offset f) offset)
                             (= (sys_fseek f tail 0) 0) (= (sys_fread (+ image tail) 1 rest f) rest)))
           (sys_fclose f) (sign_image image size offset)

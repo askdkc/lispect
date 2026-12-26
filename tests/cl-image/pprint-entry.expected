@@ -1,0 +1,50 @@
+"
+(AA BB
+ CC DD)"
+"
+(AA
+ (BB CC
+  DD)
+ EE FF)"
+"
+\"hello\""
+"
+12"
+"
+'SOME-SYMBOL"
+"
+#'CONS"
+"
+(+ AAA
+   BBB
+   CCC
+   DDD)"
+"
+(LIST
+ (CONS A B)
+ CC DD)"
+"
+small"
+"
+(AA small CC)"
+"
+\"a b\""
+(NIL NIL)
+NIL
+"
+42"
+"
+(QUOTE A
+ B)"
+"
+(AA . BB)"
+"
+(AA BB
+ ...)"
+"
+(AA #
+ DD)"
+"
+#1=(AA BB . #1#)"
+"
+(#1=(AA BB) #1#)"

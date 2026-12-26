@@ -1,0 +1,46 @@
+(defmacro top-record (name &rest options)
+  `(defstruct (,name ,@options) value))
+(macrolet ((local-parent () '(top-record parent (:constructor nil)))
+           (local-value () 42))
+  (eval-when (:compile-toplevel) (defparameter *compile-scope-marker* (local-value)))
+  (local-parent)
+  (defparameter *load-scope-marker* (local-value))
+  (defun scoped-function () (local-value)))
+(defstruct (child (:include parent)) extra)
+(locally
+  (defstruct (grandchild (:include child)) other))
+(symbol-macrolet ((scoped-value 17))
+  (defstruct (last-child (:include grandchild)) final)
+  (defun symbol-scope-function () scoped-value))
+;; SBCL constantp.lisp uses a compile-time vector to build a local macro.
+(eval-when (:compile-toplevel)
+  (defparameter *compile-only-table* (vector 42 19)))
+(macrolet ((table-value (i) (aref *compile-only-table* i)))
+  (defun compile-only-macro-function (flag)
+    (let ((one (table-value 0)))
+      (if flag one (table-value 1)))))
+;; Existing lexical macro evaluation in intrinsic CASE and optional defaults.
+(macrolet ((literal () 42))
+  (defun case-local-macro (flag) (case flag ((t) (literal)) (otherwise 0)))
+  (defun optional-local-macro (&optional (x (literal))) x))
+;; Host DEFUN can arrive as the private operator returned by MACROEXPAND-1.
+(defmacro wrapped-defun (name args &body body)
+  (macroexpand-1 `(defun ,name ,args ,@body)))
+(eval-when (:compile-toplevel) (defparameter *wrapped-table* (vector 73)))
+(macrolet ((from-table () (aref *wrapped-table* 0)))
+  (wrapped-defun wrapped-function () (from-table)))
+;; A compile-time macro may warm its native operand fragment cache.
+(eval-when (:compile-toplevel) (defparameter *warm-table* (vector 83)))
+(macrolet ((from-table (key) (case key (:one (aref *warm-table* 0)) (otherwise 19))))
+  (wrapped-defun warm-function () (from-table :one)))
+;; Native GO destinations must survive FASL and include a terminal label.
+(macrolet ((delta () 2))
+  (defun tagbody-from-fasl (n)
+    (let ((x 0))
+      (tagbody start (incf x (delta)) (decf n) (when (plusp n) (go start)) (go done) (setq x -1) done)
+      x)))
+;; !DEFINE-HASH-CACHE-like compile-only property, consumed by a direct
+;; macro-expanded host DEFUN. Loading must not need its compile-time property.
+(eval-when (:compile-toplevel) (setf (get 'cache-key 'compile-only-table) (vector 73)))
+(defmacro read-cache-spec (name) (aref (get name 'compile-only-table) 0))
+(wrapped-defun cache-dependent-function () (read-cache-spec cache-key))

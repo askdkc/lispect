@@ -1,0 +1,19 @@
+"; 
+; compilation unit aborted
+;   caught 1 fatal ERROR condition
+"
+NIL
+NIL
+"ab"
+"x"
+ERROR
+ERROR
+NIL
+NIL
+ERROR
+ERROR
+ERROR
+"first"
+"firstsecond"
+(42 :EOF)
+(42 43 :EOF)

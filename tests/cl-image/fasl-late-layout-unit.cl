@@ -1,0 +1,6 @@
+(in-package "SB-KERNEL")
+(eval-when (:compile-toplevel :load-toplevel :execute)
+  (defparameter *late* (add-layout 'late 2 (vector *base* *child*) 8 3)))
+(defun saved-late-layout () '#.(symbol-value '*late*))
+(defun saved-two-layouts ()
+  (list '#.(symbol-value '*late*) '#.(symbol-value '*late*)))
