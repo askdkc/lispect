@@ -1,4 +1,4 @@
-(defpackage "SB-KERNEL" (:use "CL"))
+(defpackage "SB-KERNEL" (:use "CL") (:shadow "CONDITION"))
 (in-package "SB-KERNEL")
 (defstruct classoid name layout)
 (defstruct layout classoid depthoid inherits length bitmap invalid)

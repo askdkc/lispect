@@ -1,7 +1,14 @@
 ; Adapted from pinned SBCL src/code/cross-early.lisp. See compiler/sbcl/COPYING and CREDITS.
 (unless (find-package "SB-XC") (make-package "SB-XC" :use '("COMMON-LISP")))
+; Keep the existing cross-compiler definitions when using COMMON-LISP.
 #+lispect
-(shadow '("FTRUNCATE" "SXHASH" "MAX" "*" "/" "<=" "<" "ARRAY-ELEMENT-TYPE" ">=" "FFLOOR" "SIMPLE-VECTOR" "CHAR-CODE" ">" "SQRT" "+" "-" "CODE-CHAR" "=" "MIN" "FCEILING" "MAKE-ARRAY" "/=" "FROUND") "SB-XC")
+(let ((xc (find-package "SB-XC")) (names nil))
+  (do-symbols (sym xc)
+    (when (eq (symbol-package sym) xc)
+      (multiple-value-bind (cl-sym status) (find-symbol (symbol-name sym) "COMMON-LISP")
+        (when (and (eq status :external) (not (eq sym cl-sym)))
+          (push (symbol-name sym) names)))))
+  (shadow names xc))
 (defpackage "SB-XC" (:use "COMMON-LISP") (:shadow "FLOAT" "FLOATP" "SINGLE-FLOAT" "DOUBLE-FLOAT"))
 (in-package "SB-XC")
  ; The real SBCL cold-package setup imports these from SB-KERNEL. Stock

@@ -2,7 +2,7 @@
 (load "fasl-xc-float-prelude.cl")
 #-lispect (shadow "COMPLEX" "SB-XC")
 #+lispect (shadow "COMPLEX" "SB-XC")
-(unless (find-package "SB-IMPL") (make-package "SB-IMPL" :use '("COMMON-LISP")))
+(defpackage "SB-IMPL" (:use "COMMON-LISP") (:shadow "NUMBER"))
 (in-package "SB-IMPL")
 (shadowing-import 'sb-xc::complex)
 (defstruct (complexnum (:include sb-xc::target-num)
