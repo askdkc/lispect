@@ -257,8 +257,8 @@ t
                               (when (zerop i) (setq saved (lambda () i))))
                             (list i (funcall saved))))))
        (r (funcall f 3)))
-  ; Stock CL exposes the first out-of-range value in the captured cell.
-  (assert (equal r '(:outer 4)))
+  ; Closures and FINALLY observe the same last in-range lexical value.
+  (assert (equal r '(:outer 3)))
   (assert (equal r (eval '(let ((i :outer) (saved nil))
                            (loop for i from 0 to 3 do
                              (when (zerop i) (setq saved (lambda () i))))
@@ -274,10 +274,10 @@ t
       (when (= i 1) (setq i 3 j 99)))
     (list (reverse seen) (mapcar #'funcall (reverse closures)))))
 (assert (equal (range-mutation-probe 5)
-               '(((0 10) (1 11) (4 14)) ((5 14) (5 14) (5 14)))))
+               '(((0 10) (1 11) (4 14)) ((4 14) (4 14) (4 14)))))
 (compile 'range-mutation-probe)
 (assert (equal (range-mutation-probe 5)
-               '(((0 10) (1 11) (4 14)) ((5 14) (5 14) (5 14)))))
+               '(((0 10) (1 11) (4 14)) ((4 14) (4 14) (4 14)))))
 (assert (= (loop for i below 0 finally (return i)) 0))
 (assert (equal (loop for i from 4 downto 0
                      do (when (= i 3) (setq i 1)) collect i)
@@ -288,7 +288,7 @@ t
                              (push (lambda () i) out)
                              (when (= i 1) (setq i 2)))
                            (mapcar #'funcall (reverse out)))))))
-  (assert (equal (funcall f 4) '(5 5 5 5))))
+  (assert (equal (funcall f 4) '(4 4 4 4))))
 t
 
 ; MULTIPLE-VALUE-LIST materializes the full native value packet, including

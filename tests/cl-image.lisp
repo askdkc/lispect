@@ -140,6 +140,11 @@
                  (loop for i below 5 unless (oddp i) doing (push i seen) (when (= i 2) (loop-finish))
                        do (push :after seen))
                  (reverse seen))" "(0 :AFTER :AFTER 2)")
+(image-check "(let ((inits 0) (part (list 'a)))
+                 (macroexpand '(loop with x = (incf inits)
+                                     for i below (incf inits)
+                                     repeat (incf inits) collect i))
+                 (list inits (eq part (loop repeat 1 nconc part))))" "(0 T)")
 (image-check "(let ((x 42) (ls '(b c)))
                  (list `(a . ,x) `(a . ,ls) `(a ,@ls . ,x) `(a unquote x) `(a . b)))"
              "((A . 42) (A B C) (A B C . 42) (A UNQUOTE X) (A . B))")
