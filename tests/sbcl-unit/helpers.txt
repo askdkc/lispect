@@ -1,4 +1,4 @@
-lookup ci-var ci-cell ci-local ci-find ci-bucket
+lookup ci-var ci-cell ci-frame ci-local ci-find ci-bucket
 sp-hmix cn-large cn-fit cn-op cn-complex ci-eql
 ci-null sp-next-char cn-word32? cn-isqrt-step
 cn-isqrt-floor cn-sqrt-shift cn-sqrt-round cn-complex-abs cn-log cn-log-value

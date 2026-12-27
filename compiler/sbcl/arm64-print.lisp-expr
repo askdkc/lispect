@@ -1,0 +1,8 @@
+; Source form selections. Only the cross-definition operator is mapped
+; to DEFMACRO in the host. The supplied macro body is not rewritten.
+(src/code/primordial-extensions.lisp lispect-xc-print (defmacro dx-flet))
+(src/code/cross-misc.lisp lispect-xc-print (defmacro truly-the))
+(src/code/target-error.lisp lispect-xc-print read-evaluated-form)
+(src/code/pprint.lisp lispect-xc-print print-pretty-on-stream-p)
+(src/code/print.lisp lispect-xc-print print-not-readable-error %print-unreadable-object)
+(src/code/macros.lisp lispect-xc-print (sb-xc:defmacro print-unreadable-object defmacro))

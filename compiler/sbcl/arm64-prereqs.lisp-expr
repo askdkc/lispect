@@ -1,0 +1,3 @@
+; Host macros can emit calls to target functions defined later in the order.
+; src/code/loop.lisp LOOP-FOR-IN uses these for REVERSE list iteration.
+(src/code/seq.lisp sb-impl list-reverse-into-vector list-reverse-into-vector-cddr)

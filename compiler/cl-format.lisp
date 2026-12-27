@@ -996,6 +996,8 @@
               (cond
                 ((= op "read-line") (ct-buffered-line s text idx errorp fallback))
                 ((or (= op "read") (= op "read-preserving-whitespace"))
+                 (when (and (= op "read-preserving-whitespace") (ci-null (ci-arg args 3)))
+                   (cp-retry-read s in idx))
                  (cr-stream-object s text idx (dl-truth (ci-var s "*read-suppress*"))
                                    (dl-truth (ci-arg args 3)) errorp fallback
                                    (= op "read-preserving-whitespace")))

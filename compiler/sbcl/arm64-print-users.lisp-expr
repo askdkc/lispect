@@ -1,0 +1,4 @@
+; Recompile only early methods expanded before PRINT-UNREADABLE-OBJECT existed.
+(src/code/type-class.lisp sb-kernel
+  (defmethod print-object ((self key-info) stream))
+  (defmethod print-object ((ctype ctype) stream)))

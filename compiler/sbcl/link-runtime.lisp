@@ -16,6 +16,9 @@
           (when (= name "start")
             (let* ((body (at form (- (size form) 1))) (end (- (size body) 1)))
               (require (and (= (head body) "let*") (= (get body end) "0")) "unexpected runtime exit")
+              (require (and (= (head (at body (- end 4))) "flush_output")
+                            (= (head (at body (- end 3))) "collect")) "unexpected runtime cleanup")
+              (set-at! body (- end 3) (one "(" (node "sb_exit_collect")))
               (set-at! body end (iv-bin "progn" (one "(" (node "sb_release")) (iv-num 0)))))
           (when (= name "p_process")
             (set-at! form 4 (iv-bin "progn"

@@ -1,0 +1,3 @@
+; Exact source forms needed earlier than their file in build-order.
+; source, destination package, entry definitions (in dependency order).
+(src/code/sharpm.lisp lispect-xc-readers ignore-numarg sharp-vertical-bar)

@@ -1,0 +1,2 @@
+; Preserve the source DEFTYPE lambda and name for older host objects.
+(src/compiler/represent.lisp sb-c (deftype sc-cost-vector sequence))

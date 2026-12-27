@@ -1,0 +1,5 @@
+; src/compiler/ir1util.lisp PROCESS-LVAR-MODIFIED-ANNOTATION signals
+; these warning classes before target-error.lisp is compiled.
+(src/code/target-error.lisp sb-kernel
+  (define-condition constant-modified)
+  (define-condition macro-arg-modified))

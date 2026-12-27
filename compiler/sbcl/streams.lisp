@@ -106,6 +106,7 @@
          (existing (ci-opt args 1 "if-exists" (ci-keyword s "new-version")))
          (old (sf-object s path)) (type (sf-expand-element-type s (ci-opt args 1 "element-type" (cr-atom s "character"))))
          (binary (sf-binary? type)) (present (or (found old) (cp-present path))))
+    (when (= dir "input") (cp-trace-work s path))
     (when (= (tag s) "trace") (console "stderr" (cat4 "OPEN " dir " " (cat path "\n"))))
     (cond
       ((not (ci-ok s)) (ci-nil))
