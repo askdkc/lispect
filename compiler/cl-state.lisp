@@ -545,6 +545,7 @@
     (cond ((> depth 256) (ci-error s "print-not-readable" "printer depth resource limit") "#")
           ((and (>= level 0) (>= (+ depth (ci-pretty-depth s)) level) (ci-print-aggregate? v)) "#")
           ((= (tag v) "sym") (ci-print-symbol s v (or escape (dl-truth (ci-var s "*print-readably*")))))
+          ((and (not escape) (not (dl-truth (ci-var s "*print-readably*"))) (cs-bound-restart? v)) (cs-bound-restart-report s v))
           ((dl-rational? v) (ci-print-rational s v))
           ((= (tag v) "complex") (cat4 "#C(" (ci-print-value s (at v 0) escape (+ depth 1))
                                         " " (cat (ci-print-value s (at v 1) escape (+ depth 1)) ")")))

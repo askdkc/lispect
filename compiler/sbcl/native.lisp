@@ -64,11 +64,45 @@
                (let ((entry (at cache i)))
                  (if (same-node? (at entry 0) x) (at entry 1) v)))))
     (if (found hit) hit
-      (let ((unit-data (sn-unit s (sx-convert s env x 0))))
-        (when (ci-ok s) (move (at s 45) (+ 1 (pos (at s 45)))))
+      (let* ((ir (sx-convert s env x 0))
+             (cold-call (and (ci-ok s) (> (size (at s 40)) 0) (= (tag ir) "call")))
+             (unit-data
+               (cond ((and cold-call (fold (i 1 (size ir)) (ok true) (and ok (= (get ir i) "constant"))))
+                      (one "literal-call" ir))
+                     ((and cold-call (fold (i 1 (size ir)) (ok true)
+                                      (and ok (ci-has " constant variable " (get ir i)))))
+                      (one "simple-call" ir))
+                     (else (sn-unit s ir)))))
+        (when (and (ci-ok s) (not (ci-has " literal-call simple-call " (tag unit-data))))
+          (move (at s 45) (+ 1 (pos (at s 45)))))
         (when (and (ci-ok s) (found cache) (< (size cache) 96))
           (push! cache (two "site" x unit-data)))
         unit-data))))
+; The compiled call dispatcher is shared across literal argument lists.
+; Preserve conversion, multiple value projection and a fresh packet per call.
+; Cold-runtime call with simple operands: the normal converter has already
+; selected variable versus constant. Preserve lexical lookup, error order,
+; primary-value projection, call budget, and isolated fragment cache.
+(defun sn-enter-simple-fragment ((s node) (env node) (entry node)) node
+  (let* ((ir (at entry 0)) (args (node "args")) (prior (at s 38)))
+    (set-at! s 38 (node "fragments"))
+    (fold (i 1 (size ir)) (unused 0)
+      (let ((arg (at ir i)))
+        (when (ci-ok s)
+          (push! args (dl-primary (if (= (tag arg) "constant") (at arg 0)
+                                     (sn-variable s env (at arg 0))))))) 0)
+    (let ((v (if (and (ci-ok s) (ci-budget s)) (ce-call s env (at ir 0) args) (ci-nil))))
+      (set-at! s 38 prior) v)))
+(defun sn-enter-fragment ((s node) (env node) (entry node)) node
+  (cond ((= (tag entry) "simple-call") (sn-enter-simple-fragment s env entry))
+        ((/= (tag entry) "literal-call") (sn-enter s entry env (missing) (at s 4)))
+        (else
+    (let* ((ir (at entry 0)) (args (node "args")) (prior (at s 38)))
+      (fold (i 1 (size ir)) (unused 0)
+        (push! args (dl-primary (at (at ir i) 0))) 0)
+      (set-at! s 38 (missing))
+      (let ((v (if (ci-budget s) (ce-call s env (at ir 0) args) (ci-nil))))
+        (set-at! s 38 prior) v)))))
 (defun sn-evaluate ((s node) (env node) (x node) (cache node)) node
   (cond ((not (ci-budget s)) (ci-nil))
         ((and (= (tag x) "sym") (not (ci-keyword? x))) (sn-variable s env x))
@@ -77,7 +111,7 @@
         (else
           (move (at s 11) (+ 1 (pos (at s 11))))
           (let* ((unit-data (sn-fragment s env x cache))
-                 (v (sn-enter s unit-data env (missing) (at s 4))))
+                 (v (sn-enter-fragment s env unit-data)))
             (move (at s 11) (- (pos (at s 11)) 1)) v))))
 (defun sn-operand ((s node) (env node) (x node)) node
   (sn-evaluate s env x (at s 38)))
@@ -272,12 +306,14 @@
          (set-at! s 4 printer)
          (let ((v (ce-body s env xs))) (set-at! s 4 saved) v)))
       ((= op "defstruct") (cf-structure s env a tail))
-      ((= op "loop-finish") (ci-exit s "loop-finish" (ci-nil) (ci-nil)))
-      ((= op "loop") (co-loop s env xs))
+      ((= op "loop-finish")
+       (if (ci-null xs) (ci-exit s "loop-finish" (ci-nil) (ci-nil)) (ci-bad s "LOOP-FINISH arguments")))
+      ((= op "loop") (co-loop s env xs true))
       ((= op "multiple-value-setq") (co-set-values s env a b))
       ((= op "check-type") (co-check-type s env xs))
       ((or (= op "ccase") (= op "ctypecase")) (co-correctable-case s env op a tail))
       ((or (= op "case") (= op "ecase") (= op "typecase") (= op "etypecase")) (co-case s env op (ce-one s env a) tail))
+      ((= op "restart-bind") (cs-restart-bind s env xs))
       ((or (= op "handler-case") (= op "handler-bind") (= op "ignore-errors")) (co-handler s env op xs))
       ((= op "assert") (if (dl-truth (ce-one s env a)) (ci-nil) (ci-error s "simple-error" "assertion")))
       (else (ci-unsupported s (cat "native primitive " op))))))
@@ -508,13 +544,17 @@
 ; src/code/restart.lisp RESTART-CASE. Retain each clause as a native
 ; closure and use the restart identity as its dynamic escape target.
 ; See compiler/sbcl/COPYING. A clause runs outside its own restart set.
+; Unlike the ephemeral hash-table implementation, this named, fixed-width
+; record survives FASL round trips without confusing its shape with an integer.
+(defun sn-restart-option-index ((key str)) i64
+  (cond ((= key "report") 0) ((= key "test") 1) ((= key "interactive") 2) (else -1)))
 (defun sn-restart-options ((s node) (body node)) node
-  (let ((options (ci-table 7)))
+  (let ((options (add (two "restart-options" (missing) (missing)) (missing))))
     (while (and (ci-ok s) (ci-more body)
-                (ci-has " report test interactive " (ci-kw (ci-car (at body 0)))))
-      (let ((key (ci-kw (ci-pop body))))
-        (if (and (ci-more body) (not (found (ci-get options key))))
-          (progn (ci-put options key (ci-pop body)) (progn0))
+                (>= (sn-restart-option-index (ci-kw (ci-car (at body 0)))) 0))
+      (let ((index (sn-restart-option-index (ci-kw (ci-pop body)))))
+        (if (and (ci-more body) (not (found (at options index))))
+          (set-at! options index (ci-pop body))
           (progn (ci-bad s "invalid restart option") (progn0)))))
     options))
 (defun sn-restart-clause ((s node) (env node) (clause node)) node
@@ -530,7 +570,12 @@
         (when (ci-ok s) (push! ir (sn-restart-clause s env clause)))))
       ir)))
 (defun sn-open-restart ((s node) (env node) (clause node)) node
-  (let* ((options (at clause 2)) (test (ci-get options "test"))
+  (let ((options (at clause 2)))
+    (if (or (/= (tag options) "restart-options") (/= (size options) 3))
+      (ci-error s "file-error" "invalid persisted restart options; recompile source")
+      (sn-open-valid-restart s env clause options))))
+(defun sn-open-valid-restart ((s node) (env node) (clause node) (options node)) node
+  (let* ((test (at options (sn-restart-option-index "test")))
          (predicate (if (found test) (ce-one s env test) (ci-nil)))
          (r (two "restart" (at clause 0) (ci-nil))))
     (add (add (add r (sn-closure (at clause 1) env)) predicate) options)))

@@ -1,0 +1,5 @@
+(assert (= (fasl-restart-plain) 42))
+(assert (= (fasl-restart-options 4) 5))
+(assert (eq (fasl-restart-options -1) :absent))
+(assert (null (find-restart 'accept)))
+(format t "RESTART-FASL OK~%")

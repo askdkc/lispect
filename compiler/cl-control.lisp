@@ -486,12 +486,20 @@
 (defun co-case-clause ((s node) (env node) (clause node) (err node)) node
   (let ((spec (ci-first clause 1)))
     (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env) (ci-cdr (ci-cdr clause)))))
+(defun co-ignore-protected ((s node) (env node) (xs node) (token node)) node
+  (let* ((saved (at s 27))
+         (handler (add (add (two "case-handler" (node "error") (ci-nil)) saved) token)))
+    (set-at! s 27 (dl-pair handler saved))
+    (let ((v (ce-body s env xs)))
+      (set-at! s 27 saved) v)))
 (defun co-handler ((s node) (env node) (op str) (xs node)) node
   (let* ((ignore (= op "ignore-errors")) (bind (= op "handler-bind")) (token (node "case-token"))
-         (v (cond (ignore (ce-body s env xs)) (bind (cs-handlers s env xs)) (else (cs-case-protected s env xs token))))
+         (v (cond (ignore (co-ignore-protected s env xs token)) (bind (cs-handlers s env xs)) (else (cs-case-protected s env xs token))))
          (status (at s 5)))
     (if (and (= (tag status) "handler-case") (same-node? (at status 0) token))
-      (let ((choice (ci-take s))) (co-case-clause s env (at choice 0) (at choice 1)))
+      (let ((choice (ci-take s)))
+        (if ignore (two "values" (ci-nil) (at choice 1))
+          (co-case-clause s env (at choice 0) (at choice 1))))
     (if (or (/= (tag status) "error") (and bind (> (size status) 2) (= (get status 2) "notified"))) v
       (let ((err (ci-take s)) (p (dl-box (if bind (ci-car xs) (ci-cdr xs)))) (r (dl-box (missing))))
         (when ignore (dl-store r (two "values" (ci-nil) err)) (progn0))
@@ -526,6 +534,8 @@
     (dl-suffix forms 0)))
 (defun co-conditional-action? ((op str)) bool
   (ci-has " when if unless " op))
+(defun co-aggregate-boolean? ((op str)) bool
+  (ci-has " always never thereis " op))
 ; SBCL src/code/loop.lisp LOOP-DO-IF's GET-CLAUSE groups actions on
 ; each side of ELSE. For the early host, retain their order as native
 ; action records under the same test. See sbcl/COPYING (MIT, Symbolics).
@@ -589,15 +599,20 @@
           (let ((value (dl-to-float zero kind)))
             (if (= parts "") value (dl-complex value value))))))))
 ; Register accumulators before iteration, including unvisited branches.
-(defun co-register-collectors ((s node) (scope node) (names node) (states node) (state node) (a node)) unit
-  (let ((op (tag a)))
+(defun co-list-builder () node
+  (let ((head (dl-pair (ci-nil) (ci-nil)))) (two "loop-list" head head)))
+(defun co-collector-result ((state node)) node
+  (let ((list-result (ci-cdr (at (at state 0) 0))))
+    (if (ci-null list-result) (at state 1) list-result)))
+(defun co-register-collectors ((s node) (scope node) (names node) (states node) (state node) (a node) (evaluate bool)) unit
+  (let* ((op (tag a)) (kind (co-accumulator-kind op)))
     (cond ((= op "branch-actions")
            (each a (lambda ((part node)) unit
-             (when (ci-ok s) (co-register-collectors s scope names states state part)))))
+             (when (ci-ok s) (co-register-collectors s scope names states state part evaluate)))))
           ((co-conditional-action? op)
-           (co-register-collectors s scope names states state (at a 1))
+           (co-register-collectors s scope names states state (at a 1) evaluate)
            (when (and (ci-ok s) (= (size a) 3))
-             (co-register-collectors s scope names states state (at a 2))))
+             (co-register-collectors s scope names states state (at a 2) evaluate)))
           ((= op "into")
            (let* ((action (at a 0)) (key (ci-key (at a 1))) (kind (co-accumulator-kind (tag action)))
                   (prior (lookup states key)))
@@ -607,13 +622,16 @@
                         (push! a sub))))
                    ((found (lookup names key)) (ci-bad s "repeated LOOP accumulator variable") (progn0))
                    (else
-                    (let* ((initial (if (= kind "number") (co-accumulator-zero s action) (ci-nil)))
-                           (sub (two kind (node "args") initial)))
+                    (let* ((initial (if (and evaluate (= kind "number")) (co-accumulator-zero s action) (ci-nil)))
+                           (sub (two kind (co-list-builder) initial)))
                       (push! states (one key sub))
                       (put names key)
-                      (dl-store scope (ci-env (at scope 0) key initial))
-                      (push! a sub))))))
-          ((= (co-accumulator-kind op) "number")
+                      (when evaluate
+                        (dl-store scope (ci-env (at scope 0) key initial))
+                        (push! a sub)))))))
+          ((and (/= kind "") (found (at state 2)))
+           (ci-bad s "anonymous LOOP accumulation with ALWAYS, NEVER or THEREIS") (progn0))
+          ((and evaluate (= kind "number"))
            (unless (dl-numeric? (at state 1))
              (set-at! state 1 (co-accumulator-zero s a))))
           (else (progn0)))))
@@ -621,12 +639,12 @@
  ; independent of their keyword order. Keep one driver representation.
 (defun co-range-clause? ((name str)) bool
   (ci-has " from upfrom downfrom below to upto above downto by " name))
-(defun co-range-driver ((s node) (env node) (p node) (var node) (kind str) (expr node)) node
+(defun co-range-driver ((s node) (env node) (p node) (var node) (kind str) (expr node) (evaluate bool)) node
   (let ((clause (node kind)) (form (dl-box expr)) (start (dl-box (iv-num 0)))
         (high (dl-box (missing))) (step (dl-box (iv-num 1)))
         (from (node "")) (bound (node "")) (by (node "")))
     (while (and (ci-ok s) (found clause))
-      (let* ((name (tag clause)) (value (ce-one s env (at form 0))))
+      (let* ((name (tag clause)) (value (if evaluate (ce-one s env (at form 0)) (ci-nil))))
         (cond ((ci-has " from upfrom downfrom " name)
                (if (found from) (ci-bad s "duplicate LOOP start")
                  (progn (set-tag! from name) (dl-store start value))) (progn0))
@@ -645,6 +663,7 @@
             ((or (and (= (tag from) "upfrom") down)
                  (and (= (tag from) "downfrom") (ci-has " below upto " (tag bound))))
              (ci-bad s "conflicting LOOP directions"))
+            ((not evaluate) (missing))
             ((not (and (dl-numeric? (at start 0)) (dl-real? delta)
                        (cn-real-test s ">" delta (iv-num 0))
                        (or (not (found (at high 0)))
@@ -652,23 +671,26 @@
              (ci-type-error s "loop bounds"))
             (else (add (add (add (two "range" var (at start 0)) (at high 0)) (node end))
                        (if down (cn-negate delta) delta)))))))
-(defun co-driver ((s node) (env node) (p node)) node
+(defun co-driver ((s node) (env node) (p node) (names node) (evaluate bool)) node
   (let* ((var (ci-pop p)) (start (ci-name (ci-pop p)))
          (kind (cond ((= start "of-type") (ci-pop p) (ci-name (ci-pop p)))
                      ((ci-has " t fixnum integer float real number symbol list " start) (ci-name (ci-pop p)))
                      (else start))) (expr (ci-pop p)))
-    (cond ((= kind "being") (co-being-driver s env p var expr))
+    (cond ((= kind "being") (co-being-driver s env p var expr names evaluate))
           ((= kind "=")
            (if (= (co-peek p) "then")
              (progn (ci-pop p) (add (add (two "then" var expr) (ci-pop p)) (missing)))
              (two "compute" var expr)))
           ((or (= kind "in") (= kind "on") (= kind "across"))
-           (let ((seq (ce-one s env expr)))
-             (if (and (/= kind "across") (not (dl-kind seq "listp")))
+           (let ((seq (if evaluate (ce-one s env expr) (ci-nil))))
+             (if (and evaluate (/= kind "across") (not (dl-kind seq "listp")))
                (ci-wrong s "LOOP list source" seq "list")
-               (let ((d (two kind var (if (= kind "across") (dl-suffix (cf-sequence s seq) 0) seq))))
-                 (if (= (co-peek p) "by") (progn (ci-pop p) (add d (ce-one s env (ci-pop p)))) d)))))
-          ((co-range-clause? kind) (co-range-driver s env p var kind expr))
+               (let ((d (two kind var (if (and evaluate (= kind "across")) (dl-suffix (cf-sequence s seq) 0) seq))))
+                 (if (= (co-peek p) "by")
+                   (progn (ci-pop p)
+                     (let ((by (ci-pop p))) (if evaluate (add d (ce-one s env by)) d)))
+                   d)))))
+          ((co-range-clause? kind) (co-range-driver s env p var kind expr evaluate))
           (else (ci-unsupported s (cat "loop driver " kind))))))
 ; Arithmetic LOOP advances from the visible lexical variable, including
 ; any body assignment; the first value is the evaluated start expression.
@@ -709,33 +731,53 @@
              (when (cn-real-test s op next hi) (set-tag! done "t"))))
          next))
       (else (co-list-step s env d done)))))
-(defun co-effect ((s node) (env node) (act node) (state node)) unit
-  (let* ((op (tag act))
+(defun co-list-push ((builder node) (value node)) unit
+  (let ((tail (ci-one value)))
+    (set-at! (at builder 1) 1 tail)
+    (set-at! builder 1 tail)))
+(defun co-list-splice ((s node) (builder node) (input node) (copy bool) (op str)) unit
+  (cond ((ci-null input) (progn0))
+        ((not (ci-pair input)) (ci-wrong s op input "list") (progn0))
+        (else
+         (let ((p (dl-box input)))
+           (if copy
+             (progn
+               (while (and (ci-more p) (ci-budget s)) (co-list-push builder (ci-pop p)))
+               (when (ci-ok s) (set-at! (at builder 1) 1 (dl-load p))))
+             (progn
+               (while (and (ci-pair (ci-cdr (dl-load p))) (ci-budget s)) (ci-next p))
+               (when (ci-ok s)
+                 (set-at! (at builder 1) 1 input)
+                 (set-at! builder 1 (dl-load p)))))))))
+(defun co-effect ((s node) (env node) (act node) (state node) (it node)) unit
+  (let* ((op (tag act)) (form (at act 0))
          (v (cond ((or (= op "into") (= op "branch-actions")) (ci-nil))
-                  ((= op "do-body") (ce-body s env (at act 0)))
-                  (else (ce-one s env (at act 0)))))
+                  ((= op "do-body") (ce-body s env form))
+                  ((and (found it) (= (tag form) "sym") (= (ci-name form) "it")) it)
+                  ((= op "return") (sn-operand s env form))
+                  (else (ce-one s env form))))
          (yes (dl-truth v)))
     (when (ci-ok s)
       (cond
         ((= op "branch-actions")
-         (each act (lambda ((part node)) unit
-           (when (and (ci-ok s) (not (found state))) (co-effect s env part state)))))
+         (fold (i 0 (size act)) (unused 0)
+           (when (and (ci-ok s) (not (found state)))
+             (co-effect s env (at act i) state (if (= i 0) it (missing)))) 0)
+         (progn0))
         ((= op "into")
          (let ((sub (at act 2)))
-           (co-effect s env (at act 0) sub)
-           (ci-store s env (ci-key (at act 1)) (if (> (size (at sub 0)) 0) (dl-suffix (at sub 0) 0) (at sub 1)))
-           (progn0)))
+           (co-effect s env form sub it)
+           (when (ci-ok s) (ci-store s env (ci-key (at act 1)) (co-collector-result sub)) (progn0))))
         ((co-conditional-action? op)
          (let ((branch (if (= yes (/= op "unless")) 1 2)))
            (when (< branch (size act))
-             (co-effect s (ci-env env (ci-key (cr-atom s "it")) v) (at act branch) state))))
+             (co-effect s env (at act branch) state (if (= branch 1) v (missing))))))
         ((or (= op "while") (= op "until")) (when (= yes (= op "until")) (set-tag! state "done")))
-        ((or (= op "always") (= op "never") (= op "thereis") (= op "return"))
+        ((or (co-aggregate-boolean? op) (= op "return"))
          (when (or (= op "return") (= yes (/= op "always")))
            (set-at! state 1 (if (or (= op "return") (= op "thereis")) v (ci-nil))) (set-tag! state "exit")))
-        ((begins op "collect") (push! (at state 0) v))
-        ((or (begins op "append") (begins op "nconc"))
-         (each (ci-pack s v) (lambda ((x node)) unit (push! (at state 0) x))))
+        ((begins op "collect") (co-list-push (at state 0) v))
+        ((or (begins op "append") (begins op "nconc")) (co-list-splice s (at state 0) v (begins op "append") op))
         ((or (begins op "sum") (begins op "count"))
          (let ((n (if (begins op "sum") v (iv-num (if yes 1 0)))))
            (if (and (dl-numeric? n) (dl-numeric? (at state 1))) (set-at! state 1 (cn-op s (at state 1) n "+"))
@@ -777,15 +819,15 @@
     (if (ci-ok s) items (ci-nil))))
 ; FOR ... AND forms one parallel binding/stepping group. Separate FOR
 ; clauses remain sequential. Evaluate each group before exposing any value.
-(defun co-driver-group ((s node) (env node) (p node) (names node)) node
+(defun co-driver-group ((s node) (env node) (p node) (names node) (evaluate bool)) node
   (co-loop-variable s names (ci-car (at p 0)) 0)
-  (let ((first (if (ci-ok s) (co-driver s env p) (missing))))
+  (let ((first (if (ci-ok s) (co-driver s env p names evaluate) (missing))))
     (if (/= (co-peek p) "and") first
       (let ((group (one "parallel-drivers" first)))
         (while (and (ci-ok s) (= (co-peek p) "and"))
           (ci-pop p)
           (co-loop-variable s names (ci-car (at p 0)) 0)
-          (when (ci-ok s) (push! group (co-driver s env p))))
+          (when (ci-ok s) (push! group (co-driver s env p names evaluate))))
         group))))
  ; Initialize driver bindings once, after one sequential/parallel group
 ; has evaluated its initial forms. A later FOR can see the earlier
@@ -802,19 +844,22 @@
       (each d (lambda ((member node)) unit
         (when (and (ci-ok s) (not (found state)))
           (let ((v (co-step s (at scope 0) member state started)))
-            (when (and (ci-ok s) (or (not (found state)) (= (tag member) "range")))
+            (when (and (ci-ok s) (not (found state)))
               (push! pending (two "driver-value" member v)))))))
       (when (ci-ok s)
         (each pending (lambda ((item node)) unit
           (co-bind-driver-value scope (at item 0) (at item 1))))))
     (let ((v (co-step s (at scope 0) d state started)))
-      (when (and (ci-ok s) (or (not (found state)) (= (tag d) "range")))
+      (when (and (ci-ok s) (not (found state)))
         (co-bind-driver-value scope d v)))))
 ; SBCL src/code/loop.lisp LOOP-OPTIONAL-TYPE and LOOP-DO-WITH.
 ; The type form is syntax, not an initializer. WITH ... AND evaluates
 ; the initializers in the same incoming scope; separate WITHs are sequential.
-(defun co-with-default ((s node) (type node)) node
-  (cond ((or (not (found type)) (ci-null type)) (ci-nil))
+(defun co-with-default ((s node) (var node) (type node)) node
+  (cond ((or (not (found type)) (ci-null type) (ci-null var)) (ci-nil))
+        ((ci-pair var)
+         (dl-pair (co-with-default s (ci-car var) (if (ci-pair type) (ci-car type) type))
+                  (co-with-default s (ci-cdr var) (if (ci-pair type) (ci-cdr type) type))))
         ((cf-type s (ci-nil) type) (ci-nil))
         ((cf-type s (iv-num 0) type) (iv-num 0))
         ((cf-type s (dl-to-float (iv-num 0) "single") type) (dl-to-float (iv-num 0) "single"))
@@ -823,63 +868,83 @@
         ((cf-type s (dl-text "") type) (dl-text ""))
         ((cf-type s (dl-vector (node "args")) type) (dl-vector (node "args")))
         (else (ci-unsupported s "LOOP WITH implicit typed initializer"))))
-(defun co-with-group ((s node) (env node) (p node) (names node)) node
+(defun co-with-group ((s node) (env node) (p node) (names node) (evaluate bool)) node
   (let ((pending (node "")) (more (node "yes")))
     (while (and (ci-ok s) (found more))
       (let ((var (ci-pop p)))
         (co-loop-variable s names var 0)
         (let* ((type (co-optional-type s p "WITH"))
                (v (if (= (co-peek p) "=")
-                    (progn (ci-pop p) (ce-one s env (ci-pop p)))
-                    (co-with-default s type))))
-          (when (ci-ok s) (push! pending (two "with-binding" var v)))))
+                    (progn (ci-pop p) (let ((form (ci-pop p))) (if evaluate (ce-one s env form) (ci-nil))))
+                    (if evaluate (co-with-default s var type) (ci-nil)))))
+          (when (and evaluate (ci-ok s)) (push! pending (two "with-binding" var v)))))
       (if (= (co-peek p) "and") (progn (ci-pop p) (progn0)) (set-tag! more "")))
     (if (ci-ok s)
       (fold (i 0 (size pending)) (scope env)
         (let ((binding (at pending i))) (cg-bind scope (at binding 0) (at binding 1))))
       env)))
-(defun co-loop ((s node) (env node) (xs node)) node
-  (let ((p (dl-box xs)) (drivers (node "")) (names (node "")) (actions (node "")) (e (dl-box env))
-        (label (dl-box (ci-nil))) (finish (dl-box (ci-nil))) (state (two "" (node "args") (ci-nil))) (limit (node "-1")) (again (iv-num 0)))
+(defun co-loop-forms ((s node) (p node) (forms node) (op str)) unit
+  (if (not (ci-pair (ci-car (dl-load p))))
+    (progn (ci-bad s (cat3 "missing LOOP " op " form")) (progn0))
+    (while (ci-pair (ci-car (dl-load p))) (push! forms (ci-pop p)))))
+(defun co-repeat-count ((s node) (value node)) i64
+  (if (not (dl-real? value))
+    (progn (ci-wrong s "repeat" value "real") 0)
+    (let ((count (dl-primary (cf-numeric s "ceiling" (one "args" value) value (ci-nil)))))
+      (cond ((not (ci-ok s)) 0)
+            ((dl-neg? (tag count)) 0)
+            ((integer? (tag count)) (pos count))
+            (else 9223372036854775807)))))
+(defun co-loop ((s node) (env node) (xs node) (evaluate bool)) node
+  (let ((p (dl-box xs)) (drivers (node "")) (names (node "")) (actions (node "")) (scope (dl-box env))
+        (label (dl-box (ci-nil))) (initially (node "args")) (finally (node "args"))
+        (state (add (two "" (co-list-builder) (ci-nil)) (node "")))
+        (limit (node "-1")) (again (iv-num 0)))
     (while (and (ci-more p) (ci-ok s))
       (let ((op (co-peek p)))
         (cond
           ((= op "named") (ci-pop p) (dl-store label (ci-pop p)) (progn0))
           ((= op "end") (ci-pop p) (progn0))
           ((or (= op "for") (= op "as")) (ci-pop p)
-           (let ((d (co-driver-group s (at e 0) p names)))
-             (when (ci-ok s) (push! drivers d) (dl-store e (co-initial-driver-scope (at e 0) d))) (progn0)))
-          ((= op "finally") (ci-pop p) (dl-store finish (at p 0)) (dl-store p (ci-nil)) (progn0))
+           (let ((d (co-driver-group s (dl-load scope) p names evaluate)))
+             (when (and evaluate (ci-ok s)) (push! drivers d)
+               (dl-store scope (co-initial-driver-scope (dl-load scope) d))) (progn0)))
+          ((= op "initially") (ci-pop p) (co-loop-forms s p initially op))
+          ((= op "finally") (ci-pop p) (co-loop-forms s p finally op))
           ((= op "with") (ci-pop p)
-           (dl-store e (co-with-group s (at e 0) p names)) (progn0))
+           (dl-store scope (co-with-group s (dl-load scope) p names evaluate)) (progn0))
           ((= op "repeat") (ci-pop p)
-           (let ((n (ce-one s (at e 0) (ci-pop p))))
-             (if (integer? (tag n)) (move limit (dt-max (pos n) 0)) (progn (ci-type-error s "repeat") (progn0)))))
-          ((ci-pair (ci-car (at p 0))) (push! actions (one "do" (ci-pop p))))
+           (let ((form (ci-pop p)))
+             (when evaluate (move limit (co-repeat-count s (ce-one s (dl-load scope) form))))))
+          ((ci-pair (ci-car (dl-load p))) (push! actions (one "do" (ci-pop p))))
           (else
             (let ((a (co-action s p)))
+              (when (co-aggregate-boolean? op) (set-tag! (at state 2) "aggregate"))
               (when (or (= op "never") (= op "always")) (set-at! state 1 (ci-yes)))
               (push! actions a))))))
     (let ((states (node "")))
       (each actions (lambda ((a node)) unit
-        (when (ci-ok s) (co-register-collectors s e names states state a)))))
-    (if (and (ci-null (at label 0)) (ci-null (at finish 0)) (= (pos limit) -1)
-             (co-hash-pair-collect? s (at e 0) drivers actions))
-      (co-hash-pair-collect s (at drivers 0))
-      (let ((scope (dl-box (at e 0))))
-    (while (and (ci-ok s) (not (found state)) (/= (pos again) (pos limit)) (ci-budget s))
-      (progn
-        (each drivers (lambda ((d node)) unit
-          (when (and (ci-ok s) (not (found state)))
-            (co-step-driver-group s scope d state (> (pos again) 0)))))
-        (each actions (lambda ((a node)) unit
-          (when (and (ci-ok s) (not (found state))) (co-effect s (at scope 0) a state))))
-        (move again (+ 1 (pos again)))))
-    (when (= (get s 5) "loop-finish") (ci-take s) (progn0))
-    (when (and (ci-ok s) (/= (tag state) "exit") (ci-pair (at finish 0)))
-      (ce-body s (at scope 0) (at finish 0)) (progn0))
-    (ce-end-block s (at label 0)
-      (if (or (= (tag state) "exit") (= (size (at state 0)) 0)) (at state 1) (dl-suffix (at state 0) 0)))))))
+        (when (ci-ok s) (co-register-collectors s scope names states state a evaluate)))))
+    (cond ((not evaluate) (ci-nil))
+          ((not (ci-ok s)) (ce-end-block s (dl-load label) (ci-nil)))
+          ((and (ci-null (dl-load label)) (= (size initially) 0) (= (size finally) 0) (= (pos limit) -1)
+                (co-hash-pair-collect? s (dl-load scope) drivers actions))
+           (co-hash-pair-collect s (at drivers 0)))
+          (else
+           (ce-body s (dl-load scope) (dl-suffix initially 0))
+           (while (and (ci-ok s) (not (found state)) (/= (pos again) (pos limit)) (ci-budget s))
+             (each drivers (lambda ((d node)) unit
+               (when (and (ci-ok s) (not (found state)))
+                 (co-step-driver-group s scope d state (> (pos again) 0)))))
+             (each actions (lambda ((a node)) unit
+               (when (and (ci-ok s) (not (found state)))
+                 (co-effect s (dl-load scope) a state (missing)))))
+             (move again (+ 1 (pos again))))
+           (when (= (get s 5) "loop-finish") (ci-take s) (progn0))
+           (when (and (ci-ok s) (/= (tag state) "exit"))
+             (ce-body s (dl-load scope) (dl-suffix finally 0)) (progn0))
+           (ce-end-block s (dl-load label)
+             (if (= (tag state) "exit") (at state 1) (co-collector-result state)))))))
 (defun co-rebind ((env node) (pattern node) (v node)) unit
   (cond ((ci-null pattern) (progn0))
         ((ci-pair pattern) (co-rebind env (ci-car pattern) (ci-car v)) (co-rebind env (ci-cdr pattern) (ci-cdr v)))
@@ -912,43 +977,56 @@
 
 
 ; Package iteration snapshots only the symbols visible under the requested rule.
-(defun co-symbol-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
-  (let* ((name (ci-name (ci-pop p)))
-         (rel (co-peek p))
-         (designator (if (or (= rel "of") (= rel "in"))
-                         (progn (ci-pop p) (ce-one s env (ci-pop p)))
-                         (ci-var s "*package*")))
-         (pkg (cf-package-designator s designator))
-         (items (node "args")))
-    (cond
-      ((not (or (= (ci-name quantifier) "each") (= (ci-name quantifier) "the"))) (ci-bad s "loop symbol quantifier"))
-      ((not (cf-package-designator? designator))
-       (ci-wrong s "loop package" designator "package-designator"))
-      ((not (found pkg)) (cs-missing-package s designator))
-      (else
-        (sh-symbols pkg (begins name "external-symbol") items)
-        (when (or (= name "symbol") (= name "symbols"))
-          (each (at pkg 2) (lambda ((used node)) unit
-            (let ((inherited (node "args")))
-              (sh-symbols used true inherited)
-              (each inherited (lambda ((sym node)) unit
-                (when (same-node? (ci-search pkg (ci-name sym)) sym) (push! items sym))))))))
-        (two "in" var (dl-suffix items 0))))))
-(defun co-being-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
-  (if (ci-has " symbol symbols external-symbol external-symbols present-symbol present-symbols " (co-peek p))
-    (co-symbol-driver s env p var quantifier)
-    (co-hash-driver s env p var quantifier)))
-(defun co-hash-driver ((s node) (env node) (p node) (var node) (quantifier node)) node
-  (let* ((name (ci-name (ci-pop p))) (keys (begins name "hash-key"))
-         (rel (ci-name (ci-pop p))) (h (ce-one s env (ci-pop p)))
-         (other (if (= (co-peek p) "using") (progn (ci-pop p) (ci-first (ci-pop p) 1)) (ci-nil)))
-         (items (node "args")) (pattern (if keys (dl-pair var other) (dl-pair other var))))
-    (if (and (or (= (ci-name quantifier) "each") (= (ci-name quantifier) "the"))
-             (or (= rel "of") (= rel "in")) (or keys (begins name "hash-value")) (= (tag h) "hash"))
-      (progn
-        (each (at h 0) (lambda ((bucket node)) unit
-          (each bucket (lambda ((entry node)) unit
-            (when (and (> (size entry) 1) (found (at entry 0)))
-              (push! items (dl-pair (at entry 1) (at entry 0))))))))
-        (two "hash-entries" pattern (dl-suffix items 0)))
-      (ci-unsupported s (cat "loop iteration over " name)))))
+(defun co-symbol-driver ((s node) (env node) (p node) (var node) (evaluate bool)) node
+  (let* ((name (ci-name (ci-pop p))) (rel (co-peek p))
+         (explicit (or (= rel "of") (= rel "in")))
+         (form (if explicit (progn (ci-pop p) (ci-pop p)) (missing))))
+    (if (not evaluate) (missing)
+      (let* ((designator (if explicit (ce-one s env form) (ci-var s "*package*")))
+             (pkg (cf-package-designator s designator)) (items (node "args")))
+        (cond
+          ((not (ci-ok s)) (ci-nil))
+          ((not (cf-package-designator? designator))
+           (ci-wrong s "loop package" designator "package-designator"))
+          ((not (found pkg)) (cs-missing-package s designator))
+          (else
+            (sh-symbols pkg (begins name "external-symbol") items)
+            (when (or (= name "symbol") (= name "symbols"))
+              (each (at pkg 2) (lambda ((used node)) unit
+                (let ((inherited (node "args")))
+                  (sh-symbols used true inherited)
+                  (each inherited (lambda ((sym node)) unit
+                    (when (same-node? (ci-search pkg (ci-name sym)) sym) (push! items sym))))))))
+            (two "in" var (dl-suffix items 0))))))))
+(defun co-being-driver ((s node) (env node) (p node) (var node) (quantifier node) (names node) (evaluate bool)) node
+  (cond ((not (ci-has " each the " (ci-name quantifier))) (ci-bad s "invalid LOOP iteration quantifier"))
+        ((ci-has " symbol symbols external-symbol external-symbols present-symbol present-symbols " (co-peek p))
+         (co-symbol-driver s env p var evaluate))
+        (else (co-hash-driver s env p var names evaluate))))
+(defun co-hash-driver ((s node) (env node) (p node) (var node) (names node) (evaluate bool)) node
+  (let* ((name (ci-name (ci-pop p))) (keys (ci-has " hash-key hash-keys " name))
+         (rel (ci-name (ci-pop p))) (form (ci-pop p))
+         (other (if (= (co-peek p) "using")
+                    (progn (ci-pop p)
+                      (let ((spec (ci-pop p)))
+                        (if (and (sn-arity spec 2 2)
+                                 (= (ci-name (ci-car spec)) (if keys "hash-value" "hash-key")))
+                          (ci-first spec 1)
+                          (ci-bad s "invalid LOOP hash USING clause"))))
+                    (ci-nil))))
+    (co-loop-variable s names other 0)
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((not (and (ci-has " of in " rel) (or keys (ci-has " hash-value hash-values " name))))
+           (ci-unsupported s (cat "loop iteration over " name)))
+          ((not evaluate) (missing))
+          (else
+           (let ((h (ce-one s env form)) (items (node "args"))
+                 (pattern (if keys (dl-pair var other) (dl-pair other var))))
+             (cond ((not (ci-ok s)) (ci-nil))
+                   ((/= (tag h) "hash") (ci-wrong s "loop hash source" h "hash-table"))
+                   (else
+                    (each (at h 0) (lambda ((bucket node)) unit
+                      (each bucket (lambda ((entry node)) unit
+                        (when (and (> (size entry) 1) (found (at entry 0)))
+                          (push! items (dl-pair (at entry 1) (at entry 0))))))))
+                    (two "hash-entries" pattern (dl-suffix items 0)))))))))

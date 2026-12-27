@@ -309,7 +309,7 @@
          (ce-call s env (at macro 0) (two "args" form (ce-expansion-environment env))))
         (else (sh-expand-compiled s env macro (ci-pack s (ci-cdr form)) form))))
 (defun sh-standard-macro? ((op str)) bool
-  (ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-compilation-unit with-standard-io-syntax with-input-from-string with-output-to-string pprint-logical-block with-open-file restart-case handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond check-type case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
+  (ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-compilation-unit with-standard-io-syntax with-input-from-string with-output-to-string pprint-logical-block with-open-file restart-case restart-bind handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond check-type case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop loop-finish multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
 (defun sh-macro ((s node) (env node) (sym node)) node
   (let ((m (ce-function s env sym true)) (op (ci-key sym)))
     (cond ((= (tag m) "macro-hook") (at m 0))
@@ -330,6 +330,10 @@
            (let ((body (dl-pair (ci-cl-symbol s "progn") rest)))
              (dl-pair (ci-cl-symbol s "if") (dl-pair a (if (= key "when") (ci-one body) (ci-two (ci-nil) body))))))
           ((= key "return") (dl-pair (ci-cl-symbol s "return-from") (ci-two (ci-nil) a)))
+          ((and (= key "loop-finish") (not (ci-null (ci-cdr form)))) (ci-bad s "LOOP-FINISH arguments"))
+          ((= key "loop")
+           (co-loop s (missing) (ci-cdr form) false)
+           (if (ci-ok s) (dl-pair (ci-sym key "%special:loop" "lispect") (ci-cdr form)) (ci-nil)))
           (else (dl-pair (ci-sym key (cat "%special:" key) "lispect") (ci-cdr form))))))
 (defun sh-macroexpand-step ((s node) (env node) (form node)) node
   (cond ((= (tag form) "sym")

@@ -3,7 +3,7 @@
 ; so shared and circular literals do not become duplicated trees.
 ; The private graph envelope carries numeric and text FOP payloads.
 (defun fo-raw-tag? ((kind str)) bool
-  (ci-has " function args bindings variable interpret call set block return-from bind active primary save restore code compiled-entry load-component array closure runtime-template unit flet-bindings labels-bindings macro-bindings function-ref defun defmacro region special-references names intrinsic suspend resumed-value tail-self wide-call wide-mv slot-write range-membership dotimes dolist tagbody tags blocks label go load-time mv-call mv-bind nth-value catch throw restart-case clause unwind hash-place flat-qq multiple-value-list second-values " kind))
+  (ci-has " function args bindings variable interpret call set block return-from bind active primary save restore code compiled-entry load-component array closure runtime-template unit flet-bindings labels-bindings macro-bindings function-ref defun defmacro region special-references names intrinsic suspend resumed-value tail-self wide-call wide-mv slot-write range-membership dotimes dolist tagbody tags blocks label go load-time mv-call mv-bind nth-value catch throw restart-case clause restart-options unwind hash-place flat-qq multiple-value-list second-values " kind))
 (defun fo-decimal? ((text str)) bool
   (let ((n (bytes text)) (start (if (= (peek text 0) 45) 1 0)))
     (and (> n start) (<= n 4096)
@@ -393,6 +393,7 @@
                                        (or (/= (get record 0) "array") (= len 3))
                                        (or (/= (get record 0) "unit") (= len 4))
                                        (or (/= (get record 0) "runtime-template") (= len 3))
+                                       (or (/= (get record 0) "restart-options") (= len 4))
                                        (or (/= (get record 0) "intrinsic") (= len 3))
                                        (or (/= (get record 0) "label") (= len 3))
                                        (or (/= (get record 0) "tagbody") (= len 3))))
@@ -482,6 +483,16 @@
               (fold (i 0 (size labels)) (ok true)
                 (and ok (fo-tag-label-valid? (at labels i))
                      (<= (pos (at (at labels i) 1)) (size units))))))))
+; Older files stored the options table's numeric mask without its buckets.
+; Reject the incomplete clause when loading, before the function can run.
+(defun fo-restart-case-valid? ((v node)) bool
+  (and (> (size v) 0) (= (get v 0) "unit")
+       (fold (i 1 (size v)) (ok true)
+         (let ((clause (at v i)))
+           (and ok (= (tag clause) "clause") (= (size clause) 3)
+                (dl-kind (at clause 0) "symbolp")
+                (= (get clause 1) "runtime-template")
+                (= (get clause 2) "restart-options"))))))
 (defun fo-continuation-valid? ((v node)) bool
   (cond ((= (tag v) "label") (fo-tag-label-valid? v))
         ((= (tag v) "tagbody") (fo-tagbody-valid? v))
@@ -534,7 +545,9 @@
         (when (ci-ok s)
           (fold (i 0 n) (dummy 0)
             (let ((value (at objects i)))
-              (when (and (ci-ok s) (= (tag value) "unit")) (fo-finish-unit s value))) 0))
+              (when (and (ci-ok s) (= (tag value) "unit")) (fo-finish-unit s value))
+              (when (and (ci-ok s) (= (tag value) "restart-case") (not (fo-restart-case-valid? value)))
+                (ci-error s "file-error" "invalid FASL restart-case; recompile source") (progn0))) 0))
         (if (and (ci-ok s) (fold (i 0 n) (ok true)
                   (and ok (fo-array-valid? (at objects i))
                        (or (/= (tag (at objects i)) "runtime-template") (fo-template-record? (at objects i)))
