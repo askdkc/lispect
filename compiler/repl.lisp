@@ -53,7 +53,7 @@
         (name-ok name)
         (when (group? p) (arity p 1) (check-type t))
         (require (not (found (lookup seen name))) "E_SYNTAX: duplicate parameter")
-        (put seen name) (push! types t) (push! env (one name t)))))
+        (put seen name) (push! types (share t)) (push! env (one name t)))))
     types))
 (defun ri-apply ((sig node) (args node)) node
   (let ((ps (at sig 1)))
@@ -106,12 +106,12 @@
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
         (when explicit (check-type ret))
-        (set-at! x 1 label)
+        (set-at! x 1 (share label))
         (let ((inst (add (two (tag label) x sig) (node (decimal start)))))
           (set-at! ctx 2 (add (copy active) (one name inst)))
           (ri-function-body ctx env x start ret)
           (set-at! ctx 2 active)
-          (push! done inst) inst)))))
+          (push! done (share inst)) inst)))))
 (defun ri-call ((ctx node) (env node) (x node)) node
   (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
          (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
@@ -157,6 +157,8 @@
       ((not (group? x))
        (let ((b (lookup env s))) (require (found b) (cat "E_NAME: unbound variable " s)) (at b 0)))
       ((= op "unsafe") (arity x 1) (ri-at ctx env x 1))
+      ((or (= op "move!") (= op "share"))
+       (arity x 1) (ri-unify (node "node") (ri-at ctx env x 1)) (node "node"))
       ((or (= op "with-borrow") (= op "with-borrow-mut"))
        (let ((b (at x 1)))
          (ri-unify (node "node") (ri-at ctx env b 1))
@@ -208,7 +210,7 @@
 ; Only insert signatures. Preserve source order, original macro calls,
 ; contracts and theorem bodies for the normal checker and verifier.
 (defun ri-file-forms ((forms node) (done node) (lines node)) node
-  (fold (i 0 (size forms)) (out forms)
+  (fold (i 0 (size forms)) (out (share forms))
     (let ((x (at forms i)))
       (when (= (head x) "defun")
         (compiler-where lines x)

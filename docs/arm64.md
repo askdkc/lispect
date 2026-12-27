@@ -110,13 +110,17 @@ prefix. The compiler and the independent C translation checker both check
 the source shape. Ineligible loops retain ordinary immutable concatenation.
 
 The optimized ARM64 encoder also recognizes a complete traversal from zero
-to `(bytes text)` starting with an empty string. When each step tests the
-current byte against distinct constants, appends a literal of at most 255
-bytes on a match, and copies the original byte otherwise, the encoder
-builds a 256-entry substitution table. The runtime sizes the result once
+to `(bytes text)` starting with an empty string. It evaluates an eligible
+pure step for all 256 possible byte values. Each case must preserve the
+prefix and either skip a byte, copy it, or append at most 255 known bytes.
+The evaluator handles single bindings, branches, comparisons, Boolean
+operators, simple integer arithmetic, masks, shifts and checked slices of
+constant strings. Unsupported expressions keep the ordinary loop.
+The encoder builds a 256-entry substitution table. The runtime sizes the result once
 and checks remaining capacity during the copy. See the
 [HTML](../bench/native/escape-html.lisp) and
-[JSON](../bench/native/escape-json.lisp) examples. The reference encoder
+[JSON](../bench/native/escape-json.lisp), [percent encoding](../bench/native/percent-encode.lisp)
+and [TSV to CSV](../bench/native/report-csv.lisp) examples. The reference encoder
 retains the per-byte loop. The table and copy instructions are covered by
 execution tests, outside the Z3 proofs.
 
@@ -127,8 +131,9 @@ borrow operations.
 ### Optional packed compiler
 
 Use `make packed` to build `target/packed/lispect` and `make test-packed`
-to exercise the separate C accelerator. Its fast path bypasses the numeric
-optimizer described above. The packed path
+to exercise the separate C accelerator. Before publishing packed code,
+the compiler runs ordinary typed lowering and ownership checks on the
+same source. This increases compilation time. The packed path
 tokenizes the source into a flat array. Each group records its end index,
 so skipping a subtree takes one lookup. Symbols are interned only for the
 duration of this compilation. After all function signatures are available,

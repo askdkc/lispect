@@ -104,14 +104,14 @@
         (cond ((or (/= (tag base) "i64") (/= (tag test) "bool")) (missing))
               ((< (dt-hi argval) cut) base)
               (else
-            (fold (i 0 cut) (n 0) (push! table base) 0)
-            (fold (k cut (+ (dt-hi argval) 1)) (v base)
+            (fold (i 0 cut) (n 0) (push! table (share base)) 0)
+            (fold (k cut (+ (dt-hi argval) 1)) (v (share base))
               (if (not (found v)) (missing)
                 (let* ((inner (add (copy env) (one param (dt-int id cut k))))
                        (step (dt-infer c inner (at body 3))))
                   (if (/= (tag step) "i64") (missing)
                     (let ((next (dt-merge base step (iv-if (at test 0) (at base 0) (at step 0)))))
-                      (push! table next) next)))))))))))
+                      (push! table (share next)) next)))))))))))
 (defun dt-specialize ((c node) (fn node) (args node)) node
   (let* ((d (at fn 2)) (ps (at d 2)) (start (if (and (> (size d) 4) (= (get d 3) "\"")) 4 3))
          (env (node "")) (params (node "(")) (active (at c 2))
@@ -278,7 +278,7 @@
            (= op "length") (found (lookup (at c 0) op)))
         (let* ((args (node ""))
                (ok (fold (i 1 (size x)) (valid true)
-                     (and valid (let ((v (dt-infer c env (at x i)))) (push! args v) (found v))))))
+                     (and valid (let ((v (dt-infer c env (at x i)))) (push! args (share v)) (found v))))))
           (if ok (dt-invoke c op args) (missing))))
       (else (missing)))))
 ; Statements with observable effects are allowed only in discarded-value

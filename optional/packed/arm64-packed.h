@@ -29,7 +29,8 @@ enum {
     P_PRINT,
     P_DEFUN,
     P_RESERVED,
-    P_UNSAFE
+    P_UNSAFE,
+    P_HANDLE
 };
 #define SERVICE_ID(n, k) S_##k,
 enum {
@@ -253,6 +254,7 @@ static void declarations(Module *m, const char *rules, const char *src) {
     for (unsigned i = P_LET; i <= P_DEFUN; ++i)
         SYM(m, syntax[i]).form = i;
     SYM(m, "unsafe").form = P_UNSAFE;
+    SYM(m, "share").form = SYM(m, "move!").form = P_HANDLE;
     const char *reserved[] = {"defmacro", "defthm",    "defkernel", "quote",   "quasiquote",
                               "unquote",  "list",      "requires",  "ensures", "emits",
                               "implies",  "invariant", "decreases", "with-borrow", "with-borrow-mut"};
@@ -767,6 +769,11 @@ static uint32_t step(Worker *w, unsigned op, unsigned x, unsigned y) {
             return 0;
         NEED(t[x + 1].name);
         unsigned k = m->syms[t[x + 1].name].form;
+        if (k == P_HANDLE) {
+            NEED(t[x].n == 2);
+            f->leaf = false;
+            return 22; // Erased after the general ownership and type checks.
+        }
         if (k == P_UNSAFE) {
             NEED(t[x].n == 2 && !t[x + 2].kind && t[x + 2].n && t[x + 3].name);
             unsigned id = m->syms[t[x + 3].name].primitive;

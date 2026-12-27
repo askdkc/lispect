@@ -48,12 +48,14 @@ Z3. Files can still read data and write output, so run only trusted
 programs. The mode provides no OS sandbox, resource isolation or proof
 of the compiler, allocator, garbage collector or generated machine code.
 
-The default frontend checks the lifetime and permitted uses of each
+The default frontend checks lexical moves, branch joins, loop back-edges
+and the lifetime and permitted uses of each
 [borrowed view](language.md#scoped-node-borrows). Verification additionally
 requires proof that potentially conflicting accesses through other names
 refer to distinct nodes, including across function calls. A `join` could
 read an arbitrary child's label, so the verifier conservatively rejects
-it during an exclusive borrow. The ordinary runtime checks actual reads.
+it during an exclusive borrow. Static errors can precede a solver query.
+The ordinary runtime checks actual reads.
 
 ## Reading a failed proof
 

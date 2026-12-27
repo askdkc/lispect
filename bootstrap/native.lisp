@@ -246,7 +246,7 @@
         (else (rt-stack-function c d))))
 (defun rt-stack-function ((c node) (d node)) unit
   (let* ((ps (at d 2)) (env (node "")) (body (node "")))
-    (set-at! c 0 body) (move (at c 2) 0)
+    (set-at! c 0 (share body)) (move (at c 2) 0)
     (fold (i 0 (size ps)) (k 0)
       (rt-out c (cat3 "str x" (decimal i) (rt-slot c i)))
       (push! env (one (head (at ps i)) (node (rt-slot c i)))) 0)

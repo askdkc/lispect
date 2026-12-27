@@ -124,8 +124,10 @@ growing prefix on each run.
 python3 bench/native/text.py ./old-lispect target/arm64/lispect --runs 5 > text-times.json
 ```
 
-The runner escapes the compiler source for an HTML text node and embeds
-the ANSI test report as a JSON string. It checks every byte against Python's
+The runner escapes the compiler source for an HTML text node, percent-encodes
+it as a URI component, encodes the ANSI report as a JSON string and converts
+the report from TSV to quoted CSV. To time just percent encoding and CSV,
+add `--workloads percent-encode report-csv`. It checks every byte against Python's
 standard library. Times include file reads, process startup and output.
 Compilation and oracle generation are outside the measurements. The
 runner alternates order after one warmup and reports raw samples and

@@ -37,12 +37,16 @@ target/checksum 100000000
 ## 型を推論し、メモリアクセスの安全性を検証する
 
 ソース版では、関数の引数や戻り値の型を省略すると、コンパイラが自動で推論します。
+ノードを別の変数に束縛したり、グラフに格納したりすると、参照の所有権が移ります。
+元の変数を引き続き使いたい場合は、`(share child)` のように明示して同じノードを共有します。
 ノードを共有しながら、処理中の変更を防ぐには `with-borrow`、書き込みを一つの参照に限定するには
 `with-borrow-mut` を使います。[借用中の参照](examples/borrow.lisp)をスコープ外に持ち出すとコンパイルに失敗します。
-別の参照からの競合は実行時に検出します。ネイティブコードを直接実行する箇所には `unsafe` の明記が必要です。
+移動済みの参照の使用や借用の競合もコンパイル時に検査し、実行時の検査も残します。
+ネイティブコードを直接実行する箇所には `unsafe` の明記が必要です。
 さらに Z3 を使うと、[サンプル](examples/safe.lisp)のように実行前に検証できます。
 
 ```sh
+target/arm64/lispect run examples/ownership.lisp
 target/arm64/lispect run examples/borrow.lisp
 target/arm64/lispect translate --infer examples/safe.lisp
 target/arm64/lispect run --safe examples/safe.lisp

@@ -36,9 +36,11 @@ byte for byte. Install Z3 for proofs and automatic interval optimization.
 
 ## Default checks and scoped borrows
 
-The source build infers missing function types. Ordinary node references
-can share data. Use a [scoped borrow](docs/language.md#scoped-node-borrows)
-when an operation needs stable read access or exclusive mutation.
+The source build infers missing function types and checks [ownership](docs/language.md#ownership)
+by default. Binding a node to another name or inserting it into a graph
+moves the handle. Use `(share child)` to keep a reference to the same node.
+Use a [scoped borrow](docs/language.md#scoped-node-borrows) for stable reads
+or exclusive mutation.
 
 ```lisp
 (defun rename (tree label)
@@ -50,11 +52,13 @@ when an operation needs stable read access or exclusive mutation.
   (print (tag tree)))
 ```
 
-The compiler prevents the view from escaping. The runtime checks aliases
-and bounds. Raw native operations require an explicit `unsafe` form.
+The compiler rejects use after a move, escaping views and conflicting
+borrows. The runtime keeps its alias and bounds checks. Raw native
+operations require an explicit `unsafe` form.
 To add compile-time proofs, install Z3 and use `--safe`.
 
 ```sh
+target/arm64/lispect run examples/ownership.lisp
 target/arm64/lispect run examples/borrow.lisp
 target/arm64/lispect translate --infer examples/safe.lisp
 target/arm64/lispect run --safe examples/safe.lisp

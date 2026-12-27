@@ -65,12 +65,21 @@
                      (cond ((= b 65) \"日本\") ((= b 66) \"\") ((= b 67) \"&amp;\")
                            (else (slice s i (+ i 1))))))))
       (print (replace \"\")) (print (replace \"ABCC-東京-AB\")) (print (replace \"BBB\"))")
-    (a-pair "
+    (a-differential "
       (let ((s \"aba\"))
         (print (fold (i 0 (bytes s)) (out \"\")
            (cat out (let ((b (byte-at s i)))
-             (cond ((= b 97) \"first\") ((= b 97) \"duplicate\") (else (slice s i (+ i 1)))))))))"))
+             (cond ((= b 97) \"first\") ((= b 97) \"duplicate\") (else (slice s i (+ i 1)))))))))")
+    (a-differential "
+      (let ((s \"abc-0123-é\")) (print
+        (fold (i 0 (bytes s)) (out \"\")
+          (let ((b (byte-at s i)))
+            (if (and (<= 48 b) (< b 58)) out (cat out (slice s i (+ i 1))))))))")
+    (a-pair "
+      (let ((s \"abc\")) (print (fold (i 0 (bytes s)) (out \"\")
+        (cat out (if (= (byte-at s i) 98) (progn (print i) \"b\") \"_\")))))"))
   (a-reject "" "(native-step 0 0 0)")
+  (a-reject "" "(let* ((x (node \"old\")) (y x)) (print (tag x)))")
   (t-section "scalar registers, inline calls, SIMD tails and carries")
   (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
   (t-section "affine series, wrapping, non-unit carries and nonlinear fallback")

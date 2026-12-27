@@ -5,6 +5,6 @@
     (while (< (size xs) n)
       (invariant (<= (size xs) n))
       (decreases (- n (size xs)))
-      (push! xs xs))
+      (push! xs (share xs)))
     xs))
 (print (size (fill 42)))

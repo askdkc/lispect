@@ -222,6 +222,76 @@
 (defun value ((f node) (ty node) (rhs str)) node
   (let* ((dst (fresh f ty))) (store f dst rhs) dst))
 (defun scalar ((f node) (ty str) (rhs str)) node (value f (node ty) rhs))
+; Ownership is checked during typed lowering, after expansion. A node
+; location carries its possible origin and zero or more lexical owners.
+; Each binding gets a distinct token, even when it reuses a machine slot.
+; Module slot 10 is the current function's moved tokens and active loans.
+(defun oc-state ((f node)) node (at (at f 0) 10))
+(defun oc-moves ((f node)) node (at (oc-state f) 0))
+(defun oc-loans ((f node)) node (at (oc-state f) 1))
+(defun oc-has ((xs node) (v node)) bool
+  (fold (i 0 (size xs)) (yes false) (or yes (same-node? (at xs i) v))))
+(defun oc-origin ((v node)) node (if (> (size v) 1) (at v 1) (node "unknown")))
+(defun oc-overlap ((a node) (b node)) bool
+  (or (same-node? a b) (= (tag a) "unknown") (= (tag b) "unknown")))
+(defun oc-live ((f node) (v node)) unit
+  (when (and (> (size v) 2) (> (size (oc-moves f)) 0))
+    (fold (i 2 (size v)) (n 0)
+      (when (oc-has (oc-moves f) (at v i))
+        (error (cat "E_MOVE: use after move: " (get v i)))) 0)
+    (progn0)))
+(defun oc-access ((f node) (v node) (write bool)) unit
+  (when (and (= (get v 0) "node") (> (size (oc-loans f)) 0))
+    (each (oc-loans f) (lambda ((loan node)) unit
+      (when (and (not (same-node? v (at loan 0))) (or write (= (tag loan) "write"))
+                 (oc-overlap (oc-origin v) (oc-origin (at loan 0))))
+        (error (cat "E_BORROW: conflicting access during borrow of " (get loan 1))))))))
+(defun oc-take ((f node) (v node)) unit
+  (when (or (= (get v 0) "node") (fn? (at v 0)))
+    (oc-live f v) (oc-access f v true)
+    (fold (i 2 (size v)) (n 0)
+      (require (= (size (at v i)) 0) (cat "E_MOVE: cannot move out of reusable closure: " (get v i)))
+      (push! (oc-moves f) (at v i)) 0)
+    (progn0)))
+(defun oc-bind ((f node) (key str) (v node)) node
+  (if (not (or (= (get v 0) "node") (fn? (at v 0)))) v
+    (progn (oc-take f v) (add (two (tag v) (at v 0) (oc-origin v)) (node key)))))
+(defun oc-forward ((dst node) (v node)) unit
+  (when (or (= (get v 0) "node") (fn? (at v 0)))
+    (fold (i 1 (size v)) (n 0) (push! dst (at v i)) 0)
+    (progn0)))
+(defun oc-merge ((dst node) (yes node) (no node)) unit
+  (when (or (= (get dst 0) "node") (fn? (at dst 0)))
+    (let ((a (oc-origin yes)) (b (oc-origin no)))
+      (push! dst (if (same-node? a b) a (node "unknown"))))
+    (fold (i 2 (size yes)) (n 0) (push! dst (at yes i)) 0)
+    (fold (i 2 (size no)) (n 0) (push! dst (at no i)) 0)
+    (progn0)))
+; Both arms start at the same incoming state. A value moved on either
+; path is unavailable after their join. Loop back-edges must preserve
+; every owner live at entry, including outer bindings hidden by shadowing.
+(defun oc-rewind ((f node) (count i64)) node
+  (let ((before (oc-moves f)) (prefix (node "")))
+    (fold (i 0 count) (n 0) (push! prefix (at before i)) 0)
+    (set-at! (oc-state f) 0 prefix) before))
+(defun oc-join ((f node) (arm node) (count i64)) unit
+  (fold (i count (size arm)) (n 0)
+    (unless (oc-has (oc-moves f) (at arm i)) (push! (oc-moves f) (at arm i))) 0)
+  (progn0))
+(defun oc-back-edge ((f node) (outer node) (count i64)) unit
+  (when (> (size (oc-moves f)) count)
+    (each outer (lambda ((binding node)) unit
+      (let ((v (at binding 0)))
+        (fold (i count (size (oc-moves f))) (n 0)
+          (when (and (> (size v) 2) (same-node? (at v 2) (at (oc-moves f) i)))
+            (error (cat "E_MOVE: loop moves outer binding: " (tag binding)))) 0)
+        (progn0))))))
+(defun oc-transfer ((f node) (x node)) node
+  (arity x 1)
+  (let ((v (expr f (at x 1))))
+    (expect v (node "node"))
+    (if (= (head x) "move!") (oc-take f v) (oc-access f v false))
+    (two (tag v) (at v 0) (oc-origin v))))
 (defun literal ((f node) (x node)) node
   (let* ((s (tag x)))
     (cond ((= s "\"") (arm-string f (get x 0)))
@@ -233,6 +303,7 @@
             (require (or (found binding) (symbol? s) (= (peek s 0) 64) (= s "result")) "E_SYNTAX: invalid literal")
             (require (found binding) (cat "E_NAME: unbound variable " s))
             (require (= (size binding) 1) (cat "E_BORROW: view cannot escape: " s))
+            (oc-live f (at binding 0)) (oc-access f (at binding 0) false)
             (at binding 0))))))
 ; Clear temporary roots as soon as a discarded expression or lexical scope
 ; finishes. A returned value gets a slot outside the discarded interval.
@@ -251,15 +322,19 @@
   (let* ((test (expr f (at x 1))))
     (expect test (node "bool"))
     (line f (cat3 "if(" (tag test) ".n){"))
-    (let* ((skip (arm-test f test false)) (yes (expr-at f (at x 2) tail)) (out (fresh f (at yes 0))))
+    (let* ((count (size (oc-moves f))) (skip (arm-test f test false)) (yes (expr-at f (at x 2) tail)) (out (fresh f (at yes 0))))
       (store f out (tag yes)) (arm-copy f out yes) (line f "}else{")
-      (let* ((done (arm-hole f)) (patched (arm-here f skip)) (no (expr-at f (at x 3) tail)))
+      (let* ((done (arm-hole f)) (patched (arm-here f skip))
+             (moved (if (= count (size (oc-moves f))) (oc-moves f) (oc-rewind f count)))
+             (no (expr-at f (at x 3) tail)))
+        (unless (same-node? moved (oc-moves f)) (oc-join f moved count))
+        (oc-merge out yes no)
         (expect no (at yes 0)) (store f out (tag no)) (arm-copy f out no) (arm-here f done) (line f "}") out))))
 (defun cond-tree ((x node) (i i64)) node
   (require (< i (size x)) "cond needs else")
   (let* ((clause (at x i)) (body (one "(" (node "progn"))))
     (require (and (group? clause) (>= (size clause) 2)) "bad cond clause")
-    (fold (j 1 (size clause)) (dst body) (add dst (at clause j)))
+    (fold (j 1 (size clause)) (dst (share body)) (add dst (at clause j)))
     (if (= (+ i 1) (size x))
       (progn (require (= (head clause) "else") "cond needs else") body)
       (add (add (two "(" (node "if") (at clause 0)) body) (cond-tree x (+ i 1))))))
@@ -273,11 +348,12 @@
         (name-ok key)
         (require (or serial (not (found (lookup seen key)))) "duplicate binding")
         (put seen key)
-        (push! inner (one key v))
-        (if serial (set-at! f 2 inner) (progn0)))))
+        (push! inner (one key (oc-bind f key v)))
+        (if serial (set-at! f 2 (share inner)) (progn0)))))
     (set-at! f 2 inner)
     (let* ((out (sequence f x 2 tail)))
       (store f dest (tag out)) (arm-copy f dest out) (set-at! dest 0 (at out 0))
+      (oc-forward dest out)
       (release f base) (set-at! f 2 outer) dest)))
 
 ; Parallel reduction analysis. Only total scalar operations can enter a
@@ -388,15 +464,17 @@
                         (= (size x) (+ start 1)) (scalar-scope? f (at x start)))
                    (reduction (at x start) (head seed)) "")))
       (expect lo (node "i64")) (expect hi (node "i64"))
+      (oc-take f init)
       (set-at! f 2 (copy outer))
       (arm-copy f i lo) (arm-copy f acc init)
-      (local f (head range) i) (local f (head seed) acc)
+      (local f (head range) i) (local f (head seed) (oc-bind f (head seed) acc))
       (if has-inv (obligation f (at x 3) "bool" false) (progn0))
       (if (= op "")
         (progn
           (line f (cat4 "for(;" (tag i) ".n<" (cat4 (tag hi) ".n;" (tag i) ".n++){")))
           (when (and (ao-enabled f) (= (tag ty) "str")) (ao-byte-fold f x start i hi acc))
-          (let* ((begin (arm-mark f)) (end (arm-loop f i hi)) (step (fold-step f x start lo i acc)))
+          (let* ((before (size (oc-moves f))) (begin (arm-mark f)) (end (arm-loop f i hi)) (step (fold-step f x start lo i acc)))
+            (oc-take f step) (oc-back-edge f outer before)
             (expect step ty) (store f acc (tag step)) (arm-copy f acc step) (arm-next f i begin end)
             (when (and (ao-enabled f) (= (tag ty) "i64") (= (size x) (+ start 1)))
               (ao-fold f (at x start) i hi acc begin)))
@@ -406,7 +484,7 @@
 
 (defun bool-chain ((f node) (x node) (all bool) (tail node)) node
   (let* ((out (arm-number f "bool" (if all 1 0))))
-    (fold (i 1 (size x)) (dst out)
+    (fold (i 1 (size x)) (dst (share out))
       (line f (cat4 "if(" (if all "" "!") (tag dst) ".n){"))
       (let* ((skip (arm-test f dst (not all)))
              (v (expr-at f (at x i) (if (= (+ i 1) (size x)) tail (missing)))))
@@ -430,14 +508,21 @@
     (name-ok (head b))
     (let* ((dest (fresh f (missing))) (base (pos f)) (owner (expr f (at b 1))))
       (expect owner (node "node"))
-      (let ((v (arm-prim-value f "node" (if mut "p_exclusive" "p_shared") (one "" owner))))
+      (oc-access f owner mut)
+      (let ((v (arm-prim-value f "node" (if mut "p_exclusive" "p_shared") (one "" owner)))
+            (previous (oc-loans f)))
+        (push! v (oc-origin owner))
+        (set-at! (oc-state f) 1 (add (copy previous)
+          (two (if mut "write" "read") v (at b 0))))
         (set-at! f 2 (add (copy outer) (two (head b) v (node (if mut "write" "read")))))
-        ; No tail transfer may skip the release. Copy the returned out of
+        ; No tail transfer may skip the release. Copy the result out of
         ; the scratch interval before clearing the owner's root.
         (let ((returned (sequence f x 2 (missing))))
           (set-at! dest 0 (at returned 0))
           (store f dest (tag returned)) (arm-copy f dest returned)
           (arm-prim-value f "unit" "p_unborrow" (one "" v))
+          (set-at! (oc-state f) 1 previous)
+          (oc-forward dest returned)
           (release f base) (set-at! f 2 outer) dest)))))
 (defun lambda-form ((f node) (x node)) node
   (let* ((m (at f 0)) (ps (at x 1)) (sig (signature ps (at x 2)))
@@ -446,36 +531,95 @@
     (each (scope f) (lambda ((b node)) unit
       (if (or (> (size (at m 4)) 0) (mentions? x (tag b)))
         (progn (require (= (size b) 1) "E_BORROW: closure cannot capture a view")
-               (push! bindings b) (push! captures (at b 0)))
+               (oc-live f (at b 0)) (oc-access f (at b 0) true)
+               (push! bindings (share b)) (push! captures (at b 0)))
         (progn0))))
     (emit-function m name ps (at x 2) x 3 bindings)
-    (arm-call f (value f sig (cat4 "closure(" name "," (cat4 (decimal (size captures)) "," (c-array captures) ")")))
-              "closure" name captures)))
+    ; A stored closure takes its lexical captures. A directly invoked
+    ; callback borrows them for the call. The environment remains rooted.
+    (let ((out (arm-call f (value f sig (cat4 "closure(" name "," (cat4 (decimal (size captures)) "," (c-array captures) ")")))
+                        "closure" name captures)))
+      (push! out (node "closure"))
+      (each captures (lambda ((v node)) unit
+        (fold (i 2 (size v)) (k 0) (push! out (at v i)) 0) (progn0)))
+      out)))
 (defun node-writer? ((op str)) bool
   (or (= op "push!") (= op "set-at!") (= op "set-tag!")))
 (defun node-reader? ((op str)) bool
   (or (= op "size") (= op "tag") (= op "at") (= op "join")))
 ; A view can only occupy the receiver position of a known primitive.
 ; It cannot be returned, stored, passed through user code or rebound.
-(defun receiver ((f node) (op str) (x node)) node
+(defun receiver ((f node) (write bool) (x node)) node
   (let ((b (if (group? x) (missing) (lookup (scope f) (tag x)))))
     (if (= (size b) 2)
       (progn
-        (require (or (node-reader? op) (and (node-writer? op) (= (get b 1) "write")))
+        (require (or (not write) (= (get b 1) "write"))
                  "E_BORROW: shared view cannot mutate its owner")
         (at b 0))
       (expr f x))))
+; A helper can accept a borrowed view when all paths use its parameter
+; solely as a primitive receiver. 0=read, 1=write, 2=unproven/escaping.
+; Never infer a view contract across a macro, callback or child lookup.
+(defun oc-usage ((x node) (name str)) i64
+  (let* ((op (head x)) (write (node-writer? op))
+         (receiver (and (or write (= op "tag") (= op "size"))
+                        (> (size x) 1) (= (get x 1) name))))
+    (cond ((not (group? x)) (if (= (tag x) name) 2 0))
+          ((or (= op "lambda") (= op "funcall") (= op "at") (= op "join")
+               (= op "run-process") (= op "with-borrow") (= op "with-borrow-mut")) 2)
+          (else
+            (fold (i (if receiver 2 0) (size x)) (mode (if (and receiver write) 1 0))
+              (if (= mode 2) 2
+                (let ((next (oc-usage (at x i) name))) (if (> next mode) next mode))))))))
+(defun oc-mode ((f node) (binding node) (i i64)) i64
+  (if (or (/= (size binding) 3) (> (size (at (at f 0) 4)) 0)
+          (found (lookup (at (at f 0) 1) "size"))) 2
+    (let* ((d (at binding 2)) (name (head (at (at d 2) i))))
+      (fold (j 4 (size d)) (mode 0)
+        (let ((next (oc-usage (at d j) name))) (if (> next mode) next mode))))))
+(defun oc-argument ((f node) (x node) (i i64) (arg0 node)) node
+  (let* ((binding (named-lookup (at (at f 0) 7) (head x)))
+         (mode (oc-mode f binding i)))
+    (require (< mode 2) "E_BORROW: helper may store or forward a borrowed node")
+    (let ((v (receiver f (= mode 1) arg0)))
+      (oc-access f v (= mode 1)) v)))
+(defun oc-check-call ((f node) (binding node) (args node)) unit
+  (fold (i 0 (size args)) (n 0)
+    (let ((v (at args i)))
+      (oc-live f v)
+      (when (and (> (size (oc-loans f)) 0) (fn? (at v 0)))
+        (error "E_BORROW: callback may access a borrowed node"))
+      (when (= (get v 0) "node")
+        (fold (j 0 i) (k 0)
+          (let ((u (at args j)))
+            (when (and (= (get u 0) "node") (same-node? (oc-origin u) (oc-origin v))
+                       (or (= (oc-mode f binding i) 1) (= (oc-mode f binding j) 1)))
+              (error (cat "E_BORROW: aliased mutable arguments to " (tag binding)))) 0))
+        (progn0)) 0))
+  (progn0))
+; A direct return of a formal transfers that argument's ownership to
+; the destination. Explicit sharing on either side retains an alias.
+(defun oc-return ((binding node) (args node) (dst node)) unit
+  (when (= (get dst 0) "node")
+    (let* ((d (at binding 2)) (last (get d (- (size d) 1))))
+      (fold (i 0 (size args)) (n 0)
+        (when (= (head (at (at d 2) i)) last) (oc-forward dst (at args i))) 0)
+      (progn0))))
 (defun call-args ((f node) (x node) (start i64) (types node) (prim bool)) node
   (let* ((vs (node "")))
     (require (= (- (size x) start) (size types)) (cat "E_ARITY: wrong arity for " (head x)))
-    (fold (i 0 (size types)) (dst vs)
+    (fold (i 0 (size types)) (dst (share vs))
       (let* ((a (at x (+ i start)))
-             (v (if (and prim (= i 0) (or (node-writer? (head x)) (node-reader? (head x))))
-                    (receiver f (head x) a) (expr f a))))
+             (v (cond ((and prim (= i 0) (or (node-writer? (head x)) (node-reader? (head x))))
+                       (receiver f (node-writer? (head x)) a))
+                      ((and (not prim) (= start 1) (> (size (oc-loans f)) 0) (= (get types i) "node"))
+                       (oc-argument f x i a))
+                      (else (expr f a)))))
         (expect v (at types i)) (add dst v))) vs))
 (defun invoke ((f node) (x node)) node
   (let* ((fnval (expr f (at x 1))) (sig (at fnval 0)) (v (tag fnval)))
     (require (= (head sig) "fn") "funcall requires a closure")
+    (require (= (size (oc-loans f)) 0) "E_BORROW: indirect call may access a borrowed node")
     (let* ((args (call-args f x 2 (at sig 1) false)))
       (arm-call f (value f (at sig 2) (cat4 v ".o->code(" v (cat3 "," (c-array args) ")")))
                 "indirect" v args))))
@@ -492,6 +636,7 @@
           (when (= (head x) "/=") (arm-primitive f dst "p_not" (one "" dst))))
         dst))))
 (defun output ((f node) (v node)) node
+  (oc-access f v false)
   (let* ((ty (tag (at v 0)))
          (op (cond ((= ty "str") "print") ((= ty "i64") "showint")
                    ((= ty "list") "showlist") ((= ty "bool") "showbool")
@@ -513,6 +658,7 @@
 (defun self-jump ((f node) (x node) (tail node)) node
   (let* ((binding (named-lookup (at (at f 0) 7) (head x))) (sig (at binding 1))
          (args (call-args f x 1 (at sig 1) false)) (staged (node "")))
+    (oc-check-call f binding args)
     (each args (lambda ((v node)) unit
       (let ((tmp (value f (at v 0) (tag v))))
         (arm-copy f tmp v) (push! staged tmp))))
@@ -546,10 +692,22 @@
                 "E_EFFECT: unsafe expects a direct native operation")))
     (let* ((sig (at binding 1)) (prim (= (size binding) 2)) (args (call-args f x 1 (at sig 1) prim))
            (params (if prim (join args ",") (cat "num(0)," (c-array args)))))
+      (unless prim (oc-check-call f binding args))
+      (when (and prim (or (= op "push!") (= op "set-at!")))
+        (oc-take f (at args (- (size args) 1)))
+        (oc-live f (at args 0)))
+      (when (> (size (oc-loans f)) 0)
+        (cond ((and prim (node-writer? op)) (oc-access f (at args 0) true))
+              ((and prim (or (node-reader? op) (= op "run-process")))
+               (oc-access f (at args 0) false)
+               (when (or (= op "join") (= op "run-process"))
+                 (require (not (found (lookup (oc-loans f) "write"))) "E_BORROW: indirect child read during exclusive borrow")))
+              (else (progn0))))
       (let ((dst (value f (at sig 2) (cat4 (get binding 0) "(" params ")"))))
+        (when (and prim (= op "node")) (push! dst (node "fresh")))
         (if prim
           (progn (arm-primitive f dst (get binding 0) args) dst)
-          (arm-call f dst "direct" (get binding 0) args))))))
+          (progn (oc-return binding args dst) (arm-call f dst "direct" (get binding 0) args)))))))
 
 (defun arithmetic ((f node) (x node)) node
   (let* ((mul (= (head x) "*")) (op (if mul "p_mul(" "p_add(")))
@@ -561,7 +719,7 @@
 (defun list-form ((f node) (x node) (start i64) (quoted bool)) node
   (let* ((elems (node "")))
     (require (group? x) "quote expects an integer list")
-    (fold (i start (size x)) (vs elems)
+    (fold (i start (size x)) (vs (share elems))
       (require (or (not quoted) (integer? (get x i))) "quoted lists contain integers")
       (let* ((v (expr f (at x i)))) (expect v (node "i64")) (add vs v)))
     (fold (i 0 (size elems)) (xs (arm-number f "list" 0))
@@ -629,7 +787,7 @@
 ; Templates are data. Replace unquoted formals with syntax, never by
 ; evaluating host code. Reserve '@' so generated names cannot collide.
 (defun reserved? ((s str)) bool
-  (or (= s "with-borrow") (= s "with-borrow-mut") (= s "unsafe")
+  (or (= s "move!") (= s "share") (= s "with-borrow") (= s "with-borrow-mut") (= s "unsafe")
       (= s "defun") (= s "defthm") (= s "defmacro") (= s "if") (= s "let")
       (= s "let*") (= s "cond") (= s "when") (= s "unless") (= s "progn")
       (= s "fold") (= s "while") (= s "lambda") (= s "function") (= s "funcall") (= s "list")
@@ -671,7 +829,7 @@
   (let* ((params (at macro 0)) (env (node ""))
          (budget (at m 4)) (prefix (cat3 "@" (tag budget) "-")))
     (arity x (size params))
-    (fold (i 0 (size params)) (bindings env)
+    (fold (i 0 (size params)) (bindings (share env))
       (add bindings (one (get params i) (at x (+ i 1)))))
     (substitute (at macro 1) env prefix budget)))
 
@@ -694,6 +852,7 @@
           ((= op "cond") (expr-at f (cond-tree x 1) tail))
           ((= op "progn") (if (= (size x) 1) (arm-number f "unit" 0) (sequence f x 1 tail)))
           ((or (= op "let*") (= op "let")) (bind-form f x (= op "let*") tail))
+          ((or (= op "move!") (= op "share")) (oc-transfer f x))
           ((= op "fold") (fold-form f x))
           ((or (= op "with-borrow") (= op "with-borrow-mut")) (borrow-form f x))
           ((= op "while") (compile-while f x))
@@ -729,16 +888,21 @@
 
 (defun emit-function ((m node) (name str) (params node) (ret node)
                  (body node) (start i64) (captures node)) unit
-  (let* ((f (add (two "0" m (node "")) (node "")))
+  (while (<= (size m) 10) (push! m (node "")))
+  (let* ((saved-flow (at m 10)) (f (add (two "0" m (node "")) (node "")))
          (decl (cat3 "static V " name "(V self,V *a)")))
+    (set-at! m 10 (two name (node "") (node "")))
     (when (= (tag m) "arm64") (arm-begin f name))
     (put (at m 2) (cat decl ";"))
     (fold (i 0 (size captures)) (dummy 0)
       (let* ((b (at captures i)) (ty (at (at b 0) 0)))
-        (local f (tag b) (one (cat3 "self.o->items[" (decimal i) "]") ty)) 0))
+        (let ((v (one (cat3 "self.o->items[" (decimal i) "]") ty)))
+          (when (or (= (tag ty) "node") (fn? ty))
+            (push! v (node "unknown")) (push! v (one (tag b) (node "capture"))))
+          (local f (tag b) v)) 0))
     (fold (i 0 (size params)) (dummy 0)
       (let* ((p (at params i)))
-        (local f (get p 0) (one (cat3 "a[" (decimal i) "]") (at p 1))) 0))
+        (local f (get p 0) (oc-bind f (get p 0) (one (cat3 "a[" (decimal i) "]") (at p 1)))) 0))
     (let* ((tail (one (if (= start 4) (get body 1) "") (node (decimal (arm-mark f)))))
            (v (if (= name "entry") (sequence f body start (missing)) (body-value f body start tail)))
            (looping (> (size tail) 1))
@@ -757,6 +921,7 @@
         (if (and (= start 4) (> (size (at m 5)) 0))
           (require stack (cat "E_UNSUPPORTED: not a bounded numeric leaf: " (get body 1))) (progn0))
         (line f (if stack (cat3 "return " (tag v) ";}") (cat3 "return leave(s," (tag v) ");}")))
+        (set-at! m 10 saved-flow)
         (put (at m 3) (cat4 decl frame (cat "\n" prefix) (join (at f 1) "\n")))))))
 ; Only the opt-in C++ backend can target the optional MLX runtime.
 (defun mlx-library () str
@@ -819,7 +984,7 @@
   (let* ((table (node "")))
     (each (read-all (if (mlx-command?) (cat (builtins) (mlx-library)) (builtins))) (lambda ((row node)) unit
       (let* ((ps (node "(")))
-        (fold (i 3 (size row)) (dst ps) (add dst (at row i)))
+        (fold (i 3 (size row)) (dst (share ps)) (add dst (at row i)))
         (push! table (two (head row) (node (cat "p_" (get row 1)))
           (add (two "(" (node "fn") ps) (at row 2)))))))
     table))
@@ -1399,10 +1564,11 @@
         (obligation f (at x 3) "i64" false))
       (progn0))
     (line f "for(;;){")
-    (let* ((begin (arm-mark f)) (test (expr f (at x 1))) (skip (arm-test f test false)))
+    (let* ((before (size (oc-moves f))) (begin (arm-mark f)) (test (expr f (at x 1))) (skip (arm-test f test false)))
       (expect test (node "bool"))
       (line f (cat3 "if(!" (tag test) ".n)break;"))
       (sequence f x (if annotated 4 2) (missing))
+      (oc-back-edge f (scope f) before)
       (arm-back f begin) (arm-here f skip))
     (line f "}") (arm-number f "unit" 0)))
 
@@ -1471,7 +1637,7 @@
     (cond ((not (group? x)) (read-symbol c x))
           ((= (size x) 0) (scalar-val "list" (bv 0)))
           ((found macro) (symbolic c (expand-form m x macro)))
-          ((= op "unsafe") (symbolic c (at x 1)))
+          ((or (= op "move!") (= op "share") (= op "unsafe")) (symbolic c (at x 1)))
           ((or (= op "with-borrow") (= op "with-borrow-mut")) (symbolic-borrow c x))
           ((= op "lambda") (symbolic-lambda c x))
           ((= op "function") (named-value c (get x 1)))
@@ -1648,7 +1814,7 @@
     (let ((table (name-index (at m 0))))
       (each (at m 1) (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
       (push! m table))
-    (push! m (at opts 5)) (push! m script)
+    (push! m (at opts 5)) (push! m (share script))
     (each forms (lambda ((x node)) unit
       (compiler-where (at opts 5) x)
       (cond ((= (head x) "defun")
@@ -2215,7 +2381,7 @@
     (when (found seq)
       (let* ((code (at f 3)) (prefix (node (tag code))))
         (fold (i 0 begin) (k 0) (push! prefix (at code i)) 0)
-        (set-at! f 3 prefix)
+        (set-at! f 3 (share prefix))
         (arm-mem f true 0 (tag idx)) (arm-mem f true 1 (tag hi)) (arm-mem f true 2 (tag acc))
         (arm-word f 3942711327)
         (let ((skip (arm-hole f)))
@@ -2230,32 +2396,107 @@
             (when (>= (pos fix) begin) (move fix (+ delta (pos fix))))))
           (fold (i begin (size code)) (k 0) (push! prefix (at code i)) 0)
           (progn0))))))
-; Recognize a complete byte traversal with literal substitutions. Every
-; test examines the byte at the current index, and the default copies it.
-; Keys are distinct. No capture, macro or partial read can enter this path.
-(defun ao-byte-rules ((body node) (src str) (idx str)) node
-  (let ((pairs (at body 1)) (cases (at body 2)))
-    (if (not (and (group? pairs) (= (size pairs) 1)
-                  (group? (at pairs 0)) (= (size (at pairs 0)) 2)
-                  (= (head cases) "cond") (> (size cases) 2) (<= (size cases) 258)))
-      (missing)
-      (let* ((key (head (at pairs 0))) (read (at (at pairs 0) 1))
-             (end (- (size cases) 1)) (last (at cases end)) (rules (node "rules")))
-        (if (and (/= key src) (/= key idx)
-                 (iv-arity read "byte-at" 2) (= (get read 1) src) (= (get read 2) idx)
-                 (iv-arity last "else" 1)
-                 (let ((s (at last 1)))
-                   (and (iv-arity s "slice" 3) (= (get s 1) src) (= (get s 2) idx)
-                        (iv-arity (at s 3) "+" 2) (= (get (at s 3) 1) idx) (= (get (at s 3) 2) "1")))
-                 (fold (j 1 end) (ok true)
-                   (let ((row (at cases j)))
-                     (and ok (group? row) (= (size row) 2) (iv-arity (at row 0) "=" 2)
-                          (= (get (at row 0) 1) key) (integer? (get (at row 0) 2))
-                          (= (get row 1) "\"") (<= (bytes (get (at row 1) 0)) 255)
-                          (let ((n (integer (get (at row 0) 2))))
-                            (and (>= n 0) (< n 256) (not (found (lookup rules (decimal n))))
-                                 (progn (push! rules (one (decimal n) (at (at row 1) 0))) true)))))))
-          rules (missing))))))
+; A complete byte traversal has only 256 possible inputs to a pure
+; character-wise step. Specialize each of them before emitting anything.
+; The abstract values "acc" and "copy" stand for the previous prefix
+; and the current byte. Neither can be observed as an ordinary string.
+; Context: source name, index name, accumulator name, byte, local bindings.
+(defun ao-byte-test ((op str) (a i64) (b i64)) bool
+  (cond ((= op "=") (= a b)) ((= op "/=") (/= a b))
+        ((= op "<") (< a b)) ((= op "<=") (<= a b))
+        ((= op ">") (> a b)) (else (>= a b))))
+(defun ao-byte-binary ((op str) (a node) (b node)) node
+  (cond
+    ((= op "cat")
+     (cond ((and (= (tag a) "acc") (or (= (tag b) "copy") (= (tag b) "str")))
+            (one "append" b))
+           ((and (= (tag a) "str") (= (tag b) "str")
+                 (<= (+ (bytes (get a 0)) (bytes (get b 0))) 255))
+            (one "str" (node (cat (get a 0) (get b 0)))))
+           (else (missing))))
+    ((and (= (tag a) "int") (= (tag b) "int"))
+     (let ((l (pos (at a 0))) (r (pos (at b 0))))
+       (cond ((or (= op "=") (= op "/=") (iv-compare? op))
+              (node (if (ao-byte-test op l r) "true" "false")))
+             ((= op "+") (one "int" (iv-num (+ l r))))
+             ((= op "-") (one "int" (iv-num (- l r))))
+             ((= op "shr") (one "int" (iv-num (shr l r))))
+             ((= op "logand") (one "int" (iv-num (logand l r))))
+             (else (missing)))))
+    (else (missing))))
+(defun ao-byte-slice ((c node) (x node)) node
+  (cond ((and (= (get x 1) (get c 0)) (= (get x 2) (get c 1))
+              (iv-arity (at x 3) "+" 2) (= (get (at x 3) 1) (get c 1))
+              (= (get (at x 3) 2) "1")) (node "copy"))
+        (else
+         (let ((s (ao-byte-eval c (at x 1))) (i (ao-byte-eval c (at x 2))) (j (ao-byte-eval c (at x 3))))
+           (if (and (= (tag s) "str") (= (tag i) "int") (= (tag j) "int"))
+             (let ((lo (pos (at i 0))) (hi (pos (at j 0))))
+               (if (and (>= lo 0) (>= hi lo) (<= hi (bytes (get s 0))) (<= (- hi lo) 255))
+                 (one "str" (node (slice (get s 0) lo hi))) (missing)))
+             (missing))))))
+(defun ao-byte-eval ((c node) (x node)) node
+  (let ((op (head x)) (s (tag x)))
+    (cond
+      ((= s "\"") (one "str" (at x 0)))
+      ((integer? s) (one "int" x))
+      ((= s (get c 2)) (node "acc"))
+      ((not (group? x))
+       (let ((b (lookup (at c 4) s))) (if (found b) (at b 0) (missing))))
+      ((and (iv-arity x "byte-at" 2) (= (get x 1) (get c 0)) (= (get x 2) (get c 1)))
+       (one "int" (at c 3)))
+      ((iv-arity x "slice" 3) (ao-byte-slice c x))
+      ((and (or (= op "let") (= op "let*")) (= (size x) 3)
+            (group? (at x 1)) (= (size (at x 1)) 1))
+       (let* ((pair (at (at x 1) 0)) (key (head pair)))
+         (if (and (= (size pair) 2) (/= key (get c 0)) (/= key (get c 1)) (/= key (get c 2)))
+           (let ((v (ao-byte-eval c (at pair 1))) (inner (copy c)))
+             (if (found v)
+               (progn (set-at! inner 4 (add (copy (at c 4)) (one key v)))
+                      (ao-byte-eval inner (at x 2)))
+               (missing)))
+           (missing))))
+      ((iv-arity x "if" 3)
+       (let ((test (tag (ao-byte-eval c (at x 1)))))
+         (cond ((= test "true") (ao-byte-eval c (at x 2)))
+               ((= test "false") (ao-byte-eval c (at x 3)))
+               (else (missing)))))
+      ((= op "cond")
+       (let ((choice (node "pending")))
+         (fold (i 1 (size x)) (k 0)
+           (when (= (tag choice) "pending")
+             (let ((row (at x i)))
+               (if (/= (size row) 2) (set-tag! choice "invalid")
+                 (let ((test (if (and (= i (- (size x) 1)) (= (head row) "else")) "true"
+                               (tag (ao-byte-eval c (at row 0))))))
+                   (cond ((= test "true") (push! choice (at row 1)) (set-tag! choice "chosen"))
+                         ((/= test "false") (set-tag! choice "invalid"))
+                         (else (progn0))))))) 0)
+         (if (= (tag choice) "chosen") (ao-byte-eval c (at choice 0)) (missing))))
+      ((or (= op "and") (= op "or"))
+       (let ((continue (if (= op "and") "true" "false")))
+         (fold (i 1 (size x)) (v (node continue))
+           (if (= (tag v) continue) (ao-byte-eval c (at x i)) v))))
+      ((iv-arity x "not" 1)
+       (let ((test (tag (ao-byte-eval c (at x 1)))))
+         (cond ((= test "true") (node "false")) ((= test "false") (node "true")) (else (missing)))))
+      ((= (size x) 3) (ao-byte-binary op (ao-byte-eval c (at x 1)) (ao-byte-eval c (at x 2))))
+      (else (missing)))))
+(defun ao-byte-rules ((body node) (src str) (idx str) (acc str)) node
+  (let ((rules (node "rules")) (c (two "" (node src) (node idx))))
+    (put c acc) (put c "0") (push! c (node ""))
+    (if (and (iv-fits body (node "512"))
+          (fold (i 0 256) (ok true)
+            (and ok
+              (progn (move (at c 3) i)
+                (let ((v (ao-byte-eval c body)))
+                  (cond ((= (tag v) "acc") (push! rules (one (decimal i) (node ""))) true)
+                        ((/= (tag v) "append") false)
+                        ((= (get v 0) "copy") true)
+                        ((<= (bytes (get (at v 0) 0)) 255)
+                         (push! rules (one (decimal i) (at (at v 0) 0))) true)
+                        (else false)))))))
+      rules (missing))))
 ; Pass a read-only table in the code section. Entry zero means identity,
 ; otherwise the upper 24 bits are the byte offset and the low byte is
 ; the replacement length. The table and data occupy at most 66560 bytes.
@@ -2281,14 +2522,11 @@
   (let ((range (at x 1)) (seed (at x 2)))
     (when (and (= (size x) (+ 1 start)) (= (size (at (at f 0) 4)) 0)
                (= (get range 1) "0") (iv-arity (at range 2) "bytes" 1)
-               (= (get seed 1) "\"") (= (get (at seed 1) 0) "")
-               (iv-arity (at x start) "cat" 2) (= (get (at x start) 1) (head seed)))
-      (let* ((src (get (at range 2) 1)) (binding (lookup (scope f) src))
-             (body (at (at x start) 2)))
+               (= (get seed 1) "\"") (= (get (at seed 1) 0) ""))
+      (let* ((src (get (at range 2) 1)) (binding (lookup (scope f) src)))
         (when (and (found binding) (= (get (at binding 0) 0) "str")
-                   (/= src (head range)) (/= src (head seed))
-                   (or (iv-arity body "let" 2) (iv-arity body "let*" 2)))
-          (let ((rules (ao-byte-rules body src (head range))))
+                   (/= src (head range)) (/= src (head seed)))
+          (let ((rules (ao-byte-rules (at x start) src (head range) (head seed))))
             (when (found rules)
               (ao-byte-table f rules (at binding 0) acc)
               (arm-copy f i hi))))))))
@@ -2298,7 +2536,7 @@
          (c (add (two "240" (node "") f) (node (if interval "interval" "scalar"))))
          (rows (and interval (= (get mode 1) "3")))
          (env (node "")))
-    (when rows (push! c step))
+    (when rows (push! c (share step)))
     (each (scope f) (lambda ((b node)) unit
       (let ((v (at b 0)))
         (push! env (one (tag b)
@@ -2321,7 +2559,7 @@
 (defun ao-pair-code ((f node) (limit i64) (base str) (op str)) unit
   (let* ((list (at (at (at f 0) 6) 1)) (fn (at (at list (- (size list) 1)) 0))
          (code (node (tag (at f 3)))))
-    (set-at! f 3 code) (set-at! fn 0 code) (set-at! fn 1 (node ""))
+    (set-at! f 3 (share code)) (set-at! fn 0 code) (set-at! fn 1 (node ""))
     ; x19 = result address, x20 = service vector. Private helper returns
     ; f(n), f(n-1) in x0,x1. Only the public ABI writes a managed value.
     ; Save x19/x20 and the frame record. Load n from the first V slot.
@@ -2698,8 +2936,8 @@
          (parallel (= (part lines 0) "#define LISPECT_PARALLEL"))
          (pos (node (if parallel "2" "1"))) (last (node "")) (idx (node "0")))
     (demand (= (part lines (- (number pos) 1)) "#include \"lispect.h\"") "unexpected preamble")
-    (push! idx decls) (push! idx bodies) (push! idx (node "")) (push! idx (node "0"))
-    (push! idx (node "0")) (push! idx workers) (push! idx (node "0")) (push! idx (node "0"))
+    (push! idx (share decls)) (push! idx (share bodies)) (push! idx (node "")) (push! idx (node "0"))
+    (push! idx (node "0")) (push! idx (share workers)) (push! idx (node "0")) (push! idx (node "0"))
     (push! idx (node jobs))
     (demand (and (>= (number (at idx 8)) 1) (<= (number (at idx 8)) 64)
                  (= (part idx 8) (decimal (number (at idx 8))))) "worker count")
@@ -2713,10 +2951,10 @@
                     (push! decls (node key)))
                    (else
                     (demand (= (tag (find-last bodies key)) "") "duplicate body")
-                    (let* ((b (pair key (node line)))) (push! bodies b) (push! last b))))))
+                    (let* ((b (pair key (node line)))) (push! bodies (share b)) (push! last b))))))
           ((begins line "static void *reduce")
            (let* ((w (pair (cat "reduce" (decimal (size last))) (node line))))
-             (push! workers w) (push! last w)))
+             (push! workers (share w)) (push! last w)))
           (else (push! (at last (- (size last) 1)) (node line)))))
       (tick pos))
     (demand (= parallel (> (size workers) 0)) "worker preamble")
@@ -2909,14 +3147,14 @@
       (let* ((b (at bindings i)))
         (demand (= (size b) 2) "invalid binding")
         (push! inner (pair (part b 0) (judge k (at b 1))))
-        (if (= (op-name x) "let*") (set-at! k 2 inner) (assert true)) 0))
-    (set-at! k 2 inner))
+        (if (= (op-name x) "let*") (set-at! k 2 (share inner)) (assert true)) 0))
+    (set-at! k 2 (share inner)))
     (let* ((v (derive-seq k x 2 tail)))
       (set-at! k 2 old) (assign k dst (tag v)) (drop-range k base)
       (pair (tag dst) (node (ty v))))))
 (defun derive-if ((k node) (x node) (i i64) (tail node)) node
   ; i=0 for a direct if. Positive indices walk cond without expanding it.
-  (let* ((branch (if (= i 0) x (at x i))))
+  (let* ((branch (if (= i 0) (share x) (at x i))))
     (if (and (> i 0) (= (+ i 1) (size x)))
       (progn (demand (= (part branch 0) "else") "missing final else") (derive-seq k branch 1 tail))
       (let* ((test (judge k (at branch (if (= i 0) 1 0)))))
@@ -3250,6 +3488,9 @@
                    ((= op "*") (derive-ring k x false))
                    ((= op "unsafe") (demand (= (size x) 2) "unsafe arity")
                     (derive-call k (at x 1) (node "") true))
+                   ((or (= op "move!") (= op "share"))
+                    (demand (= (size x) 2) "ownership arity")
+                    (let ((v (judge k (at x 1)))) (typed v "node") v))
                    (else (derive-call k x tail false))))))
           ((= key "nil") (derive k "list" "num(0)"))
           ((= key "\"") (derive-string k (part x 0)))
@@ -3792,7 +4033,7 @@
        (let* ((out (one "(" (node op)))
               (ok (fold (i 1 (size x)) (ok true)
                      (let ((v (iv-expand (at x i) env false)))
-                       (push! out v) (and ok (found v))))))
+                       (push! out (share v)) (and ok (found v))))))
          (if ok out (missing))))
       (else (missing)))))
 
@@ -3827,7 +4068,7 @@
        (let* ((out (one "(" (node op)))
               (ok (fold (i 1 (size x)) (ok true)
                     (let ((v (iv-coordinate (at x i) rank)))
-                      (push! out v) (and ok (found v))))))
+                      (push! out (share v)) (and ok (found v))))))
          (if ok out (missing))))
       (else (missing)))))
 
@@ -3873,7 +4114,7 @@
   (cond ((= (tag x) "z") (iv-num 0))
         ((and (= (size x) 3) (or (= (head x) "+") (= (head x) "-")))
          (let* ((a (at x 1)) (b (at x 2)) (left (mentions? a "z"))
-                (rest (if left b a)) (c (iv-center (if left a b))))
+                (rest (share (if left b a))) (c (iv-center (if left a b))))
            (if (and (found c) (not (mentions? rest "z")))
              (cond ((= (head x) "+") (iv-minus c rest))
                    (left (iv-plus c rest))
@@ -4180,7 +4421,7 @@
     (fold (i 0 (size params)) (n 0)
       (push! ps (add (two "(" (node (iv-var i)) (node "i32")) (iv-num (iv-minimum i))))
       (push! (at ps i) (iv-num (iv-maximum i))) 0)
-    (push! kernel ps)
+    (push! kernel (share ps))
     (push! kernel (two "(" (node "sum") (node "i32")))
     (push! kernel (two "(" (node "grid") (iv-offset rank)))
     (push! kernel (two "(" (node "ensures")
@@ -4394,7 +4635,7 @@
         (name-ok name)
         (when (group? p) (arity p 1) (check-type t))
         (require (not (found (lookup seen name))) "E_SYNTAX: duplicate parameter")
-        (put seen name) (push! types t) (push! env (one name t)))))
+        (put seen name) (push! types (share t)) (push! env (one name t)))))
     types))
 (defun ri-apply ((sig node) (args node)) node
   (let ((ps (at sig 1)))
@@ -4447,12 +4688,12 @@
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
         (when explicit (check-type ret))
-        (set-at! x 1 label)
+        (set-at! x 1 (share label))
         (let ((inst (add (two (tag label) x sig) (node (decimal start)))))
           (set-at! ctx 2 (add (copy active) (one name inst)))
           (ri-function-body ctx env x start ret)
           (set-at! ctx 2 active)
-          (push! done inst) inst)))))
+          (push! done (share inst)) inst)))))
 (defun ri-call ((ctx node) (env node) (x node)) node
   (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
          (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
@@ -4498,6 +4739,8 @@
       ((not (group? x))
        (let ((b (lookup env s))) (require (found b) (cat "E_NAME: unbound variable " s)) (at b 0)))
       ((= op "unsafe") (arity x 1) (ri-at ctx env x 1))
+      ((or (= op "move!") (= op "share"))
+       (arity x 1) (ri-unify (node "node") (ri-at ctx env x 1)) (node "node"))
       ((or (= op "with-borrow") (= op "with-borrow-mut"))
        (let ((b (at x 1)))
          (ri-unify (node "node") (ri-at ctx env b 1))
@@ -4549,7 +4792,7 @@
 ; Only insert signatures. Preserve source order, original macro calls,
 ; contracts and theorem bodies for the normal checker and verifier.
 (defun ri-file-forms ((forms node) (done node) (lines node)) node
-  (fold (i 0 (size forms)) (out forms)
+  (fold (i 0 (size forms)) (out (share forms))
     (let ((x (at forms i)))
       (when (= (head x) "defun")
         (compiler-where lines x)
@@ -4913,7 +5156,7 @@
   (let ((inner (copy env)) (seen (node "")) (bindings (node "")) (serial (= (head x) "let*")))
     (each (at x 1) (lambda ((p node)) unit
       (when (group? p) (require (and (> (size p) 0) (<= (size p) 2)) "E_SYNTAX: invalid binding"))
-      (let* ((var (if (group? p) (at p 0) p)) (name (dialect-name var))
+      (let* ((var (if (group? p) (at p 0) (share p))) (name (dialect-name var))
              (value (if (= (size p) 2) (dialect-expr ctx (if serial inner env) (at p 1)) (dialect-nil)))
              (id (dialect-bind ctx inner var)))
         (require (or serial (not (found (lookup seen name)))) "E_SYNTAX: duplicate binding")
@@ -5280,7 +5523,7 @@
          (ctx (add (two lang (node "0") defs) globals)) (script (node "")) (boxes (node ""))
          (lines (node "")) (output (node "")) (previous (node "0")) (line (node "1"))
          (roots (node "")) (generated (node "")) (macros (one lang (node "100000"))))
-    (push! ctx (missing)) (push! ctx generated) (push! ctx (node ""))
+    (push! ctx (missing)) (push! ctx (share generated)) (push! ctx (node ""))
     (push! ctx (node "")) (push! ctx (node "")) (push! ctx (node "")) (push! ctx (dp-init))
     (when (begins src "#!") (move p (scan src 0 true)))
     (while (< (skip src (pos p)) (bytes src))
@@ -5343,7 +5586,7 @@
     (when (and (= (size globals) 0) (> (size roots) 0))
       (let ((types (dt-context defs generated lang)))
         (set-tag! script "typed")
-        (set-at! ctx 3 types)
+        (set-at! ctx 3 (share types))
         (fold (i 0 (size roots)) (n 0)
           (let* ((entry (at roots i)) (x (at entry 0)))
             (diagnostic-at "" (pos entry) json)
@@ -5470,14 +5713,14 @@
         (cond ((or (/= (tag base) "i64") (/= (tag test) "bool")) (missing))
               ((< (dt-hi argval) cut) base)
               (else
-            (fold (i 0 cut) (n 0) (push! table base) 0)
-            (fold (k cut (+ (dt-hi argval) 1)) (v base)
+            (fold (i 0 cut) (n 0) (push! table (share base)) 0)
+            (fold (k cut (+ (dt-hi argval) 1)) (v (share base))
               (if (not (found v)) (missing)
                 (let* ((inner (add (copy env) (one param (dt-int id cut k))))
                        (step (dt-infer c inner (at body 3))))
                   (if (/= (tag step) "i64") (missing)
                     (let ((next (dt-merge base step (iv-if (at test 0) (at base 0) (at step 0)))))
-                      (push! table next) next)))))))))))
+                      (push! table (share next)) next)))))))))))
 (defun dt-specialize ((c node) (fn node) (args node)) node
   (let* ((d (at fn 2)) (ps (at d 2)) (start (if (and (> (size d) 4) (= (get d 3) "\"")) 4 3))
          (env (node "")) (params (node "(")) (active (at c 2))
@@ -5644,7 +5887,7 @@
            (= op "length") (found (lookup (at c 0) op)))
         (let* ((args (node ""))
                (ok (fold (i 1 (size x)) (valid true)
-                     (and valid (let ((v (dt-infer c env (at x i)))) (push! args v) (found v))))))
+                     (and valid (let ((v (dt-infer c env (at x i)))) (push! args (share v)) (found v))))))
           (if ok (dt-invoke c op args) (missing))))
       (else (missing)))))
 ; Statements with observable effects are allowed only in discarded-value
@@ -5835,9 +6078,9 @@
           (else
             (require (and (/= (tag mode) "done") (or (not (group? p)) (and (> (size p) 0) (<= (size p) 3))))
                      "E_SYNTAX: malformed macro parameter")
-            (let* ((raw (if (group? p) (at p 0) p)) (key (= (tag mode) "&key"))
+            (let* ((raw (if (group? p) (at p 0) (share p))) (key (= (tag mode) "&key"))
                    (alias (and key (group? raw) (= (size raw) 2)))
-                   (var (if alias (at raw 1) raw)) (name (if alias (head raw) (cat ":" (tag raw))))
+                   (var (if alias (at raw 1) (share raw))) (name (if alias (head raw) (cat ":" (tag raw))))
                    (i (cond (key (fold (j 0 (/ (- (size x) (pos idx)) 2)) (n -1)
                                    (let ((k (+ (pos idx) (* 2 j)))) (if (and (< n 0) (= (get x k) name)) (+ k 1) n))))
                             ((and (= (tag mode) "&optional") (< (pos idx) (size x))) (pos idx))
@@ -5920,7 +6163,7 @@
              (effect (if trailing (fold (k (+ i 3) n) (r (iv-binding "progn" guarded)) (add r (at x k))) guarded))
              (action (if (= (size bindings) 0) effect (iv-bin "let*" bindings effect)))
              (initial (if (or count sum) (iv-num 0) (node "nil")))
-             (result-form (if collect (iv-binding "reverse" acc) acc))
+             (result-form (if collect (iv-binding "reverse" acc) (share acc)))
              (locals (one "(" (two "(" acc initial)))
              (early (or (dt-uses action "return") (dt-uses action "return-from"))))
         (cond
@@ -5997,10 +6240,10 @@
             (require (and (/= state1 "done")
                           (or (not (group? p)) (and (dialect-cl? ctx) (>= (size p) 1)
                                (<= (size p) (if (= state1 "aux") 2 3))))) "E_SYNTAX: unsupported binding")
-            (let* ((first (if (group? p) (at p 0) p))
+            (let* ((first (if (group? p) (at p 0) (share p)))
                    (key (= state1 "key"))
                    (alias (and key (group? first) (= (size first) 2)))
-                   (var (if alias (at first 1) first))
+                   (var (if alias (at first 1) (share first)))
                    (kw (dialect-upper (if alias (get first 0) (cat ":" (tag var)))))
                    (idx (if key (dialect-fresh ctx) (tag n)))
                    (have (if key (dialect-binary ">=" idx "0") (dialect-binary "<" idx (dialect-call "size" argv))))
@@ -6073,7 +6316,7 @@
     (dialect-call (get fn 0) (join values " "))))
 (defun dc-function ((ctx node) (env node) (f node)) str
   (let* ((ref (or (iv-arity f "function" 1) (iv-arity f "quote" 1)))
-         (fn (if ref (at f 1) f)) (local (lookup env (cat "fn:" (tag fn)))))
+         (fn (if ref (at f 1) (share f))) (local (lookup env (cat "fn:" (tag fn)))))
     (cond ((and (= (head f) "quote") (not (group? fn)))
            (dc-closure ctx (fold (i 0 (size env)) (scope (node ""))
                              (if (begins (get env i) "fn:") scope (add scope (at env i)))) fn))
@@ -6264,7 +6507,7 @@
   (require (> (size x) 1) "E_PACKAGE: missing package")
   (let* ((name (dp-name (at x 1))) (p (add (two name (node "") (node "")) (node ""))))
     (require (not (found (lookup pkgs name))) "E_PACKAGE: duplicate package")
-    (push! pkgs p)
+    (push! pkgs (share p))
     (fold (i 2 (size x)) (n 0)
       (let* ((spec (at x i)) (op (head spec)))
         (require (or (= op ":use") (= op ":export") (= op ":intern") (= op ":documentation")
@@ -6360,12 +6603,12 @@
 (defun dc-method ((ctx node) (x node)) unit
   (require (and (>= (size x) 4) (group? (at x 2)) (> (size (at x 2)) 0)) "E_METHOD: primary methods only")
   (let* ((name (dialect-name (at x 1))) (generics (at ctx 8)) (g (lookup generics name))
-         (group (if (found g) g (node name))) (ps (at x 2)) (first (at ps 0))
+         (group (if (found g) (share g) (node name))) (ps (at x 2)) (first (at ps 0))
          (ty (if (group? first) (progn (arity first 1) (at first 1)) (node "t")))
          (class (lookup (at ctx 6) (tag ty)))
          (rank (cond ((found class) (+ 10 (size (at class 0)))) ((= (tag ty) "t") 0)
                      ((= (tag ty) "number") 1) ((= (tag ty) "real") 2) ((= (tag ty) "rational") 3) (else 4))))
-    (unless (found g) (push! generics group))
+    (unless (found g) (push! generics (share group)))
     (when (> (size group) 0)
       (require (= (size ps) (size (at (at (at group 0) 0) 2))) "E_METHOD: inconsistent arity"))
     (fold (i 1 (size ps)) (n 0)
@@ -6480,7 +6723,7 @@
 (defun dl-truth ((v node)) bool (/= (tag v) \"nil\"))
 (defun dl-bool ((b bool)) node (node (if b \"t\" \"nil\")))
 (defun dl-box ((v node)) node (let ((box (node \"box\"))) (push! box v) box))
-(defun dl-store ((box node) (v node)) node (set-at! box 0 v) v)
+(defun dl-store ((box node) (v node)) node (set-at! box 0 (share v)) v)
 (defun dl-load ((box node)) node
   (when (= (tag (at box 0)) \"unbound\") (error \"unbound global variable\")) (at box 0))
 (defun dl-text ((s str)) node (let ((v (node \"text\"))) (push! v (node s)) v))
@@ -6495,7 +6738,7 @@
   (let* ((p (dl-box xs)) (end (node \"nil\")) (head (dl-pair end end)) (tail (dl-box head)))
     (while (dl-truth (at p 0))
       (let ((cell (dl-pair (funcall fn (dl-part (at p 0) 0)) end)))
-        (set-at! (at tail 0) 1 cell)
+        (set-at! (at tail 0) 1 (share cell))
         (dl-store tail cell)
         (dl-store p (dl-part (at p 0) 1))))
     (at head 1)))
@@ -6734,7 +6977,7 @@
 (defun dl-member ((item node) (xs node) (test str) (assoc bool)) node
   (let ((p (dl-box xs)) (answer (dl-box (node \"nil\"))))
     (while (and (dl-truth (at p 0)) (not (dl-truth (at answer 0))))
-      (let* ((v (dl-part (at p 0) 0)) (k (if assoc (dl-part v 0) v)))
+      (let* ((v (dl-part (at p 0) 0)) (k (if assoc (dl-part v 0) (share v))))
         (when (and (or (not assoc) (dl-truth v))
                    (if (= test \"equal\") (dl-equal item k) (dl-eq item k)))
           (dl-store answer (if assoc v (at p 0))))
@@ -6751,7 +6994,7 @@
     (unless (and (or (= (tag v) \"vector\") (= (tag v) \"bits\")) (<= 0 k) (< k (size v))) (error \"invalid vector access\")) k))
 (defun dl-aset ((v node) (index node) (item node)) node
   (when (and (= (tag v) \"bits\") (not (or (= (tag item) \"0\") (= (tag item) \"1\")))) (error \"expected bit\"))
-  (set-at! v (dl-index v index) item) item)
+  (set-at! v (dl-index v index) (share item)) item)
 (defun dl-aref ((v node) (index node)) node (at v (dl-index v index)))
 (defun dl-elt ((v node) (index node)) node
   (if (= (tag v) \"vector\") (dl-aref v index) (dl-nth index v)))
@@ -7112,7 +7355,7 @@
     (progn (dl-require-arity indices 1 1) (dl-aref a (at indices 0)))))
 (defun dl-array-set ((a node) (indices node) (v node)) node
   (if (= (tag a) \"array\")
-    (progn (set-at! (at a 1) (dl-row-index a indices) v) v)
+    (progn (set-at! (at a 1) (dl-row-index a indices) (share v)) v)
     (progn (dl-require-arity indices 1 1) (dl-aset a (at indices 0) v))))
 (defun dl-make-list ((count node) (v node)) node
   (let ((n (integer (dl-number count))))
@@ -7151,7 +7394,7 @@
              (fold (i start stop) (xs (node \"nil\")) (dl-pair (at items (- (- stop 1) (- i start))) xs))))
           (else (fold (i start stop) (v (node (tag seq))) (dl-append v (at seq i)))))))
 (defun dl-typed-array ((dims node) (initial node) (contents node) (supplied bool) (ty str)) node
-  (let* ((len (if (and (= (tag dims) \"pair\") (not (dl-truth (at dims 1)))) (at dims 0) dims))
+  (let* ((len (if (and (= (tag dims) \"pair\") (not (dl-truth (at dims 1)))) (at dims 0) (share dims)))
          (chars (or (= ty \"character\") (= ty \"base-char\") (= ty \"standard-char\")))
          (bits (= ty \"bit\")))
     (cond
@@ -7744,11 +7987,7 @@
                  "E_USAGE: Lisp dialects support build, run, check, translate and emit-c without --shared or --verified"))
     (let* ((raw (if eval-mode (tag path) (load-source (tag path))))
            (input (if foreign (dialect-translate raw lang (= (get opts 5) "json")) raw))
-           (packed (and (not foreign) (not (found infer)) (found arm) (not (found reference)) (= op "build")
-                        (found out) (/= (tag path) (tag out)) (= (get opts 1) "no")
-                        (unsafe (native-assemble input (tag path) (tag out) (builtins) (function pack-body))))))
-      (unless packed
-        (let* ((parsed (compiler-read input opts (= op "describe")))
+           (parsed (compiler-read input opts (= op "describe")))
            (prepare (or (found infer) (and (not foreign) (not (mlx-command?)) (ri-needed? parsed))))
            (forms (if prepare (repl-prepare parsed "file" (at opts 5)) parsed))
            (src (if prepare (repl-source forms) input))
@@ -7758,6 +7997,11 @@
                           (require (not (or (= (tag arm) "yes") (found shared))) "cannot export a Metal kernel") (gpu-compile forms op opts))
                    (if (found arm) (ao-compile src forms (if eval-mode "emit-eval" op) opts)
                      (iv-dispatch src forms (cond (eval-mode "emit-eval") ((or (= op "describe") (= op "translate")) "check") ((= op "asm") "emit-c") (else op)) opts)))))
+      ; A packed encoder may publish only after the ordinary checker has
+      ; accepted this exact source, including its ownership transitions.
+      (unless (and (not foreign) (not prepare) (found arm) (not (found reference)) (= op "build")
+                   (found out) (/= (tag path) (tag out)) (= (get opts 1) "no")
+                   (unsafe (native-assemble input (tag path) (tag out) (builtins) (function pack-body))))
       (cond ((= op "translate") (print src))
             ((or (= op "check") (= op "verify")) (compiler-summary opts kernel-mode (or (= op "verify") (= (get opts 1) "safe"))))
             ((= op "describe")
@@ -7770,7 +8014,7 @@
             ((= op "build") (require (found out) "expected -o EXE")
              (publish code (tag path) (tag out)))
             ((or (= op "run") eval-mode) (run-code code (pos index)))
-            (else (error "unknown compiler command")))))))))
+            (else (error "unknown compiler command"))))))))
 ; BEGIN VALIDATION
 ; The reviewed source and the test manifest are independent inputs. Compare
 ; reader trees, so whitespace, comments and case on symbols are immaterial.
@@ -7939,7 +8183,7 @@
         (cond ((= flag "--json") (set-tag! machine "yes"))
               ((= flag "--reference") (set-tag! ref "yes"))
               ((or (= flag "--baseline") (= flag "--baseline-file") (= flag "--requirements"))
-               (let ((field (if (= flag "--requirements") spec base)))
+               (let ((field (share (if (= flag "--requirements") spec base))))
                  (require (and (not (found field)) (< (pos i) (argc)) (/= (arg (pos i)) ""))
                           "E_USAGE: expected a single value per validation option")
                  (when (= flag "--baseline") (set-tag! git "yes"))

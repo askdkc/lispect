@@ -1,4 +1,4 @@
-(let* ((tree (node "old")) (alias tree) (child (node "leaf")))
+(let* ((tree (node "old")) (alias (share tree)) (child (node "leaf")))
   (with-borrow (a tree)
     (with-borrow (b alias)
       (assert (= (tag a) (tag b)))))
@@ -6,6 +6,6 @@
     (set-tag! v "new")
     (push! v child)
     (gc)
-    (tag (at v 0))))
+    (tag v)))
   (set-tag! alias "done")
   (print (tag tree)))
