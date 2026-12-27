@@ -509,13 +509,17 @@
 ; src/code/restart.lisp RESTART-CASE. Retain each clause as a native
 ; closure and use the restart identity as its dynamic escape target.
 ; See compiler/sbcl/COPYING. A clause runs outside its own restart set.
+; Unlike the ephemeral hash-table implementation, this named, fixed-width
+; record survives FASL round trips without confusing its shape with an integer.
+(defun sn-restart-option-index ((key str)) i64
+  (cond ((= key "report") 0) ((= key "test") 1) ((= key "interactive") 2) (else -1)))
 (defun sn-restart-options ((s node) (body node)) node
-  (let ((options (ci-table 7)))
+  (let ((options (add (two "restart-options" (missing) (missing)) (missing))))
     (while (and (ci-ok s) (ci-more body)
-                (ci-has " report test interactive " (ci-kw (ci-car (at body 0)))))
-      (let ((key (ci-kw (ci-pop body))))
-        (if (and (ci-more body) (not (found (ci-get options key))))
-          (progn (ci-put options key (ci-pop body)) (progn0))
+                (>= (sn-restart-option-index (ci-kw (ci-car (at body 0)))) 0))
+      (let ((index (sn-restart-option-index (ci-kw (ci-pop body)))))
+        (if (and (ci-more body) (not (found (at options index))))
+          (set-at! options index (ci-pop body))
           (progn (ci-bad s "invalid restart option") (progn0)))))
     options))
 (defun sn-restart-clause ((s node) (env node) (clause node)) node
@@ -531,7 +535,12 @@
         (when (ci-ok s) (push! ir (sn-restart-clause s env clause)))))
       ir)))
 (defun sn-open-restart ((s node) (env node) (clause node)) node
-  (let* ((options (at clause 2)) (test (ci-get options "test"))
+  (let ((options (at clause 2)))
+    (if (or (/= (tag options) "restart-options") (/= (size options) 3))
+      (ci-error s "file-error" "invalid persisted restart options; recompile source")
+      (sn-open-valid-restart s env clause options))))
+(defun sn-open-valid-restart ((s node) (env node) (clause node) (options node)) node
+  (let* ((test (at options (sn-restart-option-index "test")))
          (predicate (if (found test) (ce-one s env test) (ci-nil)))
          (r (two "restart" (at clause 0) (ci-nil))))
     (add (add (add r (sn-closure (at clause 1) env)) predicate) options)))

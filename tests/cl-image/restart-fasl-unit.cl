@@ -1,0 +1,5 @@
+(defun fasl-restart-plain () (restart-case (invoke-restart 'retry) (retry () 42)))
+(defun fasl-restart-options (n)
+  (restart-case (if (find-restart 'accept) (invoke-restart 'accept n) :absent)
+    (accept (v) :test (lambda (condition) (declare (ignore condition)) (> n 0))
+      :report "Accept" (+ v 1))))
