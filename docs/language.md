@@ -60,13 +60,15 @@ There is no implicit truthiness, numeric promotion or implicit conversion. `nil`
 The following grammar uses brackets for optional syntax and `+` for one or more occurrences. A body evaluates its forms in order and returns the last value.
 
 ```text
-function ::= (defun name signature type clause* expression+)
+function ::= (defun name '(' (identifier | parameter)* ')' [type] clause* expression+)
 clause   ::= (requires boolean) | (ensures boolean) | (decreases integer) | (emits string)
 theorem  ::= (defthm name signature [(requires boolean)] boolean)
 macro    ::= (defmacro name (parameter-name*) backquoted-template)
 ```
 
-Source files and `eval` require function parameter and return types. In the [REPL](../README.md#interactive-work), a `defun` may mix bare parameters with typed pairs and omit its return type. The REPL uses the body, contracts and call arguments to infer a concrete signature for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types. Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
+In source files and `eval`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../README.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
+
+Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
 
 Top-level expressions run in file order after the entire file passes its front end and any required verification. There is no implicit call to `main`. A script discards top-level values. Use `print` for output. The REPL and `eval` also display each non-unit top-level result. A definition alone performs no user I/O.
 
@@ -201,6 +203,48 @@ The [self-hosted compiler](self-hosting.md) implements the following extensions.
 * `(function name)` gives an existing `defun` as a closure. `(funcall f arg ...)` evaluates the closure, then arguments in order, then invokes it. Arity and every argument type must match. Invocation of a zero-argument closure is `(funcall f)`.
 * Closure bindings are immutable. Captured nodes retain their identity, so mutations through one reference are visible through another. See [the counter example](../examples/collector.lisp). Equality is undefined on closures and nodes and rejected by the type checker.
 
+### Ownership
+
+Core Lispect checks moves while lowering typed expressions, including
+macro expansions. No flag or solver is required. Each node binding has
+its own identity. Binding it to a new name transfers the handle, as do
+inserting it with `push!` or `set-at!` and using it as a fold seed.
+The receiver stays usable. Reading a moved binding fails with `E_MOVE`.
+Immutable strings and lists remain freely reusable.
+
+```lisp
+(let* ((tree (node "root")) (child (node "item")))
+  (push! tree (share child))
+  (set-tag! child "updated")
+  (let ((next tree))
+    (print (tag (at next 0)))))  ; updated
+```
+
+`(share x)` creates another handle to the same node. Both names observe
+mutations. `(move! x)` explicitly consumes a node handle, including when
+passing it to a function. Both forms erase to the operand at runtime.
+Named calls normally borrow their arguments. Binding a direct return of
+a formal transfers the corresponding actual. Stored lambdas take their
+captured owners. Use a separate shared binding for a capture you also
+need outside the closure. A reusable closure cannot move out a captured
+handle. Calling the closure repeatedly is fine.
+
+The two arms of an `if` start with the same available bindings. A move
+on either path makes the binding unavailable at the join. A loop cannot
+consume an outer binding on a possible back-edge. Each fold step receives
+a fresh accumulator binding. Shadowed names are tracked separately.
+
+The model applies to lexical handles. Graph reads can yield other
+handles, and the tracing collector retains shared data and cycles. The
+checker does not infer arbitrary lifetime relationships through recursive
+functions, higher-order callbacks or graph traversal. See
+[the complete example](../examples/ownership.lisp).
+
+The separate Common Lisp image has shared-reference semantics. Its
+private build driver copies handles at implicit transfers to preserve
+symbol tables, environments and cycles. Explicit moves and borrow
+checks remain in effect. Core Lispect programs use the rules above.
+
 ### Nodes and iteration
 
 A `node` is a mutable label of type `str` and a growable ordered sequence of references to nodes. Children can be shared and cycles are allowed. Indices use zero-based signed integers with checked bounds. Mutation returns `unit`.
@@ -222,9 +266,43 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
   (while (< (size xs) 5)
     (invariant (<= (size xs) 5))
     (decreases (- 5 (size xs)))
-    (push! xs xs))
+    (push! xs (share xs)))
   (assert (= (size xs) 5)))
 ```
+
+### Scoped node borrows
+
+`(with-borrow (view owner) body...)` permits concurrent reads of a node
+within the single-threaded program. It prevents mutation through any
+alias during the body. `with-borrow-mut` grants the view exclusive access.
+The owner expression runs once. The last body value is returned and the
+borrow ends before control returns to the caller.
+
+```lisp
+(let* ((n (node "before")) (alias (share n)))
+  (with-borrow-mut (v n)
+    (set-tag! v "after")
+    (gc)
+    (print (tag v)))
+  (print (tag alias)))
+```
+
+The primitives `tag`, `size`, `at` and `join` can read a view directly. A mutable
+view can also be the first argument of `set-tag!`, `push!` and `set-at!`.
+Simple named helpers may accept a view if the compiler can establish
+that the parameter is used only as a compatible receiver. For example,
+`(defun rename (n label) (set-tag! n label))` accepts a mutable view.
+The compiler rejects rebinding, storing, returning or capturing a view.
+In modules with macros the compiler conservatively captures all visible
+bindings in a lambda, so create closures outside the borrow.
+
+The borrow covers that node's label and child slots. Children have their
+own identities. Accessing the same node again through a cycle obeys the
+original restriction. Conflicting accesses through aliases are rejected
+with `E_BORROW`. The checker conservatively rejects an access when a
+child, unknown argument or callback could conflict with a live borrow.
+Move the access outside the scope or use the view directly. The runtime
+also checks the actual node identity and exclusive generation.
 
 ### Strings, I/O and collection
 
@@ -243,19 +321,24 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
 | `(run-process command input)` | Run the program named by the node's tag with its child tags as arguments and text input on stdin. An empty program name selects the current executable. The result node holds the decimal exit status and two children tagged with stdout and stderr. Streams must be NUL-free. |
 | `(console operation data)` | Internal terminal operations for reading keys or lines, accessing history and writing diagnostics. Returns text. |
 | `(diagnostic-at file line json)` | Set the compiler's diagnostic location and format. Returns `unit`. |
-| `(native-build code input output)` | Compile C text to an executable, protecting the named source file from replacement. Returns `unit`. |
-| `(native-run code skip)` | Compile C text, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
+| `(unsafe (native-build code input output))` | Compile native code to an executable, protecting the named source file from replacement. Returns `unit`. |
+| `(unsafe (native-run code skip))` | Compile native code, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
 
 The runtime flushes stdout before reading input, launching a process and returning normally. Process and terminal operations are intended for trusted code. The C backend invokes Clang. They confer the host process's filesystem and execution permissions. Managed contracts accept integers, Booleans, string equality, total arithmetic and bit operations, `if`, `implies`, `length` and `endp`. Postconditions also allow `funcall`. Other user calls, effects and partial primitives are excluded. See [runtime limits](self-hosting.md#runtime-and-limits).
 
 
 ## Internal ARM64 compiler primitives
 
+Each call to `native-build`, `native-run`, `native-step` or `native-assemble`
+must be the direct operand of `unsafe`. This marker covers only that call.
+The compiler checks arguments independently, including after macro
+expansion. `--safe` rejects these calls even when marked.
+
 `native-arm64?` reports whether the running program uses the Apple silicon
 runtime. The trusted compiler uses `native-assemble` with source text,
 source and destination paths, primitive signatures and a unary integer
 lowering visitor. The native Lispect runtime returns false to request general
-translation. The optional C accelerator tries the packed fragment first. `native-step` is valid only inside
+translation. The optional C accelerator runs after frontend checks. `native-step` is valid only inside
 that visitor. These operations are internal to the compiler ABI, and carry
 the same trust requirements as `native-build`. Do not compile or execute
 untrusted projects with host access. See [ARM64](arm64.md).

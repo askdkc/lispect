@@ -21,6 +21,11 @@ WORKLOADS = [
     ("collector", "examples/collector.lisp", [], b"41\n42\n", False),
     ("common-lisp", "examples/squares.cl", [], b"(36 9223372037000250000)\n", False),
 ]
+EXTENDED = [
+    ("series", "bench/native/series.lisp", ["-512", "10000000000", "357", "1023", "7"],
+     b"-6448254905892324601\n", False),
+    ("list", "bench/native/list.lisp", ["500000"], b"124999750000\n", False),
+]
 
 
 def digest(path):
@@ -59,7 +64,7 @@ def compare(options):
     report = dict(platform=platform.platform(), runs=options.runs, max_slowdown=options.max_slowdown,
                   compilers={k: digest(v) for k, v in compilers.items()}, workloads={})
     with tempfile.TemporaryDirectory() as work:
-        for name, source, args, expected, verified in WORKLOADS:
+        for name, source, args, expected, verified in WORKLOADS + (EXTENDED if options.extended else []):
             exe = {k: Path(work) / k for k in compilers}
             flags = ["--arm64"] + (["--verified"] if verified else [])
             for k, compiler in compilers.items():
@@ -89,6 +94,7 @@ if __name__ == "__main__":
     parser.add_argument("before", type=Path)
     parser.add_argument("after", type=Path)
     parser.add_argument("--runs", type=int, default=40)
+    parser.add_argument("--extended", action="store_true", help="include long series and list allocation")
     parser.add_argument("--max-slowdown", type=float, default=.05)
     opts = parser.parse_args()
     if opts.runs < 2 or not math.isfinite(opts.max_slowdown) or opts.max_slowdown < 0:

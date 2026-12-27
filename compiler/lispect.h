@@ -25,10 +25,10 @@ typedef struct {
 typedef V (*Code)(V, V *);
 struct Object {
     Object *next, *gray;
-    bool marked;
+    bool marked, fixed;
     size_t bytes, len, capacity, textlen;
     V label, *items;
-    Code code;
+    union { Code code; int64_t head, loan; };
 #ifdef LISPECT_MLX
     void *payload;
     void (*release)(void *);
@@ -150,7 +150,8 @@ static V p_gc(void) {
 #ifdef LISPECT_MLX
             if (o->release) o->release(o->payload);
 #endif
-            free(o->items);
+            if (!o->fixed)
+                free(o->items);
             free(o);
         }
     }
@@ -186,23 +187,50 @@ static V p_node(V label) {
     o->label = label;
     return ref(o);
 }
-static V p_same(V a, V b) { return num(a.o == b.o); }
-static V p_tag(V x) { return x.o->label; }
-static V p_retag(V x, V label) {
-    x.o->label = label;
+static int64_t generation;
+static Object *node_access(V v, bool write) {
+    int64_t loan = v.o->loan;
+    if ((loan > 0 && write) || ((loan < 0 || v.n) && v.n != loan))
+        die("E_BORROW: conflicting or expired node access");
+    return v.o;
+}
+static V p_shared(V v) {
+    Object *o = node_access(v, false);
+    if (o->loan < 0 || o->loan == INT64_MAX) die("E_BORROW: invalid shared borrow");
+    ++o->loan;
+    return ref(o);
+}
+static V p_exclusive(V v) {
+    Object *o = node_access(v, true);
+    if (o->loan || generation == INT64_MIN) die("E_BORROW: invalid exclusive borrow");
+    v.n = o->loan = --generation;
+    return v;
+}
+static V p_unborrow(V v) {
+    Object *o = node_access(v, false);
+    if (!o->loan) die("E_BORROW: inactive borrow");
+    o->loan = o->loan < 0 ? 0 : o->loan - 1;
     return num(0);
 }
-static V p_size(V x) { return num(x.o->len); }
+static V p_same(V a, V b) { return num(a.o == b.o); }
+static V p_tag(V x) { return node_access(x, false)->label; }
+static V p_retag(V x, V label) {
+    node_access(x, true)->label = label;
+    return num(0);
+}
+static V p_size(V x) { return num(node_access(x, false)->len); }
 static V p_at(V x, V i) {
-    if ((uint64_t)i.n >= x.o->len)
+    if ((uint64_t)i.n >= node_access(x, false)->len)
         die("node index out of range");
     return x.o->items[i.n];
 }
 static V p_push(V x, V v) {
-    Object *o = x.o;
+    Object *o = node_access(x, true);
     if (o->len == o->capacity) {
+        if (o->fixed)
+            die("cannot grow fixed object");
         size_t cap = o->capacity ? o->capacity * 2 : 4;
-        if (cap <= o->capacity || cap > SIZE_MAX / sizeof(V))
+        if (cap <= o->capacity || cap > (SIZE_MAX - sizeof(Object)) / sizeof(V))
             die("node too large");
         V *a = (V *)realloc(o->items, cap * sizeof(V));
         if (!a)
@@ -217,34 +245,47 @@ static V p_push(V x, V v) {
     return num(0);
 }
 static V p_set(V x, V i, V v) {
+    node_access(x, true);
     p_at(x, i);
     x.o->items[i.n] = v;
     return num(0);
 }
+// A fixed vector shares the lifetime of its owner. No realloc or separate
+// free is permitted, including for the empty environment of a named function.
+static Object *fixed_object(size_t n) {
+    if (n > (SIZE_MAX - sizeof(Object)) / sizeof(V))
+        die("object too large");
+    Object *o = alloc_obj(n * sizeof(V));
+    o->textlen = 0;
+    o->fixed = true;
+    o->items = (V *)(void *)o->data;
+    o->len = o->capacity = n;
+    return o;
+}
 static V closure(Code code, size_t n, V *items) {
-    Object *o = alloc_obj(0);
+    Object *o = fixed_object(n);
     o->code = code;
-    for (size_t i = 0; i < n; i++)
-        p_push(ref(o), items[i]);
+    if (n)
+        memcpy(o->items, items, n * sizeof(V));
     return ref(o);
 }
 static V p_cons(V head, V tail) {
     Object *o = alloc_obj(0);
     V v = ref(o);
-    v.n = tail.n + 1;
-    p_push(v, head);
-    p_push(v, tail);
+    v.n = (int64_t)((uint64_t)tail.n + 1);
+    o->head = head.n;
+    o->label = tail;  // The only outgoing edge, already scanned by p_gc.
     return v;
 }
 static V p_car(V v) {
     if (!v.o)
         die("car of empty list");
-    return v.o->items[0];
+    return num(v.o->head);
 }
 static V p_cdr(V v) {
     if (!v.o)
         die("cdr of empty list");
-    return v.o->items[1];
+    return v.o->label;
 }
 static V p_endp(V v) { return num(!v.o); }
 static V p_length(V v) { return num(v.n); }
@@ -282,8 +323,27 @@ static V p_cat(V a, V b) {
     memcpy(o->data + n, str(b), m);
     return ref(o);
 }
+// Compiler-only service. The seed can be aliased. Every subsequent
+// accumulator is private to this fold and stays rooted across allocation.
+static V p_append(V a, V b, V i, V lo) {
+    size_t n = p_bytes(a).n, m = p_bytes(b).n;
+    const size_t limit = INT64_MAX - sizeof(Object) - 1;
+    if (n > limit || m > limit - n)
+        die("string too large");
+    size_t len = n + m;
+    Object *o = a.o;
+    if (i.n == lo.n || !o || len >= o->bytes - sizeof(Object)) {
+        size_t cap = len < 64 ? 64 : len > limit / 2 ? len : 2 * len;
+        o = alloc_obj(cap + 1);
+        memcpy(o->data, str(a), n);
+    }
+    memcpy(o->data + n, str(b), m);
+    o->data[len] = 0;
+    o->textlen = len;
+    return ref(o);
+}
 static V p_join(V x, V sep) {
-    Object *o = x.o;
+    Object *o = node_access(x, false);
     size_t k = strlen(str(sep)), n = 0;
     for (size_t i = 0; i < o->len; i++) {
         size_t len = strlen(str(p_tag(o->items[i])));

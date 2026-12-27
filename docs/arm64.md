@@ -70,6 +70,14 @@ changes. They postdate the 0.10.0 release.
   computes pairs of consecutive results for the pure recurrence
   `f(n) = op(f(n-1), f(n-2))` with a constant threshold and an identity
   or constant base case. It keeps the original depth and frame checks.
+* **Arithmetic series.** For a total step equivalent to `acc + a*i + b`,
+  the scalar encoder can sum a range in constant time. It checks the
+  dependency graph for a single positive use of the carry and permits
+  scaling by loop invariants. For `lo < hi`, let `n = hi - lo` as an
+  unsigned word. The sum of indices is `n*lo + floor(n/2)*(n-1+(n&1))`
+  modulo 2⁶⁴. Halving before multiplying preserves the result across
+  overflow. Empty ranges keep the seed. Nonlinear steps, effects and
+  partial reads keep their existing paths.
 * **SIMD.** An additive reduction can use four independent groups of four
   32-bit lanes when the contribution is known to be zero-extended. The
   encoder distinguishes operations preserving only the low word from
@@ -85,16 +93,47 @@ changes. They postdate the 0.10.0 release.
 
 The ordinary lowering is retained for unsupported expressions and register
 pressure. The translation checker validates the corresponding C and the
-solver checks the projection. The machine instructions, register allocation
+solver checks the projection. The [arithmetic laws](../proof/semantics.lisp)
+check the empty, even and odd cases of the series recurrence over 64-bit
+words. The machine instructions, register allocation
 and recurrence rule are tested by differential execution, outside the scope
-of these proofs. Run `make test-arm64` with Z3 installed to exercise both
+of these proofs. Run `make test-arm64` with Z3 and `timeout` installed to exercise both
 paths. Use `make sync-arm64-opt` after editing the standalone optimizer.
+
+### Text processing
+
+In a macro-free module, a string fold with a single `(cat acc suffix)`
+step can reuse its accumulator if the suffix never mentions `acc`. The
+first iteration copies the seed, preserving references that may exist
+outside the loop. Growth allocates a larger traced object and copies the
+prefix. The compiler and the independent C translation checker both check
+the source shape. Ineligible loops retain ordinary immutable concatenation.
+
+The optimized ARM64 encoder also recognizes a complete traversal from zero
+to `(bytes text)` starting with an empty string. It evaluates an eligible
+pure step for all 256 possible byte values. Each case must preserve the
+prefix and either skip a byte, copy it, or append at most 255 known bytes.
+The evaluator handles single bindings, branches, comparisons, Boolean
+operators, simple integer arithmetic, masks, shifts and checked slices of
+constant strings. Unsupported expressions keep the ordinary loop.
+The encoder builds a 256-entry substitution table. The runtime sizes the result once
+and checks remaining capacity during the copy. See the
+[HTML](../bench/native/escape-html.lisp) and
+[JSON](../bench/native/escape-json.lisp), [percent encoding](../bench/native/percent-encode.lisp)
+and [TSV to CSV](../bench/native/report-csv.lisp) examples. The reference encoder
+retains the per-byte loop. The table and copy instructions are covered by
+execution tests, outside the Z3 proofs.
+
+Rebuild the runtime with `make bootstrap` before using these compiler
+changes. The current ARM64 service vector includes the new string and
+borrow operations.
 
 ### Optional packed compiler
 
 Use `make packed` to build `target/packed/lispect` and `make test-packed`
-to exercise the separate C accelerator. Its fast path bypasses the numeric
-optimizer described above. The packed path
+to exercise the separate C accelerator. Before publishing packed code,
+the compiler runs ordinary typed lowering and ownership checks on the
+same source. This increases compilation time. The packed path
 tokenizes the source into a flat array. Each group records its end index,
 so skipping a subtree takes one lookup. Symbols are interned only for the
 duration of this compilation. After all function signatures are available,

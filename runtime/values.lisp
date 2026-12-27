@@ -15,9 +15,32 @@
 (defun p_cat ((d i64) (a i64) (b i64)) i64
   (let* ((n (length_of a)) (m (length_of b)) (o (allocate (+ 1 (+ n m)))) (p (+ o 96)))
     (sys_memcpy p (text a) n) (sys_memcpy (+ p n) (text b) m) (ref_out d o)))
-(defun label_at ((a i64) (i i64)) i64 (+ (obj (child a i)) 56))
+; Only the checked fold lowering calls this service. Copy the shared seed
+; on the first trip. Subsequently only the accumulator owns this buffer.
+; Never realloc an object linked into the heap or its traced root slots.
+(defun p_append ((d i64) (a i64) (b i64) (i i64) (lo i64)) i64
+  (let* ((n (length_of a)) (m (length_of b)) (limit 9223372036854775710))
+    (when (> m (- limit n)) (die (addr "string too large")))
+    (let* ((len (+ n m)) (old (obj a))
+           (reuse (and (/= (ld i) (ld lo)) (/= old 0) (<= len (- (field old 24) 97))))
+           (cap (cond ((< len 64) 64) ((> len (shr limit 1)) len) (else (* len 2))))
+           (o (if reuse old (allocate (+ cap 1)))) (p (+ o 96)))
+      (unless reuse (sys_memcpy p (text a) n))
+      (sys_memcpy (+ p n) (text b) m) (st8 (+ p len) 0)
+      (st (+ o 48) len) (ref_out d o))))
+; The encoder supplies 256 immutable descriptors indexed by unsigned
+; bytes. Each input contributes at most 255 bytes. Size before allocating
+; so even a dense substitution needs only one managed output object.
+(defun p_mapbytes ((d i64) (src i64) (table i64)) i64
+  (let* ((n (length_of src)) (p (text src)))
+    (when (> n 36170086419038336) (die (addr "string too large")))
+    (let* ((len (mapped_size p n table)) (o (allocate (+ len 1))))
+      (when (/= (mapped_copy p n table (+ o 96) len) 0)
+        (die (addr "inconsistent byte substitution length")))
+      (ref_out d o))))
+(defun label_at ((a i64) (i i64)) i64 (+ (node_access (child a i) false) 56))
 (defun p_join ((d i64) (a i64) (sep i64)) i64
-  (let* ((k (length_of sep)) (n (field (obj a) 32))
+  (let* ((k (length_of sep)) (n (field (node_access a false) 32))
          (total (fold (i 0 n) (sum 0)
                   (let* ((len (length_of (label_at a i))))
                     (when (> sum (- (- 9223372036854775710 len) k)) (die (addr "string too large")))

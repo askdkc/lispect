@@ -325,6 +325,46 @@
     (ao-rr f 2432696320 2 (ao-reg root) 0)
     (arm-word f 2432697344) (arm-word f 3942711327)
     (ao-jump f (arm-pc f) start 1409286155)))
+; A series step must be carry + a*i + b in the ring of i64 residues.
+; Check the scheduled DAG once. The carry must enter exactly once with
+; positive sign. Only an invariant may scale an index-dependent value.
+(defun ao-series? ((seq node) (root node)) bool
+  (and (/= (logand (ao-deps root) 2) 0)
+    (fold (i 0 (size seq)) (ok true)
+      (let* ((v (at seq i)) (op (tag v)))
+        (and ok
+          (cond ((or (= (ao-deps v) 0) (= op "index") (= op "carry")) true)
+                ((or (= op "+") (= op "-"))
+                 (or (= (logand (ao-deps (ao-arg v 1)) 2) 0)
+                     (and (= op "+") (= (logand (ao-deps (ao-arg v 0)) 2) 0))))
+                ((= op "*")
+                 (and (= (ao-deps v) 1)
+                      (or (= (ao-deps (ao-arg v 0)) 0) (= (ao-deps (ao-arg v 1)) 0))))
+                (else false)))))))
+; Dependent registers contain sums over the range. Lift an invariant to
+; n copies only at additive edges. In a product it stays a scalar factor.
+(defun ao-series-arg ((f node) (v node)) i64
+  (if (= (ao-deps v) 0)
+    (progn (ao-rr f (ao-op "*") 16 (ao-reg v) 3) 16)
+    (ao-reg v)))
+(defun ao-series ((f node) (seq node) (root node)) unit
+  ; The signed nonempty guard has already run. n=hi-lo is unsigned and
+  ; can reach 2^64-1. Halve the even factor BEFORE multiplying, so the
+  ; triangular number loses no high bit when the product wraps.
+  (ao-rr f (ao-op "-") 3 1 0) ; n
+  (arm-word f 3544317028) ; lsr x4,x3,#1
+  (arm-word f 2453667941) ; and x5,x3,#1
+  (arm-word f 3506439270) ; sub x6,x3,#1
+  (ao-rr f (ao-op "+") 6 6 5)
+  (ao-rr f (ao-op "*") 0 0 3)
+  (arm-word f 2600861824) ; madd x0,x4,x6,x0 = sum of indices
+  (each seq (lambda ((v node)) unit
+    (if (and (/= (ao-deps v) 0) (or (= (tag v) "+") (= (tag v) "-")))
+      (ao-rr f (ao-op (tag v)) (ao-reg v)
+             (ao-series-arg f (ao-arg v 0)) (ao-series-arg f (ao-arg v 1)))
+      (ao-scalar f v))))
+  (arm-add f 2 (ao-reg root) 0)
+  (arm-add f 0 1 0))
 (defun ao-enabled ((f node)) bool
   (and (arm? f) (> (size (at (at f 0) 6)) 2)))
 (defun ao-sum ((v node)) node
@@ -382,12 +422,13 @@
     (when (found seq)
       (let* ((code (at f 3)) (prefix (node (tag code))))
         (fold (i 0 begin) (k 0) (push! prefix (at code i)) 0)
-        (set-at! f 3 prefix)
+        (set-at! f 3 (share prefix))
         (arm-mem f true 0 (tag idx)) (arm-mem f true 1 (tag hi)) (arm-mem f true 2 (tag acc))
         (arm-word f 3942711327)
         (let ((skip (arm-hole f)))
           (cond ((/= bits "") (ao-rows f seq root bits))
                 (vector (ao-vector-loop f seq root interval))
+                ((ao-series? seq root) (ao-series f seq root))
                 (else (ao-scalar-loop f seq root)))
           (arm-mem f false 0 (tag idx)) (arm-mem f false 2 (tag acc))
           (ao-jump f skip (arm-pc f) 1409286154))
@@ -396,13 +437,147 @@
             (when (>= (pos fix) begin) (move fix (+ delta (pos fix))))))
           (fold (i begin (size code)) (k 0) (push! prefix (at code i)) 0)
           (progn0))))))
+; A complete byte traversal has only 256 possible inputs to a pure
+; character-wise step. Specialize each of them before emitting anything.
+; The abstract values "acc" and "copy" stand for the previous prefix
+; and the current byte. Neither can be observed as an ordinary string.
+; Context: source name, index name, accumulator name, byte, local bindings.
+(defun ao-byte-test ((op str) (a i64) (b i64)) bool
+  (cond ((= op "=") (= a b)) ((= op "/=") (/= a b))
+        ((= op "<") (< a b)) ((= op "<=") (<= a b))
+        ((= op ">") (> a b)) (else (>= a b))))
+(defun ao-byte-binary ((op str) (a node) (b node)) node
+  (cond
+    ((= op "cat")
+     (cond ((and (= (tag a) "acc") (or (= (tag b) "copy") (= (tag b) "str")))
+            (one "append" b))
+           ((and (= (tag a) "str") (= (tag b) "str")
+                 (<= (+ (bytes (get a 0)) (bytes (get b 0))) 255))
+            (one "str" (node (cat (get a 0) (get b 0)))))
+           (else (missing))))
+    ((and (= (tag a) "int") (= (tag b) "int"))
+     (let ((l (pos (at a 0))) (r (pos (at b 0))))
+       (cond ((or (= op "=") (= op "/=") (iv-compare? op))
+              (node (if (ao-byte-test op l r) "true" "false")))
+             ((= op "+") (one "int" (iv-num (+ l r))))
+             ((= op "-") (one "int" (iv-num (- l r))))
+             ((= op "shr") (one "int" (iv-num (shr l r))))
+             ((= op "logand") (one "int" (iv-num (logand l r))))
+             (else (missing)))))
+    (else (missing))))
+(defun ao-byte-slice ((c node) (x node)) node
+  (cond ((and (= (get x 1) (get c 0)) (= (get x 2) (get c 1))
+              (iv-arity (at x 3) "+" 2) (= (get (at x 3) 1) (get c 1))
+              (= (get (at x 3) 2) "1")) (node "copy"))
+        (else
+         (let ((s (ao-byte-eval c (at x 1))) (i (ao-byte-eval c (at x 2))) (j (ao-byte-eval c (at x 3))))
+           (if (and (= (tag s) "str") (= (tag i) "int") (= (tag j) "int"))
+             (let ((lo (pos (at i 0))) (hi (pos (at j 0))))
+               (if (and (>= lo 0) (>= hi lo) (<= hi (bytes (get s 0))) (<= (- hi lo) 255))
+                 (one "str" (node (slice (get s 0) lo hi))) (missing)))
+             (missing))))))
+(defun ao-byte-eval ((c node) (x node)) node
+  (let ((op (head x)) (s (tag x)))
+    (cond
+      ((= s "\"") (one "str" (at x 0)))
+      ((integer? s) (one "int" x))
+      ((= s (get c 2)) (node "acc"))
+      ((not (group? x))
+       (let ((b (lookup (at c 4) s))) (if (found b) (at b 0) (missing))))
+      ((and (iv-arity x "byte-at" 2) (= (get x 1) (get c 0)) (= (get x 2) (get c 1)))
+       (one "int" (at c 3)))
+      ((iv-arity x "slice" 3) (ao-byte-slice c x))
+      ((and (or (= op "let") (= op "let*")) (= (size x) 3)
+            (group? (at x 1)) (= (size (at x 1)) 1))
+       (let* ((pair (at (at x 1) 0)) (key (head pair)))
+         (if (and (= (size pair) 2) (/= key (get c 0)) (/= key (get c 1)) (/= key (get c 2)))
+           (let ((v (ao-byte-eval c (at pair 1))) (inner (copy c)))
+             (if (found v)
+               (progn (set-at! inner 4 (add (copy (at c 4)) (one key v)))
+                      (ao-byte-eval inner (at x 2)))
+               (missing)))
+           (missing))))
+      ((iv-arity x "if" 3)
+       (let ((test (tag (ao-byte-eval c (at x 1)))))
+         (cond ((= test "true") (ao-byte-eval c (at x 2)))
+               ((= test "false") (ao-byte-eval c (at x 3)))
+               (else (missing)))))
+      ((= op "cond")
+       (let ((choice (node "pending")))
+         (fold (i 1 (size x)) (k 0)
+           (when (= (tag choice) "pending")
+             (let ((row (at x i)))
+               (if (/= (size row) 2) (set-tag! choice "invalid")
+                 (let ((test (if (and (= i (- (size x) 1)) (= (head row) "else")) "true"
+                               (tag (ao-byte-eval c (at row 0))))))
+                   (cond ((= test "true") (push! choice (at row 1)) (set-tag! choice "chosen"))
+                         ((/= test "false") (set-tag! choice "invalid"))
+                         (else (progn0))))))) 0)
+         (if (= (tag choice) "chosen") (ao-byte-eval c (at choice 0)) (missing))))
+      ((or (= op "and") (= op "or"))
+       (let ((continue (if (= op "and") "true" "false")))
+         (fold (i 1 (size x)) (v (node continue))
+           (if (= (tag v) continue) (ao-byte-eval c (at x i)) v))))
+      ((iv-arity x "not" 1)
+       (let ((test (tag (ao-byte-eval c (at x 1)))))
+         (cond ((= test "true") (node "false")) ((= test "false") (node "true")) (else (missing)))))
+      ((= (size x) 3) (ao-byte-binary op (ao-byte-eval c (at x 1)) (ao-byte-eval c (at x 2))))
+      (else (missing)))))
+(defun ao-byte-rules ((body node) (src str) (idx str) (acc str)) node
+  (let ((rules (node "rules")) (c (two "" (node src) (node idx))))
+    (put c acc) (put c "0") (push! c (node ""))
+    (if (and (iv-fits body (node "512"))
+          (fold (i 0 256) (ok true)
+            (and ok
+              (progn (move (at c 3) i)
+                (let ((v (ao-byte-eval c body)))
+                  (cond ((= (tag v) "acc") (push! rules (one (decimal i) (node ""))) true)
+                        ((/= (tag v) "append") false)
+                        ((= (get v 0) "copy") true)
+                        ((<= (bytes (get (at v 0) 0)) 255)
+                         (push! rules (one (decimal i) (at (at v 0) 0))) true)
+                        (else false)))))))
+      rules (missing))))
+; Pass a read-only table in the code section. Entry zero means identity,
+; otherwise the upper 24 bits are the byte offset and the low byte is
+; the replacement length. The table and data occupy at most 66560 bytes.
+(defun ao-byte-table ((f node) (rules node) (src node) (acc node)) unit
+  (let ((data (node "")) (offset (node "1024")))
+    (arm-addr f 0 (tag acc)) (arm-addr f 1 (tag src))
+    (arm-word f 268435522) ; adr x2, .+8
+    (let ((skip (arm-hole f)))
+      (fold (j 0 256) (k 0)
+        (let ((row (lookup rules (decimal j))))
+          (if (found row)
+            (let ((n (bytes (get row 0))))
+              (arm-word f (+ (shl (pos offset) 8) n))
+              (move offset (+ (pos offset) n)) (push! data (at row 0)))
+            (arm-word f 0)) 0))
+      (let ((s (join data "")))
+        (fold (j 0 (/ (+ (bytes s) 3) 4)) (k 0)
+          (arm-word f (fold (b 0 4) (w 0)
+            (let ((v (peek s (+ (* j 4) b)))) (if (< v 0) w (+ w (shl v (* 8 b))))))) 0))
+      (arm-here f skip))
+    (arm-service f (- (size (at (at (at f 0) 6) 0)) 1))))
+(defun ao-byte-fold ((f node) (x node) (start i64) (i node) (hi node) (acc node)) unit
+  (let ((range (at x 1)) (seed (at x 2)))
+    (when (and (= (size x) (+ 1 start)) (= (size (at (at f 0) 4)) 0)
+               (= (get range 1) "0") (iv-arity (at range 2) "bytes" 1)
+               (= (get seed 1) "\"") (= (get (at seed 1) 0) ""))
+      (let* ((src (get (at range 2) 1)) (binding (lookup (scope f) src)))
+        (when (and (found binding) (= (get (at binding 0) 0) "str")
+                   (/= src (head range)) (/= src (head seed)))
+          (let ((rules (ao-byte-rules (at x start) src (head range) (head seed))))
+            (when (found rules)
+              (ao-byte-table f rules (at binding 0) acc)
+              (arm-copy f i hi))))))))
 (defun ao-fold ((f node) (step node) (idx node) (hi node) (acc node) (begin i64)) unit
   (let* ((mode (at (at (at f 0) 6) 2))
          (interval (and (> (size mode) 0) (same-node? step (at mode 0))))
          (c (add (two "240" (node "") f) (node (if interval "interval" "scalar"))))
          (rows (and interval (= (get mode 1) "3")))
          (env (node "")))
-    (when rows (push! c step))
+    (when rows (push! c (share step)))
     (each (scope f) (lambda ((b node)) unit
       (let ((v (at b 0)))
         (push! env (one (tag b)
@@ -412,7 +587,7 @@
                 (else (missing))))))))
     (let* ((v (ao-expr c env step 0)) (term (ao-sum v)))
       (when (and (> (pos c) 0) (found v))
-        (if (and (found term) (or interval (= (ao-width term) 2)))
+        (if (and (found term) (or interval (and (/= (ao-deps term) 0) (= (ao-width term) 2))))
           (ao-prefix f begin idx hi acc term interval true (if rows (get (lookup (scope f) "u0") 0) ""))
           (unless interval (ao-prefix f begin idx hi acc v false false "")))))))
 
@@ -425,7 +600,7 @@
 (defun ao-pair-code ((f node) (limit i64) (base str) (op str)) unit
   (let* ((list (at (at (at f 0) 6) 1)) (fn (at (at list (- (size list) 1)) 0))
          (code (node (tag (at f 3)))))
-    (set-at! f 3 code) (set-at! fn 0 code) (set-at! fn 1 (node ""))
+    (set-at! f 3 (share code)) (set-at! fn 0 code) (set-at! fn 1 (node ""))
     ; x19 = result address, x20 = service vector. Private helper returns
     ; f(n), f(n-1) in x0,x1. Only the public ABI writes a managed value.
     ; Save x19/x20 and the frame record. Load n from the first V slot.

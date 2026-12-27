@@ -51,7 +51,7 @@
        (let* ((out (one "(" (node op)))
               (ok (fold (i 1 (size x)) (ok true)
                      (let ((v (iv-expand (at x i) env false)))
-                       (push! out v) (and ok (found v))))))
+                       (push! out (share v)) (and ok (found v))))))
          (if ok out (missing))))
       (else (missing)))))
 
@@ -86,7 +86,7 @@
        (let* ((out (one "(" (node op)))
               (ok (fold (i 1 (size x)) (ok true)
                     (let ((v (iv-coordinate (at x i) rank)))
-                      (push! out v) (and ok (found v))))))
+                      (push! out (share v)) (and ok (found v))))))
          (if ok out (missing))))
       (else (missing)))))
 
@@ -132,7 +132,7 @@
   (cond ((= (tag x) "z") (iv-num 0))
         ((and (= (size x) 3) (or (= (head x) "+") (= (head x) "-")))
          (let* ((a (at x 1)) (b (at x 2)) (left (mentions? a "z"))
-                (rest (if left b a)) (c (iv-center (if left a b))))
+                (rest (share (if left b a))) (c (iv-center (if left a b))))
            (if (and (found c) (not (mentions? rest "z")))
              (cond ((= (head x) "+") (iv-minus c rest))
                    (left (iv-plus c rest))
@@ -439,7 +439,7 @@
     (fold (i 0 (size params)) (n 0)
       (push! ps (add (two "(" (node (iv-var i)) (node "i32")) (iv-num (iv-minimum i))))
       (push! (at ps i) (iv-num (iv-maximum i))) 0)
-    (push! kernel ps)
+    (push! kernel (share ps))
     (push! kernel (two "(" (node "sum") (node "i32")))
     (push! kernel (two "(" (node "grid") (iv-offset rank)))
     (push! kernel (two "(" (node "ensures")
@@ -482,7 +482,7 @@
     (missing)))
 (defun iv-queries ((plan node)) str (cat (join (iv-proofs plan) "\n") "\n"))
 (defun iv-authorized ((proofs str)) bool
-  (let* ((expected (fold (i 0 9) (s "") (cat s "sat\nunsat\n"))))
+  (let* ((expected (join (fold (i 0 9) (s (node "")) (add s (node "sat\nunsat\n"))) "")))
     (= (probe-z3 proofs) expected)))
 (defun iv-dispatch ((src str) (forms node) (op str) (opts node)) str
   (let* ((ordinary (compile-file src forms op opts))

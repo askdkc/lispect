@@ -1,0 +1,63 @@
+{
+  "platform": "macOS-27.3.1-arm64-arm-64bit",
+  "runs": 5,
+  "warmups": 1,
+  "compilers": {
+    "before": "fc1efeb6d7f63dbc7ea0ea6ae16a7efeeffb60769da22d9c090408b780e81183",
+    "after": "fa36ebafdf554377a6d52e976be644d31a5d644f3fb1da109b7cce4c888588fe"
+  },
+  "escape-html": {
+    "file": "compiler/lispect.lisp",
+    "bytes": 468855,
+    "sha256": "f0a5023d2c9cc499d5316aeade21a3e3b03d608bb4a256373540dda9633c93a3",
+    "output_bytes": 471251,
+    "samples_ms": {
+      "before": [
+        3442.11025,
+        3430.508292,
+        3489.204,
+        3430.19325,
+        3547.535625
+      ],
+      "after": [
+        3.61075,
+        4.393792,
+        2.926167,
+        7.94725,
+        4.20375
+      ]
+    },
+    "median_ms": {
+      "before": 3442.11025,
+      "after": 4.20375
+    },
+    "speedup": 818.8189711567053
+  },
+  "escape-json": {
+    "file": "bench/sbcl/ansi.tsv",
+    "bytes": 711217,
+    "sha256": "01e5fc22028ba9d3bd6d8959bcc6c99ce6c29f26e01faebccf30c2e240ef3824",
+    "output_bytes": 799035,
+    "samples_ms": {
+      "before": [
+        8573.11475,
+        8912.958166,
+        8443.747083,
+        8537.12125,
+        9002.990667
+      ],
+      "after": [
+        4.833083,
+        6.48325,
+        6.873667,
+        9.72925,
+        5.309459
+      ]
+    },
+    "median_ms": {
+      "before": 8573.11475,
+      "after": 6.48325
+    },
+    "speedup": 1322.3483206725023
+  }
+}

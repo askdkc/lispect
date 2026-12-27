@@ -31,6 +31,32 @@ lispect build --verified double.lisp -o double
 
 `verify` checks the typed program without running the script. `run --verified` and `build --verified` require a successful proof before execution and native compilation respectively. A file containing a `defthm` triggers this check automatically on execution or compilation. The verifier examines functions even when the script never calls them. Use `lispect --json verify double.lisp` for a machine-readable result.
 
+## Safe mode
+
+For core Lispect programs, `check --safe`, `build --safe` and `run --safe`
+require whole-file verification, including bounds checks for lists, nodes
+and strings. Runtime checks stay enabled. A solver failure or unsupported
+proof stops the build. Missing function types are inferred first.
+For example, `(defun head (xs) (car xs))` needs a precondition
+such as `(requires (not (endp xs)))` even if all current callers pass
+nonempty lists.
+
+Safe mode excludes `native-*` primitives, `run-process`, `console`,
+`diagnostic-at`, `z3-query` and `probe-z3`. This applies to expanded macros,
+unused functions and unreachable code. The compiler itself still uses
+Z3. Files can still read data and write output, so run only trusted
+programs. The mode provides no OS sandbox, resource isolation or proof
+of the compiler, allocator, garbage collector or generated machine code.
+
+The default frontend checks lexical moves, branch joins, loop back-edges
+and the lifetime and permitted uses of each
+[borrowed view](language.md#scoped-node-borrows). Verification additionally
+requires proof that potentially conflicting accesses through other names
+refer to distinct nodes, including across function calls. A `join` could
+read an arbitrary child's label, so the verifier conservatively rejects
+it during an exclusive borrow. Static errors can precede a solver query.
+The ordinary runtime checks actual reads.
+
 ## Reading a failed proof
 
 Consider this plausible claim.

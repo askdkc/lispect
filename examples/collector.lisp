@@ -8,7 +8,7 @@
 
 (defun garbage () unit
   (let* ((a (node "a")) (b (node "b")))
-    (push! a b)
+    (push! a (share b))
     (push! b a)))
 
 (let ((next (counter 40)))

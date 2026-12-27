@@ -13,7 +13,14 @@
          (link (pair_command driver "build" dir)))
     (push! mkdir (node dir)) (checked mkdir "")
     (push! compile (node "-")) (push! compile (node "-o")) (push! compile (node driver))
-    (checked compile driver_source)
+    ; The bundled seed predates unsafe and share. Adapt only the trusted
+    ; bootstrap driver for that seed. Never change the compiler input.
+    (let* ((probe (run-process (pair_command host "check" "-") "(unsafe (native-step 0 0 0))"))
+           (sharing (run-process (pair_command host "check" "-") "(share (node \"\"))"))
+           (driver (if (= (tag sharing) "0") driver_source
+                     (cat "(defmacro share (v) `,v)\n" driver_source))))
+      (checked compile (if (= (tag probe) "0") driver
+                        (cat "(defmacro unsafe (op) `,op)\n" driver))))
     (push! link (node "compiler/lispect.lisp"))
     (checked link "")
     (cat dir "/first")))

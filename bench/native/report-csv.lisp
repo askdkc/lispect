@@ -1,0 +1,13 @@
+; Convert the LF-terminated, unquoted ANSI TSV report to fully quoted CSV.
+(defun csv-body (text)
+  (fold (i 0 (bytes text)) (out "")
+    (let ((b (byte-at text i)))
+      (cond ((= b 9) (cat out "\",\""))
+            ((= b 10) (cat out "\"\r\n\""))
+            ((= b 34) (cat out "\"\""))
+            (else (cat out (slice text i (+ i 1))))))))
+(let* ((s (read-file (arg 0))) (end (- (bytes s) 1)))
+  (assert (and (>= end 0) (= (byte-at s end) 10)))
+  (write "\"")
+  (write (csv-body (slice s 0 end)))
+  (write "\"\r\n"))

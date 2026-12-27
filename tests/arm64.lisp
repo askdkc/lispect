@@ -56,8 +56,54 @@
           (t-equal (a-ok "./raw" args "") answer)
           (t-equal (a-ok "./projected" args "") answer))))))
 (defun a-numeric () unit
+  (t-section "byte substitutions, empty input, UTF-8 and fallbacks")
+  (when (= (a-mode) "general")
+    (a-differential "
+      (defun replace ((s str)) str
+        (fold (i 0 (bytes s)) (out \"\")
+          (cat out (let ((b (byte-at s i)))
+                     (cond ((= b 65) \"日本\") ((= b 66) \"\") ((= b 67) \"&amp;\")
+                           (else (slice s i (+ i 1))))))))
+      (print (replace \"\")) (print (replace \"ABCC-東京-AB\")) (print (replace \"BBB\"))")
+    (a-differential "
+      (let ((s \"aba\"))
+        (print (fold (i 0 (bytes s)) (out \"\")
+           (cat out (let ((b (byte-at s i)))
+             (cond ((= b 97) \"first\") ((= b 97) \"duplicate\") (else (slice s i (+ i 1)))))))))")
+    (a-differential "
+      (let ((s \"abc-0123-é\")) (print
+        (fold (i 0 (bytes s)) (out \"\")
+          (let ((b (byte-at s i)))
+            (if (and (<= 48 b) (< b 58)) out (cat out (slice s i (+ i 1))))))))")
+    (a-pair "
+      (let ((s \"abc\")) (print (fold (i 0 (bytes s)) (out \"\")
+        (cat out (if (= (byte-at s i) 98) (progn (print i) \"b\") \"_\")))))"))
+  (a-reject "" "(native-step 0 0 0)")
+  (a-reject "" "(let* ((x (node \"old\")) (y x)) (print (tag x)))")
   (t-section "scalar registers, inline calls, SIMD tails and carries")
   (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
+  (t-section "affine series, wrapping, non-unit carries and nonlinear fallback")
+  (a-differential "
+    (defun linear ((i i64) (a i64) (b i64)) i64 (- b (* a (- i 3))))
+    (defun sum ((lo i64) (hi i64) (a i64) (b i64)) i64
+      (fold (i lo hi) (s 9223372036854775806)
+        (let ((x (linear i a b))) (+ x (- s i) x b))))
+    (fold (n -2 41) (t 0) (print (sum -13 (+ n -13) -9223372036854775808 19)) t)
+    (print (sum -9223372036854775808 -9223372036854775788 17 -43))
+    (print (sum 9223372036854775792 9223372036854775807 43 -17))
+    (print (fold (i -7 11) (s -3) (- s 6)))
+    (print (fold (i -7 11) (s -3) (- i s)))
+    (print (fold (i -7 11) (s -3) (+ s (* i i))))
+    (print (fold (i -7 11) (s -3) (+ s s i)))
+    (print (fold (i -7 11) (s -3) (* 3 (+ s i))))
+    (print (fold (i -7 11) (s -3) (+ s (* i s))))")
+  ; A scalar reference cannot finish these ranges. Expected values use
+  ; exact integers for seed + n*offset + slope*(lo+hi-1)*n/2, then wrap.
+  (when (= (a-mode) "general")
+    (a-stage "build --arm64 - -o wide" (read-file "bench/native/series.lisp"))
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775807 357 1023 7") "-659\n")
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775806 357 1023 7") "9223372036854774840\n")
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 0 357 1023 7") "4611686018427387911\n"))
   (a-differential "
     (defun scramble ((v i64) (m i64)) i64
       (let* ((x (logand (+ (* -1789 v) m) 4294967295))) (logxor x (shr x 17))))
@@ -136,7 +182,7 @@
       (a-executable "changed") (a-executable "different") (a-compare "changed" "different")
       (t-fail (run-process (two "cmp" (node (t-path "stage2")) (node (t-path "changed"))) "") "")
       (t-equal (a-ok "./changed" "check -" "(print 42)") "modified compiler\n"))
-    (a-stage "build - -o no-visitor" (t-replace src "(pack-sequence (native-step 34 x 0) (pack-end x) true)" "(native-step 99 x 0)"))
+    (a-stage "build - -o no-visitor" (t-replace src "(pack-sequence (pack-step 34 x 0) (pack-end x) true)" "(pack-step 99 x 0)"))
     (a-trace "./stage2" (a-mode)) (a-trace "./no-visitor" "general"))
   (t-section "native and reference frontend agreement")
   (a-pair "(print (- (+ 1 2)))")

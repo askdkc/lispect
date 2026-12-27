@@ -52,7 +52,7 @@
 (defun dl-member ((item node) (xs node) (test str) (assoc bool)) node
   (let ((p (dl-box xs)) (answer (dl-box (node "nil"))))
     (while (and (dl-truth (at p 0)) (not (dl-truth (at answer 0))))
-      (let* ((v (dl-part (at p 0) 0)) (k (if assoc (dl-part v 0) v)))
+      (let* ((v (dl-part (at p 0) 0)) (k (if assoc (dl-part v 0) (share v))))
         (when (and (or (not assoc) (dl-truth v))
                    (if (= test "equal") (dl-equal item k) (dl-eq item k)))
           (dl-store answer (if assoc v (at p 0))))
@@ -69,7 +69,7 @@
     (unless (and (or (= (tag v) "vector") (= (tag v) "bits")) (<= 0 k) (< k (size v))) (error "invalid vector access")) k))
 (defun dl-aset ((v node) (index node) (item node)) node
   (when (and (= (tag v) "bits") (not (or (= (tag item) "0") (= (tag item) "1")))) (error "expected bit"))
-  (set-at! v (dl-index v index) item) item)
+  (set-at! v (dl-index v index) (share item)) item)
 (defun dl-aref ((v node) (index node)) node (at v (dl-index v index)))
 (defun dl-elt ((v node) (index node)) node
   (if (= (tag v) "vector") (dl-aref v index) (dl-nth index v)))
@@ -430,7 +430,7 @@
     (progn (dl-require-arity indices 1 1) (dl-aref a (at indices 0)))))
 (defun dl-array-set ((a node) (indices node) (v node)) node
   (if (= (tag a) "array")
-    (progn (set-at! (at a 1) (dl-row-index a indices) v) v)
+    (progn (set-at! (at a 1) (dl-row-index a indices) (share v)) v)
     (progn (dl-require-arity indices 1 1) (dl-aset a (at indices 0) v))))
 (defun dl-make-list ((count node) (v node)) node
   (let ((n (integer (dl-number count))))
@@ -469,7 +469,7 @@
              (fold (i start stop) (xs (node "nil")) (dl-pair (at items (- (- stop 1) (- i start))) xs))))
           (else (fold (i start stop) (v (node (tag seq))) (dl-append v (at seq i)))))))
 (defun dl-typed-array ((dims node) (initial node) (contents node) (supplied bool) (ty str)) node
-  (let* ((len (if (and (= (tag dims) "pair") (not (dl-truth (at dims 1)))) (at dims 0) dims))
+  (let* ((len (if (and (= (tag dims) "pair") (not (dl-truth (at dims 1)))) (at dims 0) (share dims)))
          (chars (or (= ty "character") (= ty "base-char") (= ty "standard-char")))
          (bits (= ty "bit")))
     (cond

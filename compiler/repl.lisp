@@ -53,7 +53,7 @@
         (name-ok name)
         (when (group? p) (arity p 1) (check-type t))
         (require (not (found (lookup seen name))) "E_SYNTAX: duplicate parameter")
-        (put seen name) (push! types t) (push! env (one name t)))))
+        (put seen name) (push! types (share t)) (push! env (one name t)))))
     types))
 (defun ri-apply ((sig node) (args node)) node
   (let ((ps (at sig 1)))
@@ -63,6 +63,14 @@
 (defun ri-ground ((sig node)) bool
   (fold (i 0 (size (at sig 1))) (ok (/= (tag (ri-resolve (at sig 2))) "?"))
     (and ok (/= (tag (ri-resolve (at (at sig 1) i))) "?"))))
+; Fully typed files keep the direct reader and the original source text.
+(defun ri-needed? ((forms node)) bool
+  (fold (i 0 (size forms)) (yes false)
+    (let ((d (at forms i)))
+      (or yes (and (= (head d) "defun") (>= (size d) 4) (group? (at d 2))
+        (or (and (not (scalar? (get d 3))) (/= (head (at d 3)) "fn"))
+            (fold (j 0 (size (at d 2))) (bare false)
+              (or bare (not (group? (at (at d 2) j)))))))))))
 (defun ri-body ((ctx node) (env node) (x node) (start i64)) node
   (fold (i start (size x)) (t (node "unit"))
     (ri-at ctx env x i)))
@@ -79,11 +87,12 @@
     (ri-unify ret (ri-body ctx env x (pos p)))))
 ; ctx holds a compiler module, completed instances, and the active functions.
 ; An instance stores the rewritten form and its signature. A generic call
-; receives a fresh instance so its arguments are evaluated exactly once.
+; receives a fresh instance in the REPL. In a file, all uses constrain
+; one signature, including forward references and recursive calls.
 (defun ri-instance ((ctx node) (name str) (args node) (root bool)) node
   (let* ((m (at ctx 0)) (defs (at m 1)) (done (at ctx 1)) (active (at ctx 2))
          (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (lookup done name)))
-    (if (or (found old) (and (found base) (or root (ri-ground (at base 1)))))
+    (if (or (found old) (and (found base) (or root (= (tag m) "file") (ri-ground (at base 1)))))
       (let ((inst (if (found old) old base)))
         (unless root (ri-apply (at inst 1) args)) inst)
       (let* ((d (at (lookup defs name) 0)) (x (at (read-all (repl-text d)) 0))
@@ -91,18 +100,18 @@
              (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
              (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
              (label (node name)) (start (if explicit 4 3)))
-        (unless root
-          (ri-apply sig args)
+        (unless root (ri-apply sig args))
+        (unless (or root (= (tag m) "file"))
           (while (or (found (lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
         (when explicit (check-type ret))
-        (set-at! x 1 label)
+        (set-at! x 1 (share label))
         (let ((inst (add (two (tag label) x sig) (node (decimal start)))))
           (set-at! ctx 2 (add (copy active) (one name inst)))
           (ri-function-body ctx env x start ret)
           (set-at! ctx 2 active)
-          (push! done inst) inst)))))
+          (push! done (share inst)) inst)))))
 (defun ri-call ((ctx node) (env node) (x node)) node
   (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
          (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
@@ -147,6 +156,13 @@
       ((or (= s "nil") (= op "quote") (and (group? x) (= (size x) 0))) (node "list"))
       ((not (group? x))
        (let ((b (lookup env s))) (require (found b) (cat "E_NAME: unbound variable " s)) (at b 0)))
+      ((= op "unsafe") (arity x 1) (ri-at ctx env x 1))
+      ((or (= op "move!") (= op "share"))
+       (arity x 1) (ri-unify (node "node") (ri-at ctx env x 1)) (node "node"))
+      ((or (= op "with-borrow") (= op "with-borrow-mut"))
+       (let ((b (at x 1)))
+         (ri-unify (node "node") (ri-at ctx env b 1))
+         (ri-body ctx (add (copy env) (one (head b) (node "node"))) x 2)))
       ((= op "progn") (ri-body ctx env x 1))
       ((= op "if")
        (arity x 3) (ri-unify (node "bool") (ri-at ctx env x 1))
@@ -191,32 +207,51 @@
         (push! ps (two "(" (if (group? p) (at p 0) p) (ri-display (at (at sig 1) i) names))) 0))
     (push! out (ri-display (at sig 2) names))
     (fold (i (pos (at inst 2)) (size x)) (d out) (add d (at x i)))))
-(defun repl-prepare ((forms node) (action str) (json bool)) node
-  (let* ((defs (node "")) (m (add (add (two "" (library) defs) (node "")) (node "")))
+; Only insert signatures. Preserve source order, original macro calls,
+; contracts and theorem bodies for the normal checker and verifier.
+(defun ri-file-forms ((forms node) (done node) (lines node)) node
+  (fold (i 0 (size forms)) (out (share forms))
+    (let ((x (at forms i)))
+      (when (= (head x) "defun")
+        (compiler-where lines x)
+        (let ((inst (lookup done (get x 1))))
+          (require (ri-ground (at inst 1)) (cat "E_TYPE: explicit types required for " (tag inst)))
+          (set-at! inst 0 x)
+          (set-at! out i (ri-annotate inst))
+          (when (> (size lines) 0) (set-at! (at lines i) 0 (at out i)))))
+      out)))
+(defun repl-prepare ((forms node) (action str) (lines node)) node
+  (let* ((defs (node "")) (m (add (add (two action (library) defs) (node "")) (node "")))
          (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
     (push! m (node "0"))
     (let ((prefix (node "repl-local-")) (source (repl-source forms)))
       (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
       (push! ctx prefix))
     (each forms (lambda ((x node)) unit
+      (compiler-where lines x)
       (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
             ((= (head x) "defun") (available m (get x 1)) (push! defs (one (get x 1) x)))
             (else (push! rest x)))))
     (each defs (lambda ((d node)) unit
+      (compiler-where lines (at d 0))
       (let ((inst (ri-instance ctx (tag d) (node "") true)))
-        (when (= action "describe") (describe-one (ri-annotate inst) "1" json)))))
+        (when (= action "describe") (describe-one (ri-annotate inst) "1" (= (tag lines) "json"))))))
     (fold (i 0 (size rest)) (n 0)
+      (compiler-where lines (at rest i))
+      (when (= action "file") (set-at! rest i (at (read-all (repl-text (at rest i))) 0)))
       (let ((x (at rest i)) (env (node "")))
         (if (= (head x) "defthm")
           (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
           (ri-at ctx env rest i)) 0))
-    (each (at ctx 1) (lambda ((inst node)) unit
-      (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
-        (require (and (/= action "verify")
-                      (fold (i 0 (size (at (at inst 1) 1))) (var false)
-                        (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
-                 (cat "E_TYPE: explicit types required for " (tag inst))))))
-    (each rest (lambda ((x node)) unit (push! typed x))) typed))
+    (if (= action "file") (ri-file-forms forms (at ctx 1) lines)
+      (progn
+        (each (at ctx 1) (lambda ((inst node)) unit
+          (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
+            (require (and (/= action "verify")
+                          (fold (i 0 (size (at (at inst 1) 1))) (var false)
+                            (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
+                     (cat "E_TYPE: explicit types required for " (tag inst))))))
+        (each rest (lambda ((x node)) unit (push! typed x))) typed))))
 
 ; A worker owns the reader, type checker and temporary program for one input.
 ; Its first line is the candidate definition set. Commit only on exit status 0.
@@ -234,7 +269,7 @@
     (each fresh (lambda ((x node)) unit (push! forms x)))
     (each forms (lambda ((x node)) unit (when (repl-definition? x) (push! defs x))))
     (print (repl-source defs))
-    (let* ((prepared (repl-prepare forms action json)) (src (repl-source prepared)))
+    (let* ((prepared (repl-prepare forms action (at options 5))) (src (repl-source prepared)))
       (unless (= action "describe")
         (when (native-arm64?) (set-tag! (at options 6) "arm64"))
         (let ((code (compile-file src prepared (if (= action "verify") "verify" "emit-eval") options)))

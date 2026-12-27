@@ -30,6 +30,22 @@
                          "(s64-move-wide (+ 3531603968 rd) (logand v 65535))")))
     (splice-at h "(+ 4068474880 (shl i 21) (shl h 5) rd)"
                  "(s64-move-wide (+ 4068474880 (shl i 21) rd) h)")))
+; The private Common Lisp image represents shared symbols, pairs and
+; environments by copyable handles. Lower implicit transfers like (share v)
+; at binding, graph and fold boundaries. Explicit move! still consumes a
+; handle. Keep all access checks and the normal Lispect frontend intact.
+(defun sb-image-handles ((compiler str)) str
+  (let* ((decl "(defun oc-take ((f node) (v node)) unit")
+         (src (splice-at compiler decl
+                (cat "(defun sb-copy-handle ((f node) (v node)) node
+                       (oc-live f v) (oc-access f v false)
+                       (two (tag v) (at v 0) (oc-origin v)))\n" decl)))
+         (binding (splice-at src "(progn (oc-take f v) (add (two"
+                            "(progn (oc-take f (sb-copy-handle f v)) (add (two"))
+         (seed (splice-at binding "(oc-take f init)" "(oc-take f (sb-copy-handle f init))"))
+         (step (splice-at seed "(oc-take f step)" "(oc-take f (sb-copy-handle f step))")))
+    (splice-at step "(oc-take f (at args (- (size args) 1)))"
+                    "(oc-take f (sb-copy-handle f (at args (- (size args) 1))))")))
 (defun emit-driver ((timer bool)) unit
   (let* ((inputs (read-file "compiler/lispect.lisp"))
          (capacity 16777216)

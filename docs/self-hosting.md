@@ -125,6 +125,15 @@ After editing `compiler/repl.lisp`, run `make sync-repl` to embed the changes in
 
 Every managed function reserves a contiguous frame on a shadow stack. All values with references carry an explicit object pointer. Generated code stores intermediate results before issuing another allocating operation. The calling frame retains the callee's arguments and closure throughout the call. Returning drops the frame. Discarded expressions and completed binding scopes clear temporary roots.
 
+Each list cell owns a single header. Its integer head occupies the code word and its tail occupies the traced label slot. A closure owns its fixed capture vector in the same allocation. The native runtime encodes its capacity as the bitwise complement of the capture count. The C runtime uses a flag. Only growable nodes allocate a separate child buffer. Shared tails and captured objects remain reachable through the usual tracing rules.
+
+For ordinary nodes the code word holds zero, a positive shared reader
+count, or a negative exclusive generation. A mutable view carries the same
+generation in its numeric slot. Release invalidates the generation. The
+runtime rejects conflicting reads and writes and refuses to wrap the
+generation counter. A borrow keeps the owner rooted and never exposes an
+address into the growable child vector.
+
 An allocation triggers collection when accounted heap storage reaches the threshold. After collection the next threshold is twice the retained size plus 256 KiB. The collector traces roots iteratively through closure environments, list tails, node labels and children. Each object is marked at most once. Sweeping unlinks and frees unreachable objects, including cycles. Live objects have stable addresses. This is a single-threaded, non-moving, stop-the-world collector. Some temporaries can remain rooted until their surrounding function returns. Macro use can cause conservative capture of additional in-scope bindings.
 
 The hosted runtime allows 1,048,576 root slots and 1,024 active frames including the script entry, subject to available memory and C stack. The compiler reuses the current frame for [direct tail recursion](language.md#direct-tail-recursion) without a pending postcondition. Each iteration stores the next arguments in a traced area beyond the temporary slots and clears the used temporaries before jumping back to the precondition.

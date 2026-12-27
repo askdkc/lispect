@@ -50,13 +50,14 @@
 (defun p_showunit ((d i64) (v i64)) i64 (sys_fputs (addr "()") (stdout)) (newline d))
 (defun p_showfn ((d i64) (v i64)) i64 (sys_fputs (addr "#<closure>") (stdout)) (newline d))
 (defun p_shownode ((d i64) (v i64)) i64
+  (node_access v false)
   (sys_fputs (addr "#<node ") (stdout)) (sys_fputs (text (+ (obj v) 56)) (stdout))
   (sys_fputc 62 (stdout)) (newline d))
 (defun p_showlist ((d i64) (v i64)) i64
   (sys_fputc 40 (stdout))
   (fold (i 0 (ld v)) (xs v)
     (when (> i 0) (sys_fputc 32 (stdout)))
-    (print_int (stdout) (ld (child xs 0))) (child xs 1))
+    (print_int (stdout) (field (obj xs) 88)) (+ (obj xs) 56))
   (sys_fputc 41 (stdout)) (newline d))
 (defun input_text ((d i64) (file i64)) i64
   (let* ((p (storage 24)))

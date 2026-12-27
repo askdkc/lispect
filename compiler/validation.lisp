@@ -166,7 +166,7 @@
         (cond ((= flag "--json") (set-tag! machine "yes"))
               ((= flag "--reference") (set-tag! ref "yes"))
               ((or (= flag "--baseline") (= flag "--baseline-file") (= flag "--requirements"))
-               (let ((field (if (= flag "--requirements") spec base)))
+               (let ((field (share (if (= flag "--requirements") spec base))))
                  (require (and (not (found field)) (< (pos i) (argc)) (/= (arg (pos i)) ""))
                           "E_USAGE: expected a single value per validation option")
                  (when (= flag "--baseline") (set-tag! git "yes"))

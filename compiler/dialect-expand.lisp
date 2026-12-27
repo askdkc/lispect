@@ -120,9 +120,9 @@
           (else
             (require (and (/= (tag mode) "done") (or (not (group? p)) (and (> (size p) 0) (<= (size p) 3))))
                      "E_SYNTAX: malformed macro parameter")
-            (let* ((raw (if (group? p) (at p 0) p)) (key (= (tag mode) "&key"))
+            (let* ((raw (if (group? p) (at p 0) (share p))) (key (= (tag mode) "&key"))
                    (alias (and key (group? raw) (= (size raw) 2)))
-                   (var (if alias (at raw 1) raw)) (name (if alias (head raw) (cat ":" (tag raw))))
+                   (var (if alias (at raw 1) (share raw))) (name (if alias (head raw) (cat ":" (tag raw))))
                    (i (cond (key (fold (j 0 (/ (- (size x) (pos idx)) 2)) (n -1)
                                    (let ((k (+ (pos idx) (* 2 j)))) (if (and (< n 0) (= (get x k) name)) (+ k 1) n))))
                             ((and (= (tag mode) "&optional") (< (pos idx) (size x))) (pos idx))
@@ -205,7 +205,7 @@
              (effect (if trailing (fold (k (+ i 3) n) (r (iv-binding "progn" guarded)) (add r (at x k))) guarded))
              (action (if (= (size bindings) 0) effect (iv-bin "let*" bindings effect)))
              (initial (if (or count sum) (iv-num 0) (node "nil")))
-             (result-form (if collect (iv-binding "reverse" acc) acc))
+             (result-form (if collect (iv-binding "reverse" acc) (share acc)))
              (locals (one "(" (two "(" acc initial)))
              (early (or (dt-uses action "return") (dt-uses action "return-from"))))
         (cond

@@ -1,0 +1,12 @@
+; Percent-encode the bytes of a URI component, preserving RFC 3986 unreserved bytes.
+(defun encode (s)
+  (fold (i 0 (bytes s)) (out "")
+    (let ((b (byte-at s i)))
+      (if (or (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))
+              (and (>= b 48) (<= b 57)) (= b 45) (= b 46) (= b 95) (= b 126))
+        (cat out (slice s i (+ i 1)))
+        (let ((hex "0123456789ABCDEF"))
+          (let ((hi (shr b 4)))
+            (let ((lo (logand b 15)))
+              (cat out (cat "%" (cat (slice hex hi (+ hi 1)) (slice hex lo (+ lo 1))))))))))))
+(write (encode (read-file (arg 0))))

@@ -41,18 +41,38 @@ static void rt_ensures(void) { die("ensures failed"); }
     X(1, argint) X(2, argor) X(1, read) X(0, gc) \
     X(0, live) X(0, cycles) X(1, root20) X(1, z3) \
     X(1, probe) X(3, build) X(2, run) X(1, error) X(5, assemble) X(3, step) X(0, isarm) \
-    X(2, process) X(2, console) X(3, location)
+    X(2, process) X(2, console) X(3, location) X(4, append) \
+    X(1, shared) X(1, exclusive) X(1, unborrow)
 #define A0(k) static void rt_##k(V *d) { *d = p_##k(); }
 #define A1(k) static void rt_##k(V *d, V *a) { *d = p_##k(*a); }
 #define A2(k) static void rt_##k(V *d, V *a, V *b) { *d = p_##k(*a,*b); }
 #define A3(k) static void rt_##k(V *d, V *a, V *b, V *c) { *d = p_##k(*a,*b,*c); }
+#define A4(k) static void rt_##k(V *d, V *a, V *b, V *c, V *e) { *d = p_##k(*a,*b,*c,*e); }
 #define A5(k) static void rt_##k(V *d,V *a,V *b,V *c,V *e,V *f) { *d=p_##k(*a,*b,*c,*e,*f); }
 #define ADAPTER(n,k) A##n(k)
 PRIMITIVES(ADAPTER)
+static void rt_mapbytes(V *d, V *src, const uint32_t *table) {
+    const unsigned char *p = (const unsigned char *)str(*src);
+    size_t n = p_bytes(*src).n, len = 0;
+    if (n > (SIZE_MAX - sizeof(Object) - 1) / 255) die("string too large");
+    for (size_t i = 0; i < n; ++i)
+        len += table[p[i]] ? table[p[i]] & 255 : 1;
+    Object *o = alloc_obj(len + 1);
+    char *dst = o->data;
+    for (size_t i = 0; i < n; ++i) {
+        uint32_t entry = table[p[i]];
+        if (!entry) *dst++ = (char)p[i];
+        else if (entry & 255) {
+            memcpy(dst, (const char *)table + (entry >> 8), entry & 255);
+            dst += entry & 255;
+        }
+    }
+    *d = ref(o);
+}
 #define ADDRESS(n,k) (Service)rt_##k,
 static const Service services[] = {
     (Service)enter, (Service)rt_leave, (Service)clear, (Service)rt_closure,
-    rt_requires, rt_ensures, PRIMITIVES(ADDRESS)
+    rt_requires, rt_ensures, PRIMITIVES(ADDRESS) (Service)rt_mapbytes
 };
 
 static const uint32_t *image_code(void) {

@@ -3,7 +3,7 @@
 (defun dl-truth ((v node)) bool (/= (tag v) "nil"))
 (defun dl-bool ((b bool)) node (node (if b "t" "nil")))
 (defun dl-box ((v node)) node (let ((box (node "box"))) (push! box v) box))
-(defun dl-store ((box node) (v node)) node (set-at! box 0 v) v)
+(defun dl-store ((box node) (v node)) node (set-at! box 0 (share v)) v)
 (defun dl-load ((box node)) node
   (when (= (tag (at box 0)) "unbound") (error "unbound global variable")) (at box 0))
 (defun dl-text ((s str)) node (let ((v (node "text"))) (push! v (node s)) v))
@@ -18,7 +18,7 @@
   (let* ((p (dl-box xs)) (end (node "nil")) (head (dl-pair end end)) (tail (dl-box head)))
     (while (dl-truth (at p 0))
       (let ((cell (dl-pair (funcall fn (dl-part (at p 0) 0)) end)))
-        (set-at! (at tail 0) 1 cell)
+        (set-at! (at tail 0) 1 (share cell))
         (dl-store tail cell)
         (dl-store p (dl-part (at p 0) 1))))
     (at head 1)))

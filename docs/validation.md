@@ -107,3 +107,28 @@ Results include median and p95 wall time, raw samples and peak RSS from a
 separate run. Batch times cover 256 models. The default failure threshold is a
 5% increase in median time on any workload. Set `--max-slowdown` to select
 another fraction. Host load affects short timings even for identical binaries.
+
+Add `--extended` to include two more workloads. The arithmetic series
+uses runtime bounds, coefficients and seed. Its 10,000,000,512 iterations
+make a scalar baseline expensive, so start with `--runs 9`. The list test
+builds 500,000 cells, forces a collection with the complete list live and
+then sums every element. Compare `peak_kib` as well as elapsed time.
+The series can use a constant-time formula, so its speedup grows with the
+range and does not predict the performance of other folds.
+
+For real text inputs, compare against a compiler saved before the string
+optimizations. The older compiler can spend several seconds copying the
+growing prefix on each run.
+
+```sh
+python3 bench/native/text.py ./old-lispect target/arm64/lispect --runs 5 > text-times.json
+```
+
+The runner escapes the compiler source for an HTML text node, percent-encodes
+it as a URI component, encodes the ANSI report as a JSON string and converts
+the report from TSV to quoted CSV. To time just percent encoding and CSV,
+add `--workloads percent-encode report-csv`. It checks every byte against Python's
+standard library. Times include file reads, process startup and output.
+Compilation and oracle generation are outside the measurements. The
+runner alternates order after one warmup and reports raw samples and
+medians. Speedups are specific to these transformations and file sizes.

@@ -32,6 +32,7 @@
 (defun append_output ((d i64) (root i64) (f i64)) i64
   (rewind_read root f) (p_node root root) (append_value (obj d) root))
 (defun p_process ((d i64) (command i64) (input i64)) i64
+  (node_access command false)
   (let* ((in (staged (text input))) (out (sys_tmpfile)) (errors (sys_tmpfile))
          (name (text (+ (obj command) 56))) (n (field (obj command) 32))
          (v (arguments (if (= (ld8 name) 0) (ld (global 88)) name) n)))

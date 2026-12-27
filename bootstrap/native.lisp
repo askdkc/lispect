@@ -18,7 +18,46 @@
     (imagepath 2 int \"_NSGetExecutablePath\") (digest 3 ptr \"CC_SHA256\")
   "))
 (defun rt-ops () node
+  ; Internal byte substitution. x0..2 are input, count and the immutable
+  ; table in the program image. The caller bounds count*255. For the copy
+  ; pass x3 is the output cursor and x4 is remaining capacity. Reject any
+  ; disagreement with the sizing pass before a store.
   (read-all "
+    (mapped_size 3 \"mov x3,#0
+      mov x5,#1
+      cbz x1,2f
+    1: ldrb w4,[x0],#1
+      ldr w4,[x2,x4,lsl #2]
+      cmp w4,#0
+      and w4,w4,#255
+      csel w4,w5,w4,eq
+      add x3,x3,x4
+      subs x1,x1,#1
+      b.ne 1b
+    2: mov x0,x3\")
+    (mapped_copy 5 \"cbz x1,4f
+    1: ldrb w5,[x0],#1
+      ldr w6,[x2,x5,lsl #2]
+      cbnz w6,2f
+      cbz x4,5f
+      strb w5,[x3],#1
+      sub x4,x4,#1
+      b 3f
+    2: and w7,w6,#255
+      cbz w7,3f
+      subs x4,x4,x7
+      b.lo 5f
+      add x6,x2,x6,lsr #8
+    6: ldrb w5,[x6],#1
+      strb w5,[x3],#1
+      subs w7,w7,#1
+      b.ne 6b
+    3: subs x1,x1,#1
+      b.ne 1b
+    4: mov x0,x4
+      b 7f
+    5: mov x0,#-1
+    7:\")
     (ld 1 \"ldr x0,[x0]\") (ld32 1 \"ldr w0,[x0]\") (ld8 1 \"ldrb w0,[x0]\")
     (st 2 \"str x1,[x0]\") (st32 2 \"str w1,[x0]\") (st8 2 \"strb w1,[x0]\")
     (swap32 1 \"rev w0,w0\") (addr 1 \"\")
@@ -207,7 +246,7 @@
         (else (rt-stack-function c d))))
 (defun rt-stack-function ((c node) (d node)) unit
   (let* ((ps (at d 2)) (env (node "")) (body (node "")))
-    (set-at! c 0 body) (move (at c 2) 0)
+    (set-at! c 0 (share body)) (move (at c 2) 0)
     (fold (i 0 (size ps)) (k 0)
       (rt-out c (cat3 "str x" (decimal i) (rt-slot c i)))
       (push! env (one (head (at ps i)) (node (rt-slot c i)))) 0)
