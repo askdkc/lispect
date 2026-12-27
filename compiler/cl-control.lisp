@@ -518,19 +518,34 @@
     (dl-suffix forms 0)))
 (defun co-conditional-action? ((op str)) bool
   (ci-has " when if unless " op))
+; SBCL src/code/loop.lisp LOOP-DO-IF's GET-CLAUSE groups actions on
+; each side of ELSE. For the early host, retain their order as native
+; action records under the same test. See sbcl/COPYING (MIT, Symbolics).
+(defun co-branch-actions ((s node) (p node)) node
+  (let ((first (co-action s p)))
+    (if (/= (co-peek p) "and") first
+      (let ((body (one "branch-actions" first)))
+        (while (and (ci-ok s) (= (co-peek p) "and"))
+          (ci-pop p)
+          (if (or (not (ci-more p)) (ci-has " and else end " (co-peek p)))
+            (progn (ci-bad s "missing LOOP action after AND") (progn0))
+            (push! body (co-action s p))))
+        body))))
 (defun co-conditional-action ((s node) (p node) (op str) (form node)) node
-  (let ((act (two op form (co-action s p))))
+  (let ((act (two op form (co-branch-actions s p))))
     (when (and (ci-ok s) (= (co-peek p) "else"))
-      (ci-pop p) (push! act (co-action s p)) (progn0))
+      (ci-pop p) (push! act (co-branch-actions s p)) (progn0))
     (when (and (ci-ok s) (= (co-peek p) "end")) (ci-pop p) (progn0))
     act))
 (defun co-numeric-accumulator? ((a node)) bool
   (let ((op (tag a)))
-    (cond ((co-conditional-action? op)
+    (cond ((= op "branch-actions")
+           (fold (i 0 (size a)) (yes false) (or yes (co-numeric-accumulator? (at a i)))))
+          ((co-conditional-action? op)
            (or (co-numeric-accumulator? (at a 1))
                (and (= (size a) 3) (co-numeric-accumulator? (at a 2)))))
           (else (or (begins op "sum") (begins op "count"))))))
-(defun co-action ((s node) (p node)) node
+(defun co-action-core ((s node) (p node)) node
   (let* ((op (ci-name (ci-pop p))) (form (ci-pop p)))
     (cond
       ((co-conditional-action? op)
@@ -540,6 +555,47 @@
       ((ci-has " collect collecting sum summing count counting append appending nconc nconcing while until return always never thereis minimize maximize " op)
        (one op form))
       (else (ci-unsupported s (cat "loop action " op))))))
+ ; Parse INTO at the accumulator itself, not the enclosing conditional.
+(defun co-accumulator-kind ((op str)) str
+  (cond ((or (begins op "collect") (begins op "append") (begins op "nconc")) "list")
+        ((or (begins op "sum") (begins op "count")) "number")
+        ((or (= op "minimize") (= op "maximize")) "extreme")
+        (else "")))
+(defun co-action ((s node) (p node)) node
+  (let ((a (co-action-core s p)))
+    (if (and (ci-ok s) (= (co-peek p) "into"))
+      (let ((kind (co-accumulator-kind (tag a))))
+        (ci-pop p)
+        (let ((target (ci-pop p)))
+          (if (or (= kind "") (/= (tag target) "sym") (ci-keyword? target))
+            (ci-bad s "invalid LOOP INTO")
+            (two "into" a target))))
+      a)))
+; Register shared accumulators before iteration, including unvisited branches.
+(defun co-collector-state ((kind str)) node
+  (two kind (node "args") (if (= kind "number") (iv-num 0) (ci-nil))))
+(defun co-register-collectors ((s node) (scope node) (names node) (states node) (a node)) unit
+  (let ((op (tag a)))
+    (cond ((= op "branch-actions")
+           (each a (lambda ((part node)) unit (co-register-collectors s scope names states part))))
+          ((co-conditional-action? op)
+           (co-register-collectors s scope names states (at a 1))
+           (when (= (size a) 3) (co-register-collectors s scope names states (at a 2))))
+          ((= op "into")
+           (let* ((target (at a 1)) (key (ci-key target)) (kind (co-accumulator-kind (tag (at a 0))))
+                  (prior (lookup states key)))
+             (cond ((found prior)
+                    (let ((sub (at prior 0)))
+                      (if (/= (tag sub) kind) (progn (ci-bad s "incompatible LOOP named accumulators") (progn0))
+                        (push! a sub))))
+                   ((found (lookup names key)) (ci-bad s "repeated LOOP accumulator variable") (progn0))
+                   (else
+                    (let ((sub (co-collector-state kind)))
+                      (push! states (one key sub))
+                      (put names key)
+                      (dl-store scope (ci-env (at scope 0) key (at sub 1)))
+                      (push! a sub))))))
+          (else (progn0)))))
  ; Parse the arithmetic clauses in source order; evaluation order is
  ; independent of their keyword order. Keep one driver representation.
 (defun co-range-clause? ((name str)) bool
@@ -634,12 +690,15 @@
       (else (co-list-step s env d done)))))
 (defun co-effect ((s node) (env node) (act node) (state node)) unit
   (let* ((op (tag act))
-         (v (cond ((= op "into") (ci-nil))
+         (v (cond ((or (= op "into") (= op "branch-actions")) (ci-nil))
                   ((= op "do-body") (ce-body s env (at act 0)))
                   (else (ce-one s env (at act 0)))))
          (yes (dl-truth v)))
     (when (ci-ok s)
       (cond
+        ((= op "branch-actions")
+         (each act (lambda ((part node)) unit
+           (when (and (ci-ok s) (not (found state))) (co-effect s env part state)))))
         ((= op "into")
          (let ((sub (at act 2)))
            (co-effect s env (at act 0) sub)
@@ -787,13 +846,10 @@
             (let ((a (co-action s p)))
               (when (or (= op "never") (= op "always")) (set-at! state 1 (ci-yes)))
               (when (co-numeric-accumulator? a) (set-at! state 1 (iv-num 0)))
-              (if (= (co-peek p) "into")
-                (let* ((token (ci-pop p)) (target (ci-pop p)) (var (ci-key target))
-                       (sub (two "" (node "args") (at state 1))))
-                  (dl-store e (ci-env (at e 0) var (at state 1)))
-                  (set-at! state 1 (ci-nil))
-                  (push! actions (add (two "into" a target) sub)))
-                (push! actions a)))))))
+              (push! actions a))))))
+    (let ((states (node "")))
+      (each actions (lambda ((a node)) unit
+        (when (ci-ok s) (co-register-collectors s e names states a)))))
     (if (and (ci-null (at label 0)) (ci-null (at finish 0)) (= (pos limit) -1)
              (co-hash-pair-collect? s (at e 0) drivers actions))
       (co-hash-pair-collect s (at drivers 0))
