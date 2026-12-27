@@ -64,6 +64,26 @@
 (defun cf-defined-type-expander ((s node) (ty node)) node
   (let ((name (if (ci-pair ty) (ci-car ty) ty)))
     (if (= (tag name) "sym") (ci-get (at s 21) (cat "deftype:" (ci-key name))) (missing))))
+; A repeated expansion can terminate after user state changes. The caller
+; evaluation budget, rather than equality alone, bounds nontermination.
+(defun cf-type-chain-step ((s node) (ty node) (expander node)) node
+  (let ((args (if (ci-pair ty) (ci-pack s (ci-cdr ty)) (node "args"))))
+    (move (at s 11) (+ 1 (pos (at s 11))))
+    (let ((value (dl-primary (ce-call s (missing) expander args))))
+      (move (at s 11) (- (pos (at s 11)) 1)) value)))
+; Resolve only the DEFTYPE chain before the consumer chooses a representation.
+; Each callback retains its ordinary evaluator and step budget.
+(defun cf-resolve-defined-type ((s node) (type node) (failure str)) node
+  (let ((current (dl-box type)) (done (node "")))
+    (while (and (ci-ok s) (not (found done)))
+      (let* ((ty (dl-load current)) (fn (cf-defined-type-expander s ty)))
+        (cond ((not (found fn)) (set-tag! done "yes"))
+              ((and (ci-budget s) (ci-eval-depth-allowed? s))
+               (dl-store current (cf-type-chain-step s ty fn)) (progn0))
+              (else
+               (when (ci-ok s) (ci-unsupported s failure) (progn0))
+               (set-tag! done "yes")))))
+    (if (ci-ok s) (dl-load current) (ci-nil))))
 (defun cf-expanded-type? ((s node) (x node) (ty node) (expander node)) bool
   (if (and (ci-ok s) (ci-budget s) (ci-eval-depth-allowed? s))
     (let ((args (if (ci-pair ty) (ci-pack s (ci-cdr ty)) (node "args"))))
@@ -1331,15 +1351,21 @@
               ((or (= left "all") (= right "all")) "all")
               ((= left "none") right) ((= right "none") left)
               (else "unknown"))))))
-(defun cf-structure-relation ((s node) (from str) (to node) (depth i64)) str
+; Alias expansion consumes the real evaluator budget, not connective depth.
+(defun cf-structure-relation-type ((s node) (to node)) node
+  (let ((current (dl-box to)) (done (node "")))
+    (while (and (ci-ok s) (not (found done)))
+      (let* ((ty (dl-load current)) (expander (cf-defined-type-expander s ty)))
+        (cond ((not (found expander)) (set-tag! done "yes"))
+              ((ci-budget s)
+               (let ((args (if (ci-pair ty) (ci-pack s (ci-cdr ty)) (node "args"))))
+                 (dl-store current (dl-primary (ce-call s (missing) expander args))) (progn0)))
+              (else (set-tag! done "yes")))))
+    (dl-load current)))
+(defun cf-structure-relation ((s node) (from str) (target node) (depth i64)) str
   (if (or (>= depth 64) (not (ci-ok s))) "unknown"
-    (let* ((expander (cf-defined-type-expander s to)) (key (ci-key to)))
-      (cond ((found expander)
-             (if (ci-budget s)
-               (let* ((args (if (ci-pair to) (ci-pack s (ci-cdr to)) (node "args")))
-                      (expanded (dl-primary (ce-call s (missing) expander args))))
-                 (cf-structure-relation s from expanded (+ depth 1)))
-               "unknown"))
+    (let* ((to (cf-structure-relation-type s target)) (key (ci-key to)))
+      (cond ((not (ci-ok s)) "unknown")
             ((= (tag to) "t") "all")
             ((ci-null to) "none")
             ((= key "package") "none")

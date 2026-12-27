@@ -157,19 +157,22 @@
 ; A user DEFTYPE can expand to a specialized array element type.
 ; Use the same bounded expander as TYPEP before storage selection, while
 ; retaining the host/target floating point distinction of the cross compiler.
-(defun ca-expanded-element-kind ((s node) (type node) (expander node)) str
-  (if (and (ci-ok s) (ci-budget s) (ci-eval-depth-allowed? s))
-    (let ((args (if (ci-pair type) (ci-pack s (ci-cdr type)) (node "args"))))
-      (move (at s 11) (+ 1 (pos (at s 11))))
-      (let* ((expanded (dl-primary (ce-call s (missing) expander args)))
-             (kind (if (ci-ok s) (ca-element-kind s expanded) "t")))
-        (move (at s 11) (- (pos (at s 11)) 1)) kind))
-    (progn (when (ci-ok s) (ci-unsupported s "recursive array element type expansion limit") (progn0)) "t")))
 (defun ca-element-kind ((s node) (type node)) str
-  (if (ca-target-float-type? type) "t"
-    (let ((expander (cf-defined-type-expander s type)))
-      (if (found expander) (ca-expanded-element-kind s type expander)
-        (ca-raw-element-kind type)))))
+  (let ((current (dl-box type)) (kind (node "")))
+    (while (and (ci-ok s) (not (found kind)))
+      (let ((ty (dl-load current)))
+        (if (ca-target-float-type? ty)
+          (set-tag! kind "t")
+          (let ((expander (cf-defined-type-expander s ty)))
+            (cond ((not (found expander))
+                   (set-tag! kind (ca-raw-element-kind ty)))
+                  ((and (ci-budget s) (ci-eval-depth-allowed? s))
+                   (dl-store current (cf-type-chain-step s ty expander)) (progn0))
+                  (else
+                   (when (ci-ok s)
+                     (ci-unsupported s "recursive array element type expansion limit") (progn0))
+                   (set-tag! kind "t")))))))
+    (if (found kind) (tag kind) "t")))
 (defun ca-element-form ((s node) (kind str)) node
   (cond ((sa-byte-type? kind)
          (ci-two (ci-cl-symbol s (if (begins kind "(signed") "signed-byte" "unsigned-byte"))

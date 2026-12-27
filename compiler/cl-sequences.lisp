@@ -300,6 +300,9 @@
   (cq-make-type-error s (if (and (= (tag type) "class") (= (size type) 1)) (ci-cl-symbol s (get type 0)) type)
     (ci-two (ci-cl-symbol s "satisfies") (ci-intern (ci-package s "lispect-sb") "sequence-result-type-p"))))
 (defun cq-make ((s node) (type node) (n node) (initial node)) node
+  (let ((resolved (cf-resolve-defined-type s type "recursive type expansion limit")))
+    (if (ci-ok s) (cq-make-expanded s resolved n initial) (ci-nil))))
+(defun cq-make-expanded ((s node) (type node) (n node) (initial node)) node
   (let* ((name (cq-result-type-name type))
          (required (cq-fixed-length type name))
          (elem (if (and (ci-pair type) (ci-pair (ci-cdr type))) (ca-element-kind s (ci-first type 1)) "t"))
