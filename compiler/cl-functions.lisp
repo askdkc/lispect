@@ -285,7 +285,7 @@
 (defun cf-hash-value ((s node) (h node) (k node)) node
   (let ((entry (cf-hash-find s h k))) (if (found entry) (at entry 0) (missing))))
 (defun cf-hash-options? ((s node) (args node)) bool
-  (and (sp-valid s args "make-hash-table" 0 -1 "test size rehash-size rehash-threshold")
+  (and (sp-valid s args "make-hash-table" 0 -1 "test size rehash-size rehash-threshold synchronized")
        (if (fold (i 0 (/ (size args) 2)) (ok true)
              (and ok (dl-kind (at args (* i 2)) "symbolp"))) true
          (progn (ci-bad s "make-hash-table keyword") false))))
@@ -294,6 +294,12 @@
 (defun cf-hash-rehash-size? ((x node)) bool
   (or (and (dl-number? x) (> (dl-cmp x (iv-num 0)) 0))
       (and (dl-float? x) (not (cn-special? x)) (> (dl-qcmp x (iv-num 1)) 0))))
+; SBCL TARGET-HASH-TABLE's SYNCHRONIZED constructor option is an
+; observable property. The current host evaluator serializes all Lisp
+; operations in a single execution stream; native threaded target locking
+; remains the responsibility of the target hash-table implementation.
+(defun cf-hash-synchronized? ((h node)) bool
+  (and (> (size h) 6) (dl-truth (at h 6))))
 (defun cf-hash-create ((s node) (args node) (test str)) node
   (let* ((capacity (ci-opt args 0 "size" (iv-num 128)))
          (growth (ci-opt args 0 "rehash-size" (dl-to-float (iv-num 2) "single")))
@@ -304,9 +310,11 @@
           ((not (and (dl-real? threshold) (not (cn-special? threshold)) (>= (dl-qcmp threshold (iv-num 0)) 0)
                      (<= (dl-qcmp threshold (iv-num 1)) 0)))
            (ci-type-error s "make-hash-table rehash-threshold"))
-          (else (add (add (add (add (two "hash" (ci-table 63) (iv-num 0)) (node test))
+          (else
+           (let ((h (add (add (add (add (two "hash" (ci-table 63) (iv-num 0)) (node test))
                            (dl-exact-op capacity (iv-num 1) "max")) growth)
-                     (dl-exact-op threshold (dl-ratio (iv-num 1) (iv-num 8)) "max"))))))
+                     (dl-exact-op threshold (dl-ratio (iv-num 1) (iv-num 8)) "max"))))
+             (if (dl-truth (ci-opt args 0 "synchronized" (ci-nil))) (add h (ci-yes)) h))))))
 (defun cf-hash-make ((s node) (env node) (args node)) node
   (if (not (cf-hash-options? s args)) (ci-nil)
     (let* ((fn (ci-opt args 0 "test" (ci-cl-symbol s "eql")))
@@ -1655,6 +1663,10 @@
       ((= op "maphash") (if (= n 2) (cf-maphash s env x y) (ci-bad s op)))
       ((= op "make-hash-table")
        (cf-hash-make s env args))
+      ((= family "hash-extension")
+       (cond ((not (sp-arity s args op 1 1)) (ci-nil))
+             ((/= k "hash") (ci-wrong s op x "hash-table"))
+             (else (dl-bool (cf-hash-synchronized? x)))))
       ((= op "gethash")
        (cond ((not (sp-arity s args op 2 3)) (ci-nil))
              ((/= (tag y) "hash") (ci-wrong s op y "hash-table"))
@@ -1797,6 +1809,8 @@
   (cf-register s "random" "random make-random-state random-state-p")
   (cf-register s "predicate" "consp listp symbolp keywordp stringp characterp integerp numberp rationalp realp complexp floatp vectorp arrayp bit-vector-p simple-bit-vector-p simple-vector-p simple-string-p hash-table-p packagep streamp pathnamep")
   (cf-register s "hash" "make-hash-table maphash gethash remhash clrhash hash-table-count hash-table-test hash-table-size hash-table-rehash-size hash-table-rehash-threshold")
+  (let ((sym (ci-export-name (ci-package s "sb-ext") "hash-table-synchronized-p")))
+    (ci-put (at s 18) (ci-key sym) (node "hash-extension")) (progn0))
   (cf-register s "map" "some every notany notevery")
   (cf-register s "list-find" "member member-if member-if-not assoc assoc-if assoc-if-not rassoc rassoc-if rassoc-if-not")
   (cf-register s "list-tails" "maplist mapl mapcon mapcar mapc mapcan")
