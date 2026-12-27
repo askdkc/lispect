@@ -278,6 +278,7 @@
       ((= op "check-type") (co-check-type s env xs))
       ((or (= op "ccase") (= op "ctypecase")) (co-correctable-case s env op a tail))
       ((or (= op "case") (= op "ecase") (= op "typecase") (= op "etypecase")) (co-case s env op (ce-one s env a) tail))
+      ((= op "restart-bind") (cs-restart-bind s env xs))
       ((or (= op "handler-case") (= op "handler-bind") (= op "ignore-errors")) (co-handler s env op xs))
       ((= op "assert") (if (dl-truth (ce-one s env a)) (ci-nil) (ci-error s "simple-error" "assertion")))
       (else (ci-unsupported s (cat "native primitive " op))))))

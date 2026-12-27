@@ -181,13 +181,70 @@
     (let ((v (ce-body s env (ci-cdr xs))))
       (set-at! s 27 saved) v)))
 
+; SBCL src/code/restart.lisp RESTART-BIND evaluates the binding
+; functions/options before installing the cluster. Unlike RESTART-CASE,
+; invocation of a bound restart calls its function and may return.
+(defun cs-bound-restart-option ((s node) (key node)) i64
+  (let ((name (ci-kw key)))
+    (cond ((= name "report-function") 0)
+          ((= name "interactive-function") 1)
+          ((= name "test-function") 2)
+          (else (ci-bad s "invalid restart-bind option") -1))))
+(defun cs-bound-restart-options ((s node) (env node) (forms node)) node
+  (let ((p (dl-box forms)) (options (add (two "restart-options" (missing) (missing)) (missing))))
+    (while (and (ci-ok s) (ci-more p))
+      (let ((i (cs-bound-restart-option s (ci-pop p))))
+        (if (and (ci-ok s) (>= i 0) (ci-more p) (not (found (at options i))))
+          (set-at! options i (ce-one s env (ci-pop p)))
+          (progn (ci-bad s "invalid restart-bind option list") (progn0)))))
+    (when (and (ci-ok s) (not (ci-null (at p 0)))) (ci-bad s "improper restart-bind options") (progn0))
+    options))
+(defun cs-check-bound-options ((s node) (options node)) unit
+  (fold (i 0 3) (k 0)
+    (let ((v (at options i)))
+      (when (and (ci-ok s) (found v) (or (= i 2) (not (ci-null v)))
+                 (not (cf-type s v (node "function"))))
+        (ci-wrong s "restart-bind option function" v "function") (progn0))) 0) (progn0))
+(defun cs-bound-restart ((s node) (env node) (binding node)) node
+  (let ((name (ci-car binding)) (body (ci-cdr binding)))
+    (if (or (not (dl-kind name "symbolp")) (not (ci-pair body)))
+      (ci-bad s "invalid restart-bind binding")
+      (let* ((fn (ce-one s env (ci-car body)))
+             (options (cs-bound-restart-options s env (ci-cdr body)))
+             (test (if (found (at options 2)) (at options 2) (ci-nil))))
+        (when (and (ci-ok s) (not (cf-type s fn (node "function"))))
+          (ci-wrong s "restart-bind function" fn "function") (progn0))
+        (cs-check-bound-options s options)
+        (add (add (add (add (two "restart" name (ci-nil)) fn) test) options) (node "bound-restart"))))))
+(defun cs-bound-restart? ((r node)) bool
+  (and (= (tag r) "restart") (= (size r) 6) (= (tag (at r 5)) "bound-restart")))
+(defun cs-restart-bind ((s node) (env node) (xs node)) node
+  (let* ((saved (at s 35)) (bindings (ci-pack s (ci-car xs))) (active (node "args")))
+    (each bindings (lambda ((binding node)) unit
+      (when (ci-ok s) (push! active (cs-bound-restart s env binding)))))
+    (if (not (ci-ok s)) (ci-nil)
+      (progn
+        (set-at! s 35 (fold (i 0 (size active)) (stack saved)
+                         (dl-pair (at active (- (- (size active) 1) i)) stack)))
+        (let ((v (ce-body s env (ci-cdr xs)))) (set-at! s 35 saved) v)))))
 ; A restart object has identity and belongs to its signaling condition.
 ; SBCL src/code/target-error.lisp FIND-RESTART. An unassociated
 ; restart is visible for all conditions subject to its test function.
+(defun cs-restarts-without ((s node) (saved node) (r node)) node
+  (let ((active (ci-pack s saved)))
+    (fold (i 0 (size active)) (stack (ci-nil))
+      (let ((item (at active (- (- (size active) 1) i))))
+        (if (same-node? item r) stack (dl-pair item stack))))))
+(defun cs-call-restart-test ((s node) (r node) (condition node)) bool
+  (let ((saved (at s 35)))
+    (set-at! s 35 (cs-restarts-without s saved r))
+    (let ((answer (ce-call s (missing) (at r 3) (one "args" condition))))
+      (set-at! s 35 saved)
+      (and (ci-ok s) (dl-truth (dl-primary answer))))))
 (defun cs-restart-applicable ((s node) (r node) (condition node)) bool
   (and (or (ci-null condition) (ci-null (at r 1)) (same-node? condition (at r 1)))
        (or (< (size r) 5) (ci-null (at r 3))
-           (dl-truth (dl-primary (ce-call s (missing) (at r 3) (one "args" condition)))))))
+           (cs-call-restart-test s r condition))))
 (defun cs-restart-matches ((r node) (designator node)) bool
   (or (same-node? r designator)
       (and (= (tag designator) "sym") (ci-eql (at r 0) designator))))
@@ -204,13 +261,41 @@
       (let ((r (ci-pop p)))
         (when (cs-restart-applicable s r condition) (push! out r) (progn0))))
     (dl-suffix out 0)))
+ ; SBCL INVOKE-RESTART bypasses test functions when using an active
+; restart object; the object may have been selected with a condition.
+(defun cs-find-invokable-restart ((s node) (designator node)) node
+  (if (/= (tag designator) "restart")
+    (cs-find-restart s designator (ci-nil))
+    (let ((p (dl-box (at s 35))) (out (dl-box (ci-nil))))
+      (while (and (ci-more p) (ci-null (at out 0)))
+        (let ((r (ci-pop p))) (when (same-node? r designator) (dl-store out r) (progn0))))
+      (at out 0))))
+(defun cs-bound-restart-report ((s node) (r node)) str
+  (let ((report (at (at r 4) 0)))
+    (if (and (found report) (not (ci-null report)))
+      (let ((stream (one "output-stream" (node ""))))
+        (ce-call s (missing) report (one "args" stream))
+        (join (at stream 0) ""))
+      (if (ci-null (at r 0)) (ci-show r true 0) (ci-print-value s (at r 0) true 0)))))
+(defun cs-invoke-interactive ((s node) (r node)) node
+  (cond ((ci-null r) (ci-error s "control-error" "restart is not active"))
+        ((cs-bound-restart? r)
+         (let ((fn (at (at r 4) 1)))
+           (if (or (not (found fn)) (ci-null fn)) (cs-invoke-with-args s r (node "args"))
+             (let ((actual (dl-primary (ce-call s (missing) fn (node "args")))))
+               (cs-invoke-with-args s r (ci-pack s actual))))))
+        ((and (= (size r) 5) (found (at (at r 4) 2)))
+          (ci-unsupported s "restart-case interactive option"))
+        (else (cs-invoke-with-args s r (node "args")))))
 (defun cs-invoke-restart ((s node) (r node)) node
   (if (ci-null r) (ci-error s "control-error" "restart is not active")
-    (ci-exit s "restart" r (ci-nil))))
+    (if (cs-bound-restart? r) (ce-call s (missing) (at r 2) (node "args"))
+      (ci-exit s "restart" r (ci-nil)))))
  ; A STORE-VALUE restart carries one replacement; other existing restarts
 ; accept no arguments.
 (defun cs-invoke-with-args ((s node) (r node) (args node)) node
   (cond ((ci-null r) (ci-error s "control-error" "restart is not active"))
+        ((cs-bound-restart? r) (ce-call s (missing) (at r 2) args))
         ((= (size r) 5) (ci-exit s "restart" r args))
         ((= (ci-key (at r 0)) "store-value")
          (if (= (size args) 1) (ci-exit s "restart" r (at args 0)) (ci-bad s "store-value restart arity")))
