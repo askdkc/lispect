@@ -1,0 +1,15 @@
+; An empty copy must still work in a bitwise operation.
+(let* ((bits (make-array 128 :element-type 'bit :initial-element 0))
+       (empty (subseq bits 0 0))
+       (slice (subseq bits 0 8)))
+  (assert (typep empty 'simple-bit-vector))
+  (assert (eq empty (bit-and empty #* t)))
+  (assert (typep slice '(simple-bit-vector 8)))
+  (setf (sbit slice 0) 1)
+  (assert (zerop (sbit bits 0)))
+  (assert (equal (reverse slice) #*00000001)))
+(let* ((v (make-array 6 :element-type '(unsigned-byte 8) :fill-pointer 4
+                        :initial-contents '(1 2 3 4 5 6)))
+       (part (subseq v 1)))
+  (assert (typep part '(simple-array (unsigned-byte 8) (3))))
+  (assert (equalp part #(2 3 4))))

@@ -1,0 +1,33 @@
+; Exercise the actual assembler cold load inside the native SB-COLD host.
+; SBCL 2.6.11 src/compiler/generic/genesis.lisp, see compiler/sbcl/COPYING.
+(in-package "SB-FASL")
+(defun lispect-check-routines ()
+  (let* ((code *assembler-routines*)
+         (base (assembler-code-insts-start))
+         (end (+ (descriptor-base-address code) (code-object-size code))))
+    (assert (= (descriptor-widetag code) sb-vm:code-header-widetag))
+    (assert (= base (sap-int (code-instructions code))))
+    (assert (eq (descriptor-gspace code) *read-only*))
+    (assert *asm-routine-alist*)
+    (dolist (entry *asm-routine-alist*)
+      (let ((addr (lookup-assembler-reference (car entry))))
+        (assert (= addr (+ base (cdr entry))))
+        (assert (and (<= base addr) (< addr end) (zerop (mod addr 4))))))
+    (dolist (name sb-vm::*runtime-asm-routines*)
+      (assert (= (descriptor-bits (cold-symbol-value name))
+                 (lookup-assembler-reference name))))
+    (list (length *asm-routine-alist*) (length sb-vm::*runtime-asm-routines*)
+          base (- end base))))
+
+(defun lispect-check-master (path)
+  (let ((init (symbol-function 'init-runtime-routines)) result)
+    (unwind-protect
+         (progn
+           (setf (symbol-function 'init-runtime-routines)
+                 (lambda ()
+                   (funcall init)
+                   (setf result (lispect-check-routines))))
+           (sb-cold:genesis :object-file-names (list path) :verbose nil)
+           (assert result)
+           result)
+      (setf (symbol-function 'init-runtime-routines) init))))

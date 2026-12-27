@@ -1,0 +1,17 @@
+(assert (equal (multiple-value-list (decode-universal-time 0 0))
+               '(0 0 0 1 1 1900 0 nil 0)))
+(assert (= (encode-universal-time 0 0 0 1 1 1970 0) 2208988800))
+(assert (equal (multiple-value-list
+                (decode-universal-time (encode-universal-time 6 7 4 29 2 2000 11/2) 11/2))
+               '(6 7 4 29 2 2000 1 nil 11/2)))
+(dolist (ut '(0 61000 2208988800 3929999999 4356479999 4356480000 99999999999))
+  (dolist (zone '(0 -9 11/2 -23/4 1/3600))
+    (multiple-value-bind (sec min hour day month year dow dst tz)
+        (decode-universal-time ut zone)
+      (declare (ignore dow))
+      (assert (and (not dst) (= zone tz)))
+      (assert (= ut (encode-universal-time sec min hour day month year tz))))))
+(dolist (ut '(0 2208988800 3919042799 3919042800 3929999999 4356479999 4356480000 99999999999))
+  (format t "~S~%" (multiple-value-list (decode-universal-time ut))))
+(assert (= 9 (length (multiple-value-list (get-decoded-time)))))
+t

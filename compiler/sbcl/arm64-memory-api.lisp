@@ -1,0 +1,87 @@
+; SBCL src/compiler/arm64/{memory,cell,call,array}.lisp. CMUCL,
+; Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun me64-barrier ((s node) (dest node) (object node) (addr i64) (tmp i64) (refs node)) unit
+  (when (mb-required? s object refs)
+    (su64-note s dest (ci-nil) "card-table-index-mask" "ubfm-imms")
+    (co64-words s dest (me64-card addr tmp))))
+(defun me64-indexed ((s node) (dest node) (vop node) (args node) (out node) (tmp node) (pair bool)) node
+  (let* ((variant (at (at vop 1) 22)) (object (at args 0)) (base (vg-reg s args 0))
+         (idx (at args 1)) (lit (if (and (= (mv-sc idx) "immediate") (ir-kind? (at idx 5) "sb-kernel::constant"))
+                                    (at (at idx 5) 8) (missing)))
+         (addr (vg-reg s tmp 0)) (offset (if pair (iv-num 2) (ci-car variant)))
+         (lowtag (if pair (iv-num 15) (ci-first variant 1))))
+    (cond ((not (and (bn-count? offset 2097151) (bn-count? lowtag 15)
+                     (if (found lit) (sx-fixnum? lit) (mv-gpr? idx)))) (ci-type-error s "word-index CAS"))
+          (else
+           (co64-words s dest (me64-address base (if (found lit) 0 (vg-reg s args 1)) lit
+                                          (pos offset) (pos lowtag) addr))
+           (if pair
+             (progn
+               (me64-barrier s dest object addr (vg-reg s tmp 1) (ci-yes))
+               (co64-words s dest (me64-pair s args out addr)))
+             (let ((lse (not (ci-null (at (at vop 1) 7)))))
+               (when (= (mv-sc (at args 3)) "descriptor-reg")
+                 (me64-barrier s dest object (if (= (pos lowtag) 15) addr base) 9
+                   (at (at (at (at vop 5) 7) 7) 7)))
+               (if (and lse (not (ap64-lse? s))) (progn (ci-bad s "ARMv8.1 CAS guard") (progn0))
+                 (co64-words s dest (me64-cas (vg-reg s args 2) (vg-reg s args 3) (vg-reg s out 0) addr lse)))))
+           (node "values")))))
+(defun me64-index ((s node) (op str) (vop node)) node
+  (let ((info (at vop 9)) (variant (at (at vop 1) 22)))
+    (cond ((ci-has " slot set-slot compare-and-swap-slot " op) (ci-cdr info))
+          ((and (ci-has " closure-ref closure-init closure-init-from-fp " op) (bn-count? (ci-car info) 2097149))
+           (ci-two (iv-num (+ 2 (pos (ci-car info)))) (iv-num 11)))
+          ((ci-pair variant) variant)
+          (else (ci-type-error s "missing memory VOP variant")))))
+(defun me64-cell ((s node) (dest node) (op str) (vop node) (args node) (out node) (tmp node)) node
+  (let* ((index (me64-index s op vop)) (offset (ci-car index)) (tag0 (ci-first index 1))
+         (object (at args 0)) (base (vg-reg s args 0)) (info (at vop 9)))
+    (cond ((not (and (bn-count? offset 2097151) (bn-count? tag0 15))) (ci-type-error s "cell layout"))
+          ((= op "compare-and-swap-slot")
+           (let ((addr (vg-reg s tmp 0)))
+             (me64-barrier s dest object base addr (at (at (at vop 5) 7) 7))
+             (co64-words s dest (me64-address base 0 (iv-num 0) (pos offset) (pos tag0) addr))
+             (co64-words s dest (me64-cas (vg-reg s args 1) (vg-reg s args 2) (vg-reg s out 0) addr (ap64-lse? s)))
+             (node "values")))
+          ((= (size out) 1)
+           (co64-words s dest (me64-slot true (vg-reg s out 0) base (pos offset) (pos tag0))) (node "values"))
+          (else
+           (let ((fp (= op "closure-init-from-fp")))
+             (cond ((= op "set-slot")
+                    (when (dl-truth (ci-first info 3)) (me64-barrier s dest object base 9 (ci-yes))))
+                   ((or fp (and (= op "closure-init") (ci-null (ci-first info 2)))) (progn0))
+                   (else (me64-barrier s dest object base 9 (at (at vop 5) 7))))
+             (co64-words s dest (me64-slot false (if fp 29 (vg-reg s args 1)) base (pos offset) (pos tag0)))
+             (node "values"))))))
+(defun me64-generate ((s node) (op str) (vop node)) node
+  (let* ((dest (ci-var s "sb-assem::*current-destination*"))
+         (args (av-tns s (at vop 5))) (out (av-tns s (at vop 6))) (tmp (av-tns s (at vop 7))))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((= op "setup-closure-environment")
+           (co64-words s dest (mv-generate s (ci-get (at s 21) "static-symbol-indices") (at tmp 0) (at out 0) 29))
+           (node "values"))
+          ((ci-has " ancestor-frame-ref ancestor-frame-set " op)
+           (let* ((read (= op "ancestor-frame-ref")) (home (if read (at args 1) (at out 0)))
+                  (reg (if read (vg-reg s out 0) (vg-reg s args 1))))
+             (if (not (mv-stack? home)) (ci-type-error s "ancestor variable home")
+               (progn (co64-words s dest (mv-stack read reg (vg-reg s args 0) (pos (at home 17)))) (node "values")))))
+          ((= op "set-instance-hashed-return-address")
+           (co64-words s dest (me64-hash (vg-reg s args 0) (vg-reg s out 0) (vg-reg s tmp 0) (vg-reg s tmp 1) (ap64-lse? s)))
+           (node "values"))
+          ((= (size args) 4) (me64-indexed s dest vop args out tmp false))
+          ((= op "%vector-cas-pair") (me64-indexed s dest vop args out tmp true))
+          (else (me64-cell s dest op vop args out tmp)))))
+
+(defun rs64-generate ((s node) (name str) (vop node)) node
+  (let* ((regs (vg-registers s vop)) (load (begins name "%raw-instance-ref/"))
+         (kind (slice name 18 (bytes name))) (dest (ci-var s "sb-assem::*current-destination*")))
+    (if (or (/= (size regs) 4) (< (rs64-base kind) 0)) (ci-type-error s "raw instance operands")
+      (let* ((base (vg-reg s regs 0)) (idx (at regs 1)) (value (vg-reg s regs 2)) (temp (vg-reg s regs 3))
+             (literal (if (and (= (mv-sc idx) "immediate") (ir-kind? (at idx 5) "sb-kernel::constant"))
+                        (at (at idx 5) 8) (missing))))
+        (if (not (if (found literal) (bn-count? literal 2097151) (mv-gpr? idx)))
+          (ci-type-error s "raw instance index")
+          (progn
+            (when (ci-ok s)
+              (co64-words s dest (rs64-access kind load base value (if (found literal) 0 (vg-reg s regs 1)) literal temp)))
+            (node "values")))))))

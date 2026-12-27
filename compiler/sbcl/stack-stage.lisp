@@ -1,0 +1,57 @@
+; SBCL 2.6.11 src/compiler/{stack,ir1util,ltn}.lisp. CMUCL,
+; Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun vs-propagate ((s node) (c node)) unit
+  (let ((again (node "yes")))
+    (while (and (found again) (ci-budget s))
+      (set-tag! again "")
+      (let ((p (dl-box (at (at c 4) 7))))
+        (while (and (not (same-node? (at p 0) (at c 3))) (ci-budget s))
+          (let ((b (at p 0)))
+            (when (vs-live s b) (set-tag! again "yes"))
+            (set-at! p 0 (at b 7))))))))
+(defun vs-edges ((s node) (c node) (insert (fn (node node node) unit))) unit
+  (bw-blocks s c (lambda ((b node)) unit
+    (let ((p (dl-box (at b 3))) (end (at (at b 17) 8)))
+      (while (and (ci-more p) (ci-budget s))
+        (let* ((to (ci-pop p)) (last (at to 5)) (start (at (at to 17) 7)))
+          (unless (or (ci-null (at to 4)) (se-eq end start)
+                      (and (ir-kind? last "sb-c::creturn") (same-node? (at to 4) (at last 4))))
+            (let ((ops (vs-discard s end start)))
+              (when (and (ci-ok s) (> (size ops) 0)) (funcall insert b to ops))))))))))
+(defun vs-analyze ((s node) (c node) (insert (fn (node node node) unit))) node
+  (let* ((ic (at c 13)) (p (dl-box (vs-generators s (at ic 8)))))
+    (unless (ci-null (at ic 9)) (dx-prepare s c))
+    (while (and (ci-more p) (ci-budget s)) (vs-pushed s (ci-pop p)))
+    (set-at! p 0 (at ic 10))
+    (while (and (ci-more p) (ci-budget s))
+      (let ((b (ci-pop p)))
+        (when (ci-null (at (at b 17) 5)) (vs-pushed s b) (progn0))))
+    (vs-propagate s c)
+    (ir-clear-flags s c)
+    (set-at! p 0 (at (at c 3) 3))
+    (while (and (ci-more p) (ci-budget s))
+      (let ((b (ci-pop p)))
+        (when (and (ir-ctran? (at b 4)) (ir-kind? (at (at b 4) 2) "sb-kernel::bind"))
+          (vs-walk s b (ci-nil)) (progn0))))
+    (when (ci-ok s) (vs-edges s c insert))
+    (node "values")))
+; Preserve the LVAR objects in the cleanup IR. The operand is already
+; known at conversion time, so it need not be printed and read back.
+(defun vs-insert ((s node) (before node) (after node) (ops node)) node
+  (let* ((c (at before 15)) (edge (tr-edge s)) (b (ir-block s edge c))
+         (next (at (at after 4) 2)) (info (ve-block b)) (cur (dl-box edge)))
+    (ir-add-dfo s b (at c 3))
+    (set-at! c 11 (node "t"))
+    (set-at! edge 4 b) (set-at! edge 1 (ci-keyword s "block-start"))
+    (ir-change-successor s before after b) (ir-link-blocks s b after)
+    (each ops (lambda ((op node)) unit
+      (when (ci-ok s)
+        (let ((x (ir-node "sb-c::combination" 17 13 (at next 5) (at next 6))))
+          (dx-mark op) (set-at! x 13 op)
+          (when (dl-truth (at b 5))
+            (let ((transfer (tr-edge s)))
+              (ir-use-ctran s (at b 5) transfer) (set-at! cur 0 transfer)))
+          (ir-link-node s x (at cur 0)) (set-at! b 5 x)))))
+    (set-at! b 17 info) (ct-add s info (at before 17))
+    (set-at! info 7 (at (at before 17) 8)) (set-at! info 8 (at (at after 17) 7))
+    b))

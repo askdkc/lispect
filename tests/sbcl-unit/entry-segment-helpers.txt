@@ -1,0 +1,14 @@
+sg-postits sg-label sg-close as-call as-label-position as-back-patch as-octet?
+pk-size en-label en-instruction en-generator ib-word am-direct am-assemble am-dispatch
+at-combine at-assemble at-entry at-allocations at-points ci-store ci-env ci-yes ci-package bn-count?
+pe-ensure-list sl-nconc mv-half mv-wide vm64-pad ib-compare-imm ib-return-words
+fx-tables il64-register ir-kind? co64-words co64-pointer co64-body mv-sc mv-gpr? mv-word mv-stack ar-add
+en-frame en-count-error en-count-cmp en-count-range en-verify-count am-current
+ch64-shift
+ao64-unaligned ao64-stack-cons ao64-store ao64-cells
+vm64-static-index vm64-static-symbols al-symbol-offset
+ar-bcond ao64-tramp so-pack
+av-move av-append ar-multiple ar-finish ib-compare
+mv-stack?
+fu64-transfer fu64-entry fu64-designator vt-static vm64-static-offset vm64-tail-offset vm64-static-functions
+ao64-store

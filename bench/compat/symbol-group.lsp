@@ -1,0 +1,10 @@
+; Run only these ANSI files from an isolated checkout.
+(load "gclload1.lsp")
+(in-package :cl-test)
+(load "packages/find-all-symbols.lsp")
+(load "environment/apropos-list.lsp")
+(load "environment/apropos.lsp")
+(rt:do-tests)
+(format t "~&SYMBOL-RESULT ~D ~D~%" (length rt::*passed-tests*) (length rt::*failed-tests*))
+(dolist (x rt::*failed-tests*) (format t "~&FAIL ~A~%" x))
+(null rt::*failed-tests*)

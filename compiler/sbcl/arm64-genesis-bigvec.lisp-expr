@@ -1,0 +1,5 @@
+(src/compiler/generic/genesis.lisp common-lisp-user
+ (defconstant +smallvec-length+) (deftype smallvec) make-smallvec
+ (defstruct bigvec) make-bigvec bvref (defun (setf bvref)) bvlength
+ expand-bigvec (macrolet make-bvref-n) (defun (setf bvref-s32))
+ write-bigvec-as-sequence read-into-bigvec (macrolet access) (defparameter *bigvec-for-write-words*) write-words)

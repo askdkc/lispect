@@ -52,9 +52,26 @@
   (integer (slice kind (if (begins kind "(signed") 13 15) (- (bytes kind) 1))))
 (defun sa-numeric-kind? ((kind str)) bool
   (or (sa-complex-kind? kind) (= kind "fixnum") (= kind "single-float") (= kind "double-float") (sa-byte-type? kind)))
+; Intersect integer ranges before upgrading to a storage class. A signed
+; width includes the sign bit. Darwin ARM64 fixnums have 62 value bits.
+; See src/code/type.lisp TYPE-INTERSECTION and src/code/cross-misc.lisp
+; UPGRADED-ARRAY-ELEMENT-TYPE. Do not upgrade the operands independently.
+(defun sa-byte-intersection ((parts node)) str
+  (let ((p (dl-box parts)) (unsigned (node "")) (width (iv-num 65)))
+    (while (and (ci-more p) (>= (pos width) 0))
+      (let* ((type (ci-pop p)) (head0 (ci-key (ci-car type))) (bits (ci-first type 1)))
+        (cond ((= (ci-key type) "fixnum") (move width (dt-min (pos width) 62)))
+              ((and (ci-has " signed-byte unsigned-byte " head0)
+                    (ci-null (ci-cdr (ci-cdr type))) (integer? (tag bits)) (> (pos bits) 0))
+               (when (= head0 "unsigned-byte") (set-tag! unsigned "yes"))
+               (move width (dt-min (pos width) (- (pos bits) (if (= head0 "signed-byte") 1 0)))))
+              (else (move width -1)))))
+    (if (or (not (ci-null (dl-load p))) (< (pos width) 0)) "t"
+      (sa-byte-kind (not (found unsigned)) (if (found unsigned) (dt-max 1 (pos width)) (+ 1 (pos width)))))))
 (defun sa-upgrade-number ((type node)) str
   (let ((name (ci-name (if (ci-pair type) (ci-car type) type))))
-    (cond ((and (= name "integer") (ci-pair type))
+    (cond ((and (= name "and") (ci-pair type)) (sa-byte-intersection (ci-cdr type)))
+          ((and (= name "integer") (ci-pair type))
            (sa-interval-kind (ci-first type 1) (ci-first type 2)))
           ((and (= name "mod") (ci-pair type) (dl-number? (ci-first type 1))
                 (> (dl-cmp (ci-first type 1) (iv-num 0)) 0))
@@ -184,3 +201,6 @@
          (sa-byte-kind false (- (sb_lane_width kind) 1)))
         ((sb_lane_tag kind) (sa-byte-kind (>= kind 189) (sb_lane_width kind)))
         (else "")))
+
+; Physical data behind a simple specialized array header.
+(defun sa-raw-data ((vector node)) node (at (at vector 1) 0))

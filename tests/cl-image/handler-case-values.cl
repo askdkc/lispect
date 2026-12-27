@@ -1,0 +1,16 @@
+; CAREFUL-CALL in src/compiler/ir1util.lisp collects zero or more values.
+(defun checked-call (fn args)
+  (handler-case (apply fn args)
+    (error () (values nil nil))
+    (:no-error (&rest results) (values results t))))
+(assert (equal (multiple-value-list (checked-call #'floor '(1048577 2))) '((524288 1) t)))
+(assert (equal (multiple-value-list (checked-call #'values nil)) '(nil t)))
+(assert (equal (multiple-value-list (checked-call #'error '("fail"))) '(nil nil)))
+(assert (eq (handler-case (handler-case (values 1 2)
+                            (error () :wrong)
+                            (:no-error (a b) (error "~D" (+ a b))))
+              (error () :outer)) :outer))
+(let ((x 9))
+  (assert (= (handler-case 3 (:no-error (a &optional (b x)) (+ a b))) 12)))
+(assert (equal (multiple-value-list (handler-case (values 1 2) (error () nil))) '(1 2)))
+t

@@ -130,6 +130,16 @@
 (defun ci-ok ((s node)) bool (= (get s 5) ""))
 (defun ci-exit ((s node) (kind str) (key node) (v node)) node
   (when (ci-ok s) (set-at! s 5 (two kind key v))) (ci-nil))
+; SBCL src/code/target-error.lisp, STREAM-ERROR and FILE-ERROR.
+; Diagnostics are strings, but condition readers return the original object.
+ ; SBCL target-error.lisp ARITHMETIC-ERROR. Keep the operator name
+; private until the CL reader requests the interned function designator.
+(defun ci-division-error ((s node) (op str) (x node) (y node)) node
+  (ci-exit s "error" (node "division-by-zero")
+    (add (add (two "condition" (node "division-by-zero") (node op))
+              (one "arithmetic-operator" (node op))) (ci-two x y))))
+(defun ci-io-error ((s node) (kind str) (msg str) (object node)) node
+  (ci-exit s "error" (node kind) (add (two "condition" (node kind) (node msg)) object)))
 (defun ci-error ((s node) (kind str) (msg str)) node
   (ci-exit s "error" (node kind) (two "condition" (node kind) (node msg))))
  ; A cell error carries the actual Lisp name, not merely its printable key.
@@ -168,7 +178,11 @@
                      ((= (tag a) "complex") (and (ci-eql (at a 0) (at b 0)) (ci-eql (at a 1) (at b 1))))
                      (else (and (= (cn-minus-zero a) (cn-minus-zero b)) (dl-equal a b)))))))))
 (defun ci-equal-leaf? ((s node) (a node) (b node)) bool
-  (or (and (sh-bit-vector? a) (sh-bit-vector? b)
+  (or (and (or (cf-string-object? a) (and (ca-vector-view? a) (= (cq-element a) "nil")))
+           (or (cf-string-object? b) (and (ca-vector-view? b) (= (cq-element b) "nil")))
+           (let ((x (cf-text-view s a)) (y (cf-text-view s b)))
+             (and (= (tag x) "text") (= (tag y) "text") (= (get x 0) (get y 0)))))
+      (and (sh-bit-vector? a) (sh-bit-vector? b)
            (dl-vector-equal (if (ca-vector-view? a) (ca-view-sequence s a) (if (= (tag a) "bits") a (sh-active a)))
                             (if (ca-vector-view? b) (ca-view-sequence s b) (if (= (tag b) "bits") b (sh-active b)))))
       (and (= (tag a) (tag b))
@@ -339,20 +353,28 @@
         (or (= state "quote")
             (and (not (ci-has " other start-stuff start-marker start-dot-stuff start-dot-marker " state))
                  (not (ci-quote-sign? (peek raw (- n 1))))))))))
+ ; SBCL OUTPUT-SYMBOL-CASE-DISPATCH handles the mixed-case and
+; Unicode presentation rules. Escaped tokens retain their spelling.
 (defun ci-print-case-token ((s node) (raw str) (escape bool)) str
   (let* ((plain (if escape (ci-print-token raw) raw))
          (token (if (and escape (= plain raw) (ci-radix-token? s raw)) (cat3 "|" raw "|") plain))
-         (mode (ci-name (ci-var s "*print-case*"))))
-    (if (and (= token raw) (= raw (dialect-upper raw)))
-      (cond ((= mode "downcase") (lower token))
-            ((= mode "capitalize") (cp-text (sp-string-case s "string-capitalize" (one "args" (dl-text token)))))
-            (else token))
-      token)))
+         (table (ci-var s "*readtable*")) (reader (at table 0))
+         (mode (ci-var s "*print-case*")) (key (ci-kw reader)))
+    (cond ((and escape (= plain raw) (= key "downcase") (/= (lower raw) raw))
+           (cat3 "|" raw "|"))
+          ((or (/= token raw) (= key "preserve") (= (ci-kw mode) key)) token)
+          (else
+           (let ((fn (ci-get (at s 1) "lispect-xc-print::output-symbol-case-dispatch")))
+             (if (and (ci-ok s) (found fn))
+               (let ((stream (one "output-stream" (node ""))))
+                 (ce-call s (missing) fn (add (add (add (two "args" mode reader) (dl-text raw)) stream) table))
+                 (join (at stream 0) ""))
+               (if (= (ci-kw mode) "downcase") (lower raw) raw)))))))
 (defun ci-print-symbol ((s node) (v node) (escape bool)) str
   (let ((raw (cs-spelling v)) (home (ci-package s (get v 2))) (current (ci-var s "*package*")))
     (cond ((not escape) (ci-print-case-token s raw false))
           ((ci-keyword? v) (cat ":" (ci-print-case-token s raw true)))
-          ((and (found current) (ci-eql v (cs-intern current raw false))) (ci-print-case-token s raw true))
+          ((and (found home) (found current) (ci-eql v (cs-intern current raw false))) (ci-print-case-token s raw true))
           ((not (found home)) (cat (if (or (dl-truth (ci-var s "*print-gensym*"))
                                             (dl-truth (ci-var s "*print-readably*"))) "#:" "")
                                    (ci-print-case-token s raw true)))
@@ -463,23 +485,65 @@
             ((>= bound 0) (put parts "..."))
             (else (ci-error s "print-not-readable" "printer list resource limit") (progn0))))
     (cat3 "(" (join parts " ") ")")))
+; SBCL src/code/print.lisp PRINT-OBJECT (VECTOR). Read numeric
+; elements in place. Reconstructing the same specialized array here
+; would re-enter the printer without advancing the element index.
 (defun ci-print-vector ((s node) (v node) (escape bool) (depth i64)) str
-  (let* ((bound (ci-print-bound s "*print-length*")) (parts (node ""))
-         (n (dt-min (size v) (if (< bound 0) 1000000 bound))))
-    (when (and (< bound 0) (< n (size v)))
+  (let* ((view (ca-vector-view? v)) (readable (and view (dl-truth (ci-var s "*print-readably*"))))
+         (length0 (cond (readable (pos (at (at v 0) 0))) (view (pos (ca-view-length v))) (else (size v))))
+         (bound (ci-print-bound s "*print-length*")) (parts (node ""))
+         (n (dt-min length0 (if (< bound 0) 1000000 bound))))
+    (when (and (< bound 0) (< n length0))
       (ci-error s "print-not-readable" "printer vector resource limit") (progn0))
+    (when readable
+      (put parts (ci-print-value s (ci-one (at (at v 0) 0)) true (+ depth 1)))
+      (put parts (ci-print-value s (ca-element-form s (cq-element v)) true (+ depth 1))))
     (fold (i 0 n) (unused 0)
-      (when (ci-ok s) (put parts (ci-print-value s (at v i) escape (+ depth 1)))) 0)
-    (when (and (ci-ok s) (< n (size v))) (put parts "..."))
-    (cat3 "#(" (join parts " ") ")")))
-; Render a structure through its installed PRINT-OBJECT primary method.
+      (when (ci-ok s)
+        (let ((item (if view (ca-linear-read s v (iv-num i)) (at v i))))
+          (put parts (ci-print-value s item escape (+ depth 1))))) 0)
+    (when (and (ci-ok s) (< n length0)) (put parts "..."))
+    (cat3 (if readable "#A(" "#(") (join parts " ") ")")))
+; SBCL src/code/print.lisp SUB-OUTPUT-ARRAY-GUTS. A truncated axis
+; still advances the row-major index by the full size of each subarray.
+(defun ci-print-axis ((s node) (v node) (escape bool) (depth i64)
+                      (axis i64) (start i64) (length i64) (level i64)) str
+  (let ((shape (at v 0)))
+    (cond ((= axis (size shape))
+           (ci-print-value s (ca-linear-read s v (iv-num start)) escape depth))
+          ((and (>= level 0) (>= depth level)) "#")
+          (else
+            (let* ((parts (node "parts")) (n (pos (at shape axis)))
+                   (stop (if (< length 0) n (dt-min length n)))
+                   (stride (fold (j (+ axis 1) (size shape)) (k 1) (* k (pos (at shape j))))))
+              (fold (i 0 stop) (unused 0)
+                (when (ci-ok s)
+                  (put parts (ci-print-axis s v escape (+ depth 1) (+ axis 1)
+                               (+ start (* i stride)) length level))) 0)
+              (when (< stop n) (put parts "..."))
+              (cat3 "(" (join parts " ") ")"))))))
+(defun ci-print-array ((s node) (v node) (escape bool) (depth i64)) str
+  (let* ((shape (at v 0)) (rank (size shape)) (readable (dl-truth (ci-var s "*print-readably*")))
+         (extended (and readable (or (/= (cq-element v) "t")
+                          (fold (i 1 rank) (lost false)
+                            (or lost (and (= (get shape (- i 1)) "0") (/= (get shape i) "0")))))))
+         (body (ci-print-axis s v escape depth 0 0 (ci-print-bound s "*print-length*")
+                              (ci-print-bound s "*print-level*"))))
+    (if extended
+      (let ((dims (if (= rank 0) "()" (ci-print-value s (dl-suffix shape 0) true (+ depth 1))))
+            (element (ci-print-value s (ca-element-form s (cq-element v)) true (+ depth 1))))
+        (cat4 "#A(" dims " " (cat4 element " . " body ")")))
+      (cat4 "#" (decimal rank) "A" body))))
+; Render an instance through its installed PRINT-OBJECT primary method.
 ; The caller's printer owns the output buffer and dynamically bound escape flag.
 (defun ci-print-structure ((s node) (v node) (escape bool) (depth i64)) str
   (let* ((g (ci-get (at s 1) "print-object"))
          (stream (one "output-stream" (node "")))
          (args (two "args" v stream))
          (m (if (= (tag g) "generic") (cg-select s g args) (missing))))
-    (if (not (found m)) (sd-print-default s v escape depth)
+    (if (not (found m))
+      (if (= (tag v) "struct") (sd-print-default s v escape depth)
+        (cat3 "#<" (ci-show (cf-type-of s v) false 0) ">"))
       (let ((saved (at s 4)))
         (set-at! s 4 (ci-env saved "*print-escape*" (dl-bool escape)))
         (ce-call s (missing) g args)
@@ -542,21 +606,37 @@
 (defun ci-print-plain ((s node) (v node) (escape bool) (depth i64)) str
   (let ((level (ci-print-bound s "*print-level*")))
     (cond ((> depth 256) (ci-error s "print-not-readable" "printer depth resource limit") "#")
-          ((and (>= level 0) (>= (+ depth (ci-pretty-depth s)) level) (ci-print-aggregate? v)) "#")
+          ((and (>= level 0) (>= (+ depth (ci-pretty-depth s)) level) (or (= (tag v) "struct") (ci-print-aggregate? v))) "#")
+          ((ci-has " nil t " (tag v))
+           (ci-print-case-token s (dialect-upper (tag v)) (or escape (dl-truth (ci-var s "*print-readably*")))))
           ((= (tag v) "sym") (ci-print-symbol s v (or escape (dl-truth (ci-var s "*print-readably*")))))
-          ((and (not escape) (not (dl-truth (ci-var s "*print-readably*"))) (cs-bound-restart? v)) (cs-bound-restart-report s v))
+          ((and (not escape) (not (dl-truth (ci-var s "*print-readably*"))) (= (tag v) "restart") (>= (size v) 5))
+           (cs-restart-report s v))
+          ((and (= (tag v) "char") (or escape (dl-truth (ci-var s "*print-readably*"))))
+           (cat "#\\" (if (= (get v 0) " ") " " (ct-character s v true false))))
+          ((= (tag v) "path") (cp-print-path s v escape))
           ((dl-rational? v) (ci-print-rational s v))
+          ((and (dl-float? v) (not (cn-special? v))) (ct-print-finite s v))
           ((= (tag v) "complex") (cat4 "#C(" (ci-print-value s (at v 0) escape (+ depth 1))
                                         " " (cat (ci-print-value s (at v 1) escape (+ depth 1)) ")")))
           ((and (cf-array? v) (not (cf-string-object? v))
                 (not (ci-print-array-allowed? s)))
            (cat3 "#<" (dialect-upper (cf-builtin-type-name v)) ">"))
           ((ci-pair v) (ci-print-list s v escape depth))
-          ((and (= (tag v) "array") (= (cq-element v) "nil")) "#<NIL-ARRAY>")
+          ((and (= (tag v) "array") (= (cq-element v) "nil"))
+           (cond ((and (ca-vector-view? v) (= (pos (ca-view-length v)) 0)
+                       (not (dl-truth (ci-var s "*print-readably*"))))
+                  (if escape "\"\"" ""))
+                 ((not (dl-truth (ci-var s "*print-readably*"))) "#<NIL-ARRAY>")
+                 ((= (ca-total v) 0) (ci-print-array s v true depth))
+                 (else (ci-error s "print-not-readable" "array has no readable elements") "")))
+          ((and (ca-vector-view? v) (sa-numeric-kind? (cq-element v))) (ci-print-vector s v escape depth))
           ((ca-vector-view? v) (ci-print-value s (ca-convert s (cq-element v) (ca-view-sequence s v)) escape depth))
+          ((= (tag v) "array") (ci-print-array s v escape depth))
           ((= (tag v) "fill-vector") (ci-print-value s (sh-active v) escape depth))
           ((= (tag v) "vector") (ci-print-vector s v escape depth))
-          ((= (tag v) "struct") (ci-print-structure s v escape depth))
+          ((mt-ready? v) (mt-print s v))
+          ((ci-has " struct object " (tag v)) (ci-print-structure s v escape depth))
           (else (ci-show v escape 0)))))
 (defun ci-arg ((a node) (i i64)) node (if (< i (size a)) (at a i) (ci-nil)))
 (defun ci-opt ((args node) (i i64) (name str) (default node)) node
@@ -569,12 +649,25 @@
 ; mixed evaluator budget, in addition to the dedicated native-depth limit.
 (defun ci-eval-depth-allowed? ((s node)) bool
   (< (+ (pos (at s 11)) (pos (ci-native-depth s))) 256))
+ ; SBCL src/code/stream.lisp WITH-STANDARD-IO-SYNTAX.
+; Fresh standard tables isolate mutations from the caller and later reads.
+(defun ci-standard-io-bindings ((s node) (saved node)) node
+  (let* ((base (ci-env saved "*package*" (ci-package s "cl-user")))
+         (reader (ci-env (ci-env (ci-env base "*read-base*" (iv-num 10))
+                   "*read-default-float-format*" (ci-cl-symbol s "single-float"))
+                   "*readtable*" (sh-readtable (ci-nil) (ci-keyword s "upcase"))))
+         (printer (ci-env (ci-env (ci-env reader "*print-base*" (iv-num 10))
+                    "*print-case*" (ci-keyword s "upcase")) "*print-pprint-dispatch*" (pp-dispatch-table)))
+         (enabled (read-all "*print-array* *print-escape* *print-gensym* *print-readably* *read-eval*"))
+         (disabled (read-all "*print-circle* *print-length* *print-level* *print-lines* *print-miser-width* *print-pretty* *print-radix* *print-right-margin* *read-suppress*"))
+         (scope (fold (i 0 (size enabled)) (env printer) (ci-env env (get enabled i) (ci-yes)))))
+    (fold (i 0 (size disabled)) (env scope) (ci-env env (get disabled i) (ci-nil)))))
 (defun ci-image () node
   (let* ((s (node "image")) (globals (ci-table 2047)))
     (push! s globals) (push! s (ci-table 4095)) (push! s (ci-table 1023)) (push! s (ci-table 63))
     (push! s (missing)) (push! s (missing)) (put s "0") (push! s (missing)) (put s "1000000")
     (push! s (ci-table 255)) (put s "0") (put s "0") (push! s (ci-table 255)) (push! s (ci-table 255))
-    (push! s (dl-random-state)) (put s "0") (put s "0") (put s "0") (push! s (ci-table 255))
+    (push! s (mt-seed 5489)) (put s "0") (put s "0") (put s "0") (push! s (ci-table 255))
     (push! s (ca-alphabet)) (push! s (ci-table 255)) (push! s (ci-table 255)) (push! s (ci-nil)) (push! s (missing))
     (push! s (ci-table 255)) (push! s (ci-nil))
     (push! s (cs-char-names)) (push! s (ci-nil)) (push! s (missing))
@@ -588,7 +681,7 @@
     (push! s (iv-num 0))
     ; Native callback count; slot 11 remains total evaluator nesting.
     (push! s (iv-num 0))
-    ; 38 active operand sites, 39 shared code shapes, 40 cache count,
+    ; 38 active operand sites, 39 shared code shapes, 40 cache count (source host also tracks retained bytes),
     ; 41 nested compilation depth.
     (push! s (missing)) (push! s (ci-table 511)) (push! s (iv-num 0)) (push! s (iv-num 0))
     (push! s (missing)) ; 42 resumed arguments of an interrupted combination
@@ -596,23 +689,20 @@
     ; 45 separately compiled lexical operands.
     (push! s (iv-num 0)) (push! s (iv-num 0)) (push! s (iv-num 0))
     (push! s (iv-num (cn-default-modes))) ; 46 ARM64 floating-point modes
-    (push! s (dl-random-state)) ; 47 private HASH-LAYOUT-NAME random state
+    (push! s (mt-copy (at s 14))) ; 47 private HASH-LAYOUT-NAME random state
     (push! s (ci-table 31)) ; 48 function name syntax checkers
     (put s "") ; 49 optional trusted build directory
     (push! s (missing)) ; 50 active compilation unit
     (put s "") ; 51 optional retry point before a disk source read
-    (push! s (missing)) ; 52 reserved for image entry metadata
-    (push! s (missing)) ; 53 rolling LOAD checkpoint
-    (push! s (iv-num 0)) ; 54 code emissions
+    (push! s (sx-native-signature)) ; 52 immutable ARM64 entry metadata
+    (push! s (missing)) ; 53 rolling LOAD checkpoint, independent of stream reads
+    (push! s (iv-num 0)) ; 54 code emission requests on cache misses
+    (push! s (missing)) ; 55 active named trace hooks
     (let ((cl (ci-new-pkg s "common-lisp")) (user (ci-new-pkg s "common-lisp-user")))
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)
       (each (read-all (cat (ci-builtins) "")) (lambda ((n node)) unit (ci-intern cl (tag n)) (progn0)))
-      (each (read-all "*package* *read-base* *read-default-float-format* *read-eval* *read-suppress* *debug-io* *query-io* *standard-input* *terminal-io* *readtable* *standard-output* *error-output* *trace-output* *print-circle* *print-pretty* *print-right-margin* *print-miser-width* *print-pprint-dispatch* *print-base* *print-radix* *print-case* *print-array* *print-gensym* *print-lines* *print-length* *print-level* *print-readably* *print-escape* *random-state* *gensym-counter*
-              *default-pathname-defaults* *load-truename* *load-pathname* *compile-file-truename*
-              *compile-file-pathname* *load-verbose* *load-print* *compile-print* *compile-verbose* *features*")
-        (lambda ((n node)) unit
-          (ci-intern cl (tag n)) (ci-put (at s 12) (tag n) (ci-yes)) (ci-global s (tag n) (ci-nil)) (progn0)))
+      (sv-bind-specials s cl)
       (ci-global s "*package*" user)
       (ci-global s "*read-base*" (iv-num 10))
       (ci-global s "*read-eval*" (ci-yes))
@@ -627,9 +717,14 @@
       (ci-global s "*gensym-counter*" (iv-num 0))
       (ci-global s "*features*" (ci-two (ci-keyword s "lispect") (ci-keyword s "unix")))
       (ci-global s "*readtable*" (sh-readtable (ci-nil) (ci-keyword s "upcase")))
-      (each (read-all "*debug-io* *query-io* *standard-input* *terminal-io* *trace-output*")
-        (lambda ((x node)) unit (ci-global s (tag x) (node "stdin")) (progn0)))
-      (ci-global s "*standard-output*" (one "stdout" (ci-nil))) (ci-global s "*error-output*" (one "stderr" (ci-nil)))
+      (let* ((input (two "stdin" (dl-text "") (iv-num 0)))
+             (output (one "stdout" (ci-nil)))
+             (terminal (two "two-way-stream" (two "args" input output) (ci-yes))))
+        (ci-global s "*standard-input*" input)
+        (ci-global s "*standard-output*" output)
+        (each (read-all "*debug-io* *query-io* *terminal-io*")
+          (lambda ((x node)) unit (ci-global s (tag x) terminal) (progn0))))
+      (ci-global s "*error-output*" (one "stderr" (ci-nil)))
       (ci-global s "*default-pathname-defaults*" (one "path" (node "./")))
       (let ((keys (node "args")) (internal (ci-new-pkg s "sb-int")))
         (each (read-all (sp-lambda-keys)) (lambda ((name node)) unit

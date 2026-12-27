@@ -3,6 +3,7 @@
 ; ARM64 specialized vector tags are consecutive at stride 4. The five
 ; signed formats follow the ten unsigned formats and precede four floats.
 ; Shared by the heap primitives and the isolated word-level tests.
+(defun sb_lane_mask ((n i64)) i64 (if (= n 64) -1 (- (shl 1 n) 1)))
 (defun sb_lane_tag ((kind i64)) bool
   (and (>= kind 145) (<= kind 221) (= (logand kind 3) 1)))
 (defun sb_lane_shift ((kind i64)) i64
@@ -20,7 +21,7 @@
 ; COMPLEX-DOUBLE has two 64-bit components, addressed separately.
 (defun sb_lane_count ((kind i64) (n i64)) i64 (if (= kind 221) (* n 2) n))
 (defun sb_lane_width ((kind i64)) i64
-  (if (= kind 221) 64 (shl 1 (sb_lane_shift kind))))
+  (if (or (= kind 141) (= kind 221)) 64 (shl 1 (sb_lane_shift kind))))
 (defun sb_lane_index ((width i64) (i i64)) i64 (shr (* width i) 6))
 (defun sb_lane_offset ((width i64) (i i64)) i64 (logand (* width i) 63))
 (defun sb_lane_extract ((word i64) (width i64) (i i64)) i64

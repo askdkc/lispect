@@ -1,0 +1,7 @@
+(src/code/cross-early.lisp common-lisp-user (defmacro defglobal))
+(src/code/cmacros.lisp common-lisp-user (defmacro def!struct))
+(src/code/early-raw-slots.lisp common-lisp-user (defstruct raw-slot-data)
+ (defglobal *raw-slot-data*) !raw-slot-data-init)
+(src/code/defstruct.lisp common-lisp-user
+ (def!struct defstruct-slot-description)
+ (defconstant sb-vm:dsd-index-shift) (defconstant sb-vm:dsd-raw-type-mask) pack-dsd-bits dsd-index)

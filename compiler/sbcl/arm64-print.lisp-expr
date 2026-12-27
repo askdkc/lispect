@@ -4,5 +4,10 @@
 (src/code/cross-misc.lisp lispect-xc-print (defmacro truly-the))
 (src/code/target-error.lisp lispect-xc-print read-evaluated-form)
 (src/code/pprint.lisp lispect-xc-print print-pretty-on-stream-p)
-(src/code/print.lisp lispect-xc-print print-not-readable-error %print-unreadable-object)
-(src/code/macros.lisp lispect-xc-print (sb-xc:defmacro print-unreadable-object defmacro))
+(src/code/print.lisp lispect-xc-print print-not-readable-error %print-unreadable-object
+ output-preserve-symbol output-lowercase-symbol output-uppercase-symbol
+ output-capitalize-symbol output-invert-symbol output-symbol-case-dispatch)
+(src/code/macros.lisp lispect-xc-print (sb-xc:defmacro print-unreadable-object defmacro)
+ (sb-xc:defmacro with-open-stream defmacro))
+(src/code/target-pathname.lisp lispect-xc-print logical-namestring-p (deftype logical-namestring))
+(src/code/defpackage.lisp lispect-xc-print briefly-describe-symbol apropos)

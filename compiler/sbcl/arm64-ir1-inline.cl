@@ -6,11 +6,18 @@
 ; Sources: src/compiler/{main,ir1tran,ir1tran-lambda,ir1-translators}.lisp
 ; CMUCL, Carnegie Mellon University, public domain. See COPYING and CREDITS.
 (in-package "COMMON-LISP-USER")
+; COMPILE of a generated named block can report NIL for the lambda
+; name. Accept only the exact DEFUN block emitted below in that case.
 (defun lispect-function-source (name)
   (multiple-value-bind (form closed actual)
       (function-lambda-expression (symbol-function name))
     (declare (ignore closed))
-    (assert (and (eq actual name) (eq (car form) 'lambda)))
+    (let ((body (cddr form)))
+      (loop while (and (consp (first body)) (eq (caar body) 'declare)) do (pop body))
+      (assert (and (eq (car form) 'lambda)
+                   (or (eq actual name)
+                       (and (null actual) (consp (first body))
+                            (eq (caar body) 'block) (eq (second (first body)) name))))))
     form))
 (defun lispect-compile-host-function (name source)
   ;; COMPILE receives a LAMBDA. Preserve the named block originally

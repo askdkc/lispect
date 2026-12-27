@@ -1,0 +1,12 @@
+; Run only these ANSI files from an isolated checkout.
+(load "gclload1.lsp")
+(in-package :cl-test)
+(load "streams/make-concatenated-stream.lsp")
+(load "streams/concatenated-stream-streams.lsp")
+(load "streams/make-echo-stream.lsp")
+(load "streams/echo-stream-input-stream.lsp")
+(load "streams/echo-stream-output-stream.lsp")
+(rt:do-tests)
+(format t "~&STREAM-RESULT ~D ~D~%" (length rt::*passed-tests*) (length rt::*failed-tests*))
+(dolist (x rt::*failed-tests*) (format t "~&FAIL ~A~%" x))
+(null rt::*failed-tests*)

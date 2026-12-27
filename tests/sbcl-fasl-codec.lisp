@@ -59,3 +59,13 @@
 (assert (= (tag (fp-machine-pack "// lispect-arm64-v1\n335544321\n4294967296")) "invalid-code"))
 (assert (= (tag (fp-machine-pack "// lispect-arm64-v1\n335544321\n-1")) "invalid-code"))
 (assert (= (tag (fp-machine-pack "bad header")) "invalid-code"))
+; A malformed field must not advance the shared graph cursor.
+(let ((cursor (node "7")) (bad (octet-fixture 128 128 128 128 16)))
+  (assert (= (fp-varint-at bad cursor 0 0 1) -2))
+  (assert (= (pos cursor) 7))
+  (assert (= (fp-varint-at bad cursor 5 0 1) -1))
+  (assert (= (pos cursor) 7)))
+(fold (i 0 4) (k 0)
+  (let ((word (fp-word-write 4294967295)))
+    (set-at! word i (node "256"))
+    (assert (= (tag (fp-word-read word 0)) "invalid-word"))) k)

@@ -484,7 +484,7 @@
 
 ; code/numbers.lisp  %ldb
 (defun sb-target-109 ((s node) (args node)) node
-  (if (sp-arity s args "%ldb" 3 3) (let* ((v324 (at args 0)) (v325 (at args 1)) (v326 (at args 2))) (if (dl-truth (sp-compare s "<=" (dl-append (dl-append (dl-append (node "args") (iv-num 0)) v324) (iv-num 63)))) (if (dl-truth (dl-bool (integer? (tag v326)))) (sp-logic s "logand" (dl-append (dl-append (node "args") (sp-primitive s "ash" (dl-append (dl-append (node "args") v326) (sp-unary s "-" v325)))) (sp-inc s (sp-primitive s "ash" (dl-append (dl-append (node "args") (iv-num 1)) v324)) false))) (sp-load-field s v324 v325 v326)) (sp-logic s "logand" (dl-append (dl-append (node "args") (sp-primitive s "ash" (dl-append (dl-append (node "args") v326) (sp-unary s "-" v325)))) (sp-inc s (sp-primitive s "ash" (dl-append (dl-append (node "args") (iv-num 1)) v324)) false))))) (ci-nil)))
+  (if (sp-arity s args "%ldb" 3 3) (let* ((v324 (at args 0)) (v325 (at args 1)) (v326 (at args 2))) (if (dl-truth (sp-compare s "<=" (dl-append (dl-append (dl-append (node "args") (iv-num 0)) v324) (iv-num 62)))) (if (dl-truth (dl-bool (integer? (tag v326)))) (sp-logic s "logand" (dl-append (dl-append (node "args") (sp-primitive s "ash" (dl-append (dl-append (node "args") v326) (sp-unary s "-" v325)))) (sp-inc s (sp-primitive s "ash" (dl-append (dl-append (node "args") (iv-num 1)) v324)) false))) (sp-load-field s v324 v325 v326)) (sp-logic s "logand" (dl-append (dl-append (node "args") (sp-primitive s "ash" (dl-append (dl-append (node "args") v326) (sp-unary s "-" v325)))) (sp-inc s (sp-primitive s "ash" (dl-append (dl-append (node "args") (iv-num 1)) v324)) false))))) (ci-nil)))
 
 ; code/numbers.lisp  %mask-field
 (defun sb-target-110 ((s node) (args node)) node

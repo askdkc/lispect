@@ -17,7 +17,28 @@ gen=$(mktemp "${TMPDIR:-/tmp}/lispect-direct.XXXXXXXX")
 trap 'rm -f "$gen" "$gen.out"' EXIT
 awk '/^\(defun /{keep=($2 ~ /^(read-one|read-string|read-el-code|read-el-vector|read-many|read-all|skip|peek|delimiter|unescape|fail|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|progn0|add|missing|found|lookup|each|head|group\?|repl-escape|repl-text|repl-source|dialect-upper)$/)} keep' compiler/lispect.lisp > "$gen"
 awk '/^\(defun /{keep=($2=="cc-find" || $2=="sc-source-defun")}keep' compiler/emacs-core.lisp compiler/sbcl/convert.lisp >> "$gen"
+if test "$prefix" = tls-plan; then
+    cat compiler/sbcl/arm64-tls-plan.lisp >> "$gen"
+    "$lispect" run "$gen" "$tree" "$last"
+    exit 0
+fi
 cat compiler/sbcl/direct-forms.lisp >> "$gen"
+if test "$prefix" = forms; then
+    "$lispect" run "$gen" "$tree" - "$last"
+    exit 0
+fi
+if test "$prefix" = environment; then
+    "$lispect" run "$gen" "$tree" compiler/sbcl/direct-environment-prefix.cl compiler/sbcl/arm64-environment.lisp-expr --environment-image
+    exit 0
+fi
+if test "$prefix" = numeric; then
+    "$lispect" run "$gen" "$tree" compiler/sbcl/direct-number-prefix.cl compiler/sbcl/arm64-number.lisp-expr --number-image
+    exit 0
+fi
+if test "$prefix" = calendar; then
+    "$lispect" run "$gen" "$tree" compiler/sbcl/direct-time-prefix.cl compiler/sbcl/arm64-time.lisp-expr --time-image
+    exit 0
+fi
 if test "$prefix" = printer; then
     "$lispect" run "$gen" "$tree" compiler/sbcl/direct-print-prefix.cl compiler/sbcl/arm64-print.lisp-expr --image
     exit 0
@@ -45,7 +66,18 @@ mv "$gen.out" "$out/host-conditions.cl"
 "$lispect" run "$gen" "$tree" compiler/sbcl/direct-reader-prefix.cl compiler/sbcl/arm64-compat.lisp-expr > "$gen.out"
 cat compiler/sbcl/direct-reader-install.cl >> "$gen.out"
 mv "$gen.out" "$out/reader.cl"
+if test "${SBCL_ARM64_SESSION:-0}" = 1; then
+    "$lispect" run "$gen" "$tree" - compiler/sbcl/arm64-genesis-tls.lisp-expr > "$gen.out"
+    mv "$gen.out" "$out/tls-host.cl"
+    "$lispect" run "$gen" "$tree" - compiler/sbcl/arm64-core-reader.lisp-expr > "$gen.out"
+    mv "$gen.out" "$out/core-reader.cl"
+    "$lispect" run "$gen" "$tree" - compiler/sbcl/arm64-arena.lisp-expr > "$gen.out"
+    mv "$gen.out" "$out/new-arena.cl"
+fi
 cp compiler/sbcl/arm64-direct.cl compiler/sbcl/arm64-adapter.cl compiler/sbcl/arm64-target-adapter.cl compiler/sbcl/arm64-literal-types.cl compiler/sbcl/arm64-host-macros.cl compiler/sbcl/arm64-ir1-inline.cl compiler/sbcl/arm64-host-loop.cl compiler/sbcl/arm64-host-sequences.cl compiler/sbcl/arm64-reader-tail.cl compiler/sbcl/arm64-translators.cl compiler/sbcl/arm64-host-handlers.cl compiler/sbcl/arm64-blocks.cl "$out/"
+cp compiler/sbcl/arm64-workers.cl compiler/sbcl/arm64-worker-replay.cl compiler/sbcl/arm64-host-format.cl compiler/sbcl/arm64-recursive-fold.cl compiler/sbcl/arm64-keyword-cycle.cl "$out/"
+# Share source recovery and native recompilation with partial Genesis hosts.
+sed '/^(lispect-inline-edges /,$d' compiler/sbcl/arm64-ir1-inline.cl > "$out/arm64-host-functions.cl"
 if ! test -e "$out/arm64-read-adapter.cl"; then
     cp compiler/sbcl/arm64-read-adapter.cl "$out/"
 fi

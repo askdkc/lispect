@@ -71,6 +71,30 @@
                       (st8 (+ a (- 8 j)) (+ 48 (rem v 10))) (/ v 10))
                     (+ p 9)))))
       (string_out d buf end) (sys_free buf) (p_node d d))))
+ ; SBCL src/code/bignum.lisp MULTIPLY-BIGNUMS. The native image already
+; exchanges signed decimal strings with the division adapter. Accumulate
+; in base 10^9: (B-1)^2 + (B-1) + (B-1) = B^2 - 1 fits signed i64.
+(defun sb_mul_limbs ((x i64) (m i64) (y i64) (n i64) (out i64)) i64
+  (fold (i 0 m) (unused 0)
+    (let* ((digit (sb_limb x i))
+           (carry (fold (j 0 n) (c 0)
+                    (let* ((k (+ i j))
+                           (v (+ (+ (* digit (sb_limb y j)) c) (sb_limb out k))))
+                      (sb_set_limb out k (rem v 1000000000))
+                      (/ v 1000000000)))))
+      (sb_set_limb out (+ i n) carry) 0)))
+(defun p_sb_multiply ((d i64) (a i64) (b i64)) i64
+  (let* ((na (if (= (ld8 (text a)) 45) 1 0)) (nb (if (= (ld8 (text b)) 45) 1 0))
+         (la (- (length_of a) na)) (lb (- (length_of b) nb))
+         (m (/ (+ la 8) 9)) (n (/ (+ lb 8) 9)))
+    (when (or (<= m 0) (<= n 0) (> (+ la lb) 268435455))
+      (die (addr "invalid CL multiplication operands")))
+    (let* ((x (sb_read_limbs (+ (text a) na) la m)) (y (sb_read_limbs (+ (text b) nb) lb n))
+           (out (storage (* 8 (+ m n)))))
+      (if (<= m n) (sb_mul_limbs x m y n out) (sb_mul_limbs y n x m out))
+      (sys_free x) (sys_free y)
+      (sb_result_limb_text d out (+ m n) (/= na nb))
+      (sys_free out))))
 (defun p_sb_divide ((d i64) (a i64) (b i64)) i64
   (let* ((na (if (= (ld8 (text a)) 45) 1 0)) (nb (if (= (ld8 (text b)) 45) 1 0))
          (la (- (length_of a) na)) (lb (- (length_of b) nb))

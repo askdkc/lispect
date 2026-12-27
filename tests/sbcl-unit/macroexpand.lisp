@@ -1,0 +1,28 @@
+; A single mock expander returns its argument. The custom hook returns
+; the complete form instead. This tests dispatch and the expansion flag.
+(defun mx-valid-hook ((s node) (hook node)) node hook)
+(defun sh-macro ((s node) (env node) (head0 node)) node
+  (if (ci-has " first-macro second-macro if " (ci-key head0)) (node "test-expander") (ci-nil)))
+(defun ce-call ((s node) (env node) (fn node) (args node)) node
+  (cond ((= (tag fn) "test-expander") (ci-first (at args 0) 1))
+        ((= (tag fn) "constant-fn") (at fn 0))
+        (else (assert (= (size args) 3)) (assert (ci-null (at args 2))) (at args 1))))
+(defun mx-test-sym ((n str)) node (add (two "sym" (node n) (node n)) (node "common-lisp")))
+(let* ((s (float-test-state)) (inner (ci-two (mx-test-sym "second-macro") (iv-num 7)))
+       (form (ci-two (mx-test-sym "first-macro") inner)) (env (missing))
+       (fn (mx-test-sym "funcall")) (x (mx-test-sym "x")) (name (mx-test-sym "test"))
+       (local (two "f:test" (node "local-function") env)) (specials (read-all (sv-cl-specials))))
+  (set-at! s 0 (ci-table 7)) (set-at! s 21 (ci-table 7))
+  (ci-global s "*macroexpand-hook*" fn)
+  (ci-put (at s 21) "symbol-macro:x" (one "box" (ci-nil)))
+  (ci-put (at s 21) (mx-name name) (node "compiled"))
+  (assert (= (size specials) 50))
+  (assert (same-node? (at (mx-expand s env form true false) 0) inner))
+  (assert (= (get (mx-expand s env form false false) 0) "7"))
+  (assert (= (get (mx-step s env x false) 1) "t"))
+  (assert (= (get (mx-step s env (ci-two (mx-test-sym "if") x) true) 1) "nil"))
+  (assert (= (tag (mx-get s env name)) "compiled"))
+  (assert (ci-null (mx-get s local name)))
+  (ci-global s "*macroexpand-hook*" (node "custom"))
+  (assert (same-node? (at (mx-step s env form false) 0) form))
+  (assert (ci-ok s)))

@@ -1,0 +1,108 @@
+; SBCL 2.6.11 src/compiler/life.lisp. CMUCL, Carnegie Mellon
+; University, public domain. See COPYING and CREDITS.
+; Global conflicts have two links. Slot 2 walks all conflicts in one
+; block. Slot 6 walks one TN's conflicts in increasing IR2 block number.
+(defun lf-conflict ((kind node) (tn node) (block node) (number node)) node
+  (let ((v (tn-record "sb-c::global-conflicts" 7)))
+    (set-at! v 1 block) (set-at! v 3 kind) (set-at! v 4 (ve-bits))
+    (set-at! v 5 tn) (set-at! v 7 number) v))
+(defun lf-add ((kind node) (tn node) (block node) (num node)) node
+  (let ((new (lf-conflict kind tn block num)) (last (at tn 14)))
+    (if (ci-null last)
+      (progn (set-at! new 6 (at tn 13)) (set-at! tn 13 new))
+      (progn (set-at! new 6 (at last 6)) (set-at! last 6 new)))
+    (set-at! tn 14 new) (set-at! new 2 (at block 16)) (set-at! block 16 new) (node "values")))
+(defun lf-bit? ((bits node) (n node)) bool (= (get bits (pos n)) "1"))
+(defun lf-kind ((s node) (b node) (num node)) node
+  (ci-keyword s (cond ((not (lf-bit? (at b 13) num)) "read-only")
+                      ((not (lf-bit? (at b 14) num)) "write") (else "read"))))
+(defun lf-global ((s node) (tn node)) node
+  (let ((b (at tn 10)) (n (at tn 11))) (lf-add (lf-kind s b n) tn b n)))
+(defun lf-reference ((s node) (b node) (tn node) (write bool)) bool
+  (let ((kind (ci-kw (at tn 2))) (prior (at tn 10)) (n (at b 11)))
+    (cond ((ci-has " component environment constant unused " kind) true)
+          ((and (not (same-node? prior b)) (>= (pos n) 64)) false)
+          (else
+           (unless (same-node? prior b)
+             (when (ve-block? prior)
+               (when (ci-null (at tn 13)) (lf-global s tn) (progn0))
+               (lf-add (ci-keyword s "read-only") tn b n) (progn0))
+             (set-at! tn 10 b) (set-at! tn 11 n) (set-at! (at b 12) (pos n) tn)
+             (set-at! b 11 (iv-num (+ 1 (pos n)))))
+           (let ((i (pos (at tn 11))))
+             (when write (set-at! (at b 13) i (iv-num 1)))
+             (set-at! (at b 14) i (iv-num (if write 0 1))))
+           true))))
+(defun lf-scan ((s node) (b node) (relink bool)) node
+  (let ((op (dl-box (at b 10))) (lose (dl-box (ci-nil))))
+    (while (and (ve-vop? (at op 0)) (ci-null (at lose 0)) (ci-budget s))
+      (when relink (set-at! (at op 0) 2 b))
+      (let ((p (dl-box (at (at op 0) 8))))
+        (while (and (tn-ref? (at p 0)) (ci-null (at lose 0)) (ci-ok s))
+          (let ((ref (at p 0)))
+            (unless (lf-reference s b (at ref 1) (dl-truth (at ref 2))) (set-at! lose 0 (at op 0)))
+            (set-at! p 0 (at ref 6)))))
+      (set-at! op 0 (at (at op 0) 4)))
+    (at lose 0)))
+(defun lf-local ((s node) (b node)) node (lf-scan s b false))
+(defun lf-init ((s node) (b node)) node
+  (let ((p (dl-box (at b 16))))
+    (while (and (not (ci-null (at p 0))) (ci-budget s))
+      (let* ((conf (at p 0)) (n (at conf 7)))
+        (when (and (not (ci-null n)) (lf-bit? (at b 13) n)) (set-at! conf 3 (lf-kind s b n)))
+        (set-at! p 0 (at conf 2))))
+    (fold (i 0 (pos (at b 11))) (k 0)
+      (let ((tn (at (at b 12) i)))
+        (when (and (tn-valid? tn) (ci-null (at tn 13)) (= (get (at b 14) i) "1"))
+          (lf-global s tn) (progn0))) k)
+    (node "values")))
+(defun lf-clear ((s node) (b node)) node
+  (let ((p (dl-box (at b 16))))
+    (while (and (not (ci-null (at p 0))) (ci-budget s))
+      (let* ((conf (at p 0)) (tn (at conf 5)) (q (dl-box (at tn 13))) (prev (dl-box (ci-nil))))
+        (while (and (not (ci-null (at q 0))) (not (same-node? (at q 0) conf)) (ci-budget s))
+          (set-at! prev 0 (at q 0)) (set-at! q 0 (at (at q 0) 6)))
+        (if (ci-null (at prev 0)) (set-at! tn 13 (ci-nil)) (set-at! (at prev 0) 6 (ci-nil)))
+        (set-at! tn 14 (at prev 0)) (set-at! p 0 (at conf 2))))
+    (set-at! b 16 (ci-nil))
+    (fold (i 0 (pos (at b 11))) (k 0)
+      (let ((tn (at (at b 12) i)))
+        (when (tn-valid? tn)
+          (set-at! tn 10 (if (ci-null (at tn 13)) (ci-nil) (at (at tn 13) 1))))
+        (set-at! (at b 12) i (ci-nil)) (set-at! (at b 13) i (iv-num 0)) (set-at! (at b 14) i (iv-num 0))) k)
+    (set-at! b 11 (iv-num 0)) (node "values")))
+(defun lf-cut ((s node) (b node) (lose node) (number node)) node
+  (let ((new (ve-block (at b 1))) (start (at lose 3)))
+    (if (not (ve-vop? start)) (ci-bad s "split after final VOP")
+      (progn
+        (set-at! new 4 number) (ct-add s new b)
+        (set-at! new 9 start) (set-at! new 10 (at b 10))
+        (set-at! b 10 lose) (set-at! lose 3 (ci-nil)) (set-at! start 4 (ci-nil)) new))))
+(defun lf-split ((s node) (b node) (lose node) (number node)) node
+  (let ((new (lf-cut s b lose number)))
+    (when (ci-ok s)
+      (let ((p (dl-box (at new 9))))
+        (while (and (ve-vop? (at p 0)) (ci-budget s))
+          (set-at! (at p 0) 2 new) (set-at! p 0 (at (at p 0) 3)))))
+    new))
+; Reassign VOP-BLOCK while scanning the split suffix for its local
+; references. There is no intervening consumer of those block links.
+(defun lf-pre-block ((s node) (b node) (num node)) unit
+  (let ((lose (dl-box (lf-local s b))))
+    (while (and (ve-vop? (at lose 0)) (ci-budget s))
+      (lf-clear s b)
+      (if (ci-null (at (at lose 0) 3))
+        (progn (ci-unsupported s "coalescing a single VOP with over 64 local TNs") (progn0))
+        (let ((new (lf-cut s b (at lose 0) (iv-num (pos num)))))
+          (move num (+ 1 (pos num)))
+          (when (and (ci-ok s) (not (ci-null (lf-scan s new true)))) (ci-bad s "invalid split block") (progn0))
+          (when (ci-ok s) (lf-init s new) (set-at! lose 0 (lf-local s b))))))
+    (when (ci-ok s) (lf-init s b) (set-at! b 4 (iv-num (pos num))) (move num (+ 1 (pos num))))))
+(defun lf-pre ((s node) (c node)) node
+  (let ((num (iv-num 0)) (p (dl-box (at (at c 4) 7))))
+    (while (and (ir-block? (at p 0)) (not (same-node? (at p 0) (at c 3))) (ci-budget s))
+      (let ((b (at p 0)))
+        (if (ve-block? (at b 17)) (lf-pre-block s (at b 17) num)
+          (progn (ci-type-error s "IR2 block required for lifetime analysis") (progn0)))
+        (set-at! p 0 (at b 7))))
+    (node "values")))

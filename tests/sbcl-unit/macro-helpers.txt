@@ -1,0 +1,3 @@
+fail delimiter unescape read-string scan skip read-el-code read-el-vector read-one read-many read-all
+sv-cl-specials ci-yes ci-symbol-macro-cell mx-default? mx-expand mx-step mx-expansion
+sx-special? mx-locally-defined? mx-name mx-get

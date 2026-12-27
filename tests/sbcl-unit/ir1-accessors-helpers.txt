@@ -1,0 +1,2 @@
+ir-class vp-fields xm-private ci-package ci-search ci-intern-key ci-external ci-intern ci-export-name
+cf-structure-info cf-field-name cf-structure-instance? cf-structure-subtype

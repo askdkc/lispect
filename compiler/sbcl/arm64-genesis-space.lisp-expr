@@ -1,0 +1,36 @@
+(src/code/show.lisp common-lisp-user (defmacro /show0))
+(src/code/early-extensions.lisp common-lisp-user missing-arg align-up)
+(src/compiler/generic/genesis.lisp common-lisp-user
+ round-up (defvar *dynamic*) (defstruct page) (defstruct gspace) gspace-upper-bound make-gspace
+ (defstruct model-sap) (defun sap-int) (defun sap+) (macrolet (access (name)))
+ is-fixnum-lowtag (defstruct descriptor) descriptor= make-random-descriptor
+ descriptor-lowtag descriptor-base-address descriptor-fixnum %fixnum-descriptor-if-possible
+ make-fixnum-descriptor make-other-immediate-descriptor make-character-descriptor
+ gspace-claim-n-words (defconstant min-usable-hole-size) dynamic-space-claim-n-words
+ gspace-claim-n-bytes allocate-cold-descriptor)
+(src/compiler/generic/vm-macs.lisp sb-vm (defmacro pad-data-block))
+(src/compiler/generic/objdef.lisp sb-vm (defconstant code-header-size-shift))
+(src/compiler/generic/genesis.lisp common-lisp-user
+ (defvar *static*) (defvar *read-only*) (defvar *simple-vector-0-descriptor*)
+ is-other-immediate-lowtag descriptor-gspace descriptor-gspace-name descriptor-mem
+ descriptor-byte-offset (macrolet read-bits) descriptor-widetag (defstruct ltv-patch)
+ (macrolet write-bits) write-header-word write-code-header-words write-header-data+tag get-header-data
+ allocate-object emplace-vector allocate-vector)
+(src/compiler/generic/early-vm.lisp sb-vm (defconstant instance-length-shift) fixnump)
+(src/compiler/generic/early-objdef.lisp sb-vm (defconstant array-rank-position))
+(src/compiler/generic/utils.lisp sb-vm length-field-shift (defconstant array-rank-mask)
+ encode-array-rank compute-object-header)
+(src/compiler/generic/genesis.lisp common-lisp-user
+ allocate-otherptr cold-simple-vector-p cold-vector-len (macrolet vector-data)
+ integer-bits-to-core bignum-from-core bignum-to-core descriptor-integer number-pair-to-core)
+(src/compiler/generic/genesis.lisp common-lisp-user
+ write-double-float-bits float-to-core unsigned-bits-to-single-float double-float-from-core
+ complex-single-float-to-core complex-double-float-to-core number-to-core cold-cons
+ vector-in-core word-vector cold-svset cold-svref)
+(src/compiler/generic/genesis.lisp common-lisp-user vector-from-core output-gspace (defconstant bitmap-bytes-per-page) output-page-table)
+(src/compiler/generic/genesis.lisp common-lisp-user
+ (defvar core-file-name) (defvar *cold-symbol-gspace*) (defvar *unbound-marker*) (defvar *nil-descriptor*)
+ set-readonly string-literal-to-core symhash-bits set-symbol-pkgid allocate-symbol cold-set)
+(src/compiler/generic/genesis.lisp common-lisp-user (defstruct cold-layout) (defvar *cold-layouts*)
+ cold-layout-descriptor-bits (:conditional compact-instance-header)
+ allocate-struct type-dd-slots-or-lose struct-size allocate-struct-of-type)

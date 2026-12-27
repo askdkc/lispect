@@ -1,0 +1,7 @@
+(src/compiler/arm64/parms.lisp sb-c (defconstant +backend-page-bytes+))
+(src/compiler/arm64/parms.lisp sb-vm (defconstant gencgc-page-bytes) (defconstant cards-per-page))
+(src/compiler/generic/parms.lisp sb-vm !read-dynamic-space-size (defconstant alien-linkage-space-size) (defmacro gc-space-setup))
+(src/compiler/arm64/parms.lisp sb-vm (:call gc-space-setup))
+(src/compiler/generic/early-vm.lisp sb-vm (defconstant gencgc-page-words) (defconstant max-conses-per-page))
+(src/compiler/disassem.lisp sb-disassem sign-extend)
+(src/code/cross-float.lisp common-lisp-user sb-vm::sign-extend)

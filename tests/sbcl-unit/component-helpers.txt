@@ -1,0 +1,39 @@
+ci-yes ci-store ci-env ci-package ci-equal ci-allocate-pkg ci-intern ci-intern-key ci-external ci-search ci-export-name
+cm-assemble cm-linear? cm-optimize cm-optimizers
+en-call en-compute en-label en-instruction en-generator en-xep en-bind en-block-header en-emit-blocks en-generate
+lb-analyze lb-block lb-node lb-finish lb-transfer lb-kind lb-clear-tail
+ve-component ve-current ve-allocate ve-bits ve-block ve-index-items ve-template-call vp-nils
+gt-normal gt-save gt-assign-fun gt-analyze gt-assign-nlx gt-nlx-sp gt-representation
+rt-component rt-assign rt-describe rt-decide rt-analyze-return rt-annotate rt-casts
+ig-call
+it-install it-generate it-transfer it-lvar-tn it-result it-coerce it-move
+ar-epilogue ib-template ib-install ib-label ib-named ib-emit ib-if ib-conditional ib-change-flags ib-word ib-if-eq ib-generate
+ib-return ib-ref ib-finish ib-node ib-block
+vt-class vt-immediate vt-constant vt-make in-current in-find-constant al-values al-allocate al-stack
+pk-current-nfp rp-coerce rp-assign rp-slot rp-moves rp-box-move rp-represent rp-number-stack rp-note rp-flag-env
+sg-postits sg-label sg-close as-call as-label-position as-back-patch as-octet?
+am-direct am-assemble am-dispatch am-stream
+at-combine at-assemble at-entry at-allocations at-points
+bn-count? pe-ensure-list sl-nconc s64-add-immediate?
+sh-vector sh-pointer? sh-buffer? sh-count sh-vector-op
+vs-run av-template av-push-values av-emit av-cleanup av-pointer tg-run vp-conditional? ir-value-call ir-known-ref ir-accepts
+ig-generate
+ib-jump
+fx-tables
+dialect-upper cs-spelling dd-object dd-component dd-compact ci-quote-text
+arm-unit arm-word arm-pc arm-add arm-service arm-patch
+tr-assemble tr-prepare tr-linear? tr-linear-order ir-special ir-new ir-make-block-key fn-new df-find df-clean in-reference
+ab-literal ab-argument ab-input
+ci-gen cs-intern cs-external cs-external-slot fg-extension fg-spec-vector sa-load-storage
+en-frame en-count-error en-count-cmp en-count-range en-verify-count am-current en-save-bsp en-verify-xep en-skip-count? en-pass-arguments al-count
+ax-named ax-annotate ax-source ax-stack? ax-move ax-pass ax-emit-call ax-convert
+cc64-sc cc64-wired cc64-arg cc64-type cc64-typed-arg cc64-output cc64-slot-kind cc64-record-result cc64-record-arg
+cc64-alien-kind cc64-argument cc64-result cc64-call-out cc64-emit co64-template
+nx-cell nx-entry nx-start nx-ready? nx64-template
+fu-name fu-attribute? fu-pass? fu-simple-args? fu-function fu-move fu-args fu-results fu-tail-frame fu-full fu-convert
+fu64-install fu64-template vt-static vt-load-record
+ao64-adjust
+tx-assemble gt-variables gt-variable gt-debug-var? gt-set-type
+is64-symbol ne64-literal co64-words il64-register
+it-locations
+s64-logical-code s64-logical-imm s64-population s64-pattern-size s64-ones?

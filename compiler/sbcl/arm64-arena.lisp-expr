@@ -1,0 +1,1 @@
+(src/code/arena.lisp sb-vm new-arena arena-bytes-used rewind-arena)

@@ -5,21 +5,31 @@
 (defun dl-real? ((x node)) bool (or (dl-rational? x) (dl-float? x)))
 (defun dl-numeric? ((x node)) bool (or (dl-real? x) (= (tag x) "complex")))
 (defun dl-exact ((x node)) node (if (dl-float? x) (at x 0) x))
-(defun dl-pow ((base i64) (e i64)) node (dl-expt (node (decimal base)) (node (decimal e))))
+(defun dl-pow ((base i64) (e i64)) node
+  (if (and (= base 2) (>= e 0) (< e 63)) (iv-num (shl 1 e))
+    (dl-expt (node (decimal base)) (node (decimal e)))))
 (defun dl-scale ((v node) (radix i64) (e i64)) node
   (if (= e 0) v (dl-exact-op v (dl-pow radix (if (< e 0) (- e) e)) (if (< e 0) "/" "*"))))
+ ; Compare n/d with radix^e by scaling just one integer. Correct
+; the estimate with integer multiplication, avoiding ratio reduction
+; and repeated division when the exponent is negative.
 (defun dl-log-floor ((x node) (radix i64)) i64
-  (let* ((digits (- (bytes (tag (dl-num x))) (bytes (tag (dl-den x)))))
+  (let* ((n (dl-num x)) (d (dl-den x))
+         (digits (- (bytes (tag n)) (bytes (tag d))))
          (estimate (if (= radix 10) digits (/ (* digits 3322) 1000)))
-         (step (node (decimal radix))) (e (node (decimal estimate)))
-         (power (dl-box (dl-scale (node "1") radix estimate))))
-    (while (> (dl-qcmp (dl-load power) x) 0)
-      (dl-store power (dl-exact-op (dl-load power) step "/"))
-      (set-tag! e (decimal (- (integer (tag e)) 1))))
-    (while (<= (dl-qcmp (dl-exact-op (dl-load power) step "*") x) 0)
-      (dl-store power (dl-exact-op (dl-load power) step "*"))
-      (set-tag! e (decimal (+ (integer (tag e)) 1))))
-    (integer (tag e))))
+         (step (iv-num radix)) (e (iv-num estimate))
+         (left (dl-box (if (< estimate 0) (dl-mul n (dl-pow radix (- estimate))) n)))
+         (right (dl-box (if (> estimate 0) (dl-mul d (dl-pow radix estimate)) d))))
+    (if (< (dl-cmp (at left 0) (at right 0)) 0)
+      (while (< (dl-cmp (at left 0) (at right 0)) 0)
+        (dl-store left (dl-mul (at left 0) step))
+        (move e (- (pos e) 1)))
+      (progn
+        (dl-store right (dl-mul (at right 0) step))
+        (while (>= (dl-cmp (at left 0) (at right 0)) 0)
+          (dl-store right (dl-mul (at right 0) step))
+          (move e (+ (pos e) 1)))))
+    (pos e)))
 (defun dl-nearest ((positive node)) node
   (let* ((d (dl-den positive)) (pair (dl-divmod (dl-num positive) d))
          (q (at pair 0)) (r (at pair 1)) (cmp (dl-cmp (dl-add r r) d)))

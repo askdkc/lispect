@@ -153,7 +153,7 @@
   (let ((name (tag x)))
     (cond ((or (= name "nil") (= name "t")) (dialect-call "node" (dialect-literal name)))
           ((= name "\"") (dialect-call "dl-text" (repl-text x)))
-          ((= name "sb-vm:n-positive-fixnum-bits") "(iv-num 63)")
+          ((= name "sb-vm:n-positive-fixnum-bits") "(iv-num 62)")
           ((begins name ":") (dialect-binary "ci-keyword" "s" (dialect-literal (slice name 1 (bytes name)))))
           ((= name "10.") "(iv-num 10)")
           ((begins name "#x") (dc-radix name))
@@ -581,16 +581,16 @@
 ; Translate the ARM64 clauses in SB-VM's DEFENUM declarations.
 ; Match the known start expression structurally, without executing #.
 (defun sc-vm-feature ((test str)) bool
-  (let* ((name (slice test 2 (bytes test))) (available (or (= name "64-bit") (= name "sb-unicode"))))
+  (let* ((name (slice test 2 (bytes test))) (available (or (= name "64-bit") (= name "sb-unicode") (= name "sb-simd-pack"))))
     (require (or available (begins name "sb-simd-pack")) (cat "unknown VM feature " name))
     (= (= (byte-at test 1) 43) available)))
-(defun sc-vm-tags ((root str)) unit
+(defun sc-vm-rows ((root str)) node
   (let* ((src (read-file (sc-path root "compiler/generic/early-objdef.lisp")))
          (arm (cc-find src "#+(and 64-bit (not ppc64))" 0))
          (low (read-one src (iv-num (cc-find src "(defenum ()" arm)) 0))
          (unbound (read-one src (iv-num (cc-find src "(defconstant unbound-marker-widetag" arm)) 0))
          (wide (read-one src (iv-num (cc-find src "(defenum (" (cc-find src "(defconstant widetag-spacing" arm))) 0))
-         (spec (at wide 1)) (names (node "")) (skip-next (iv-num 0)))
+         (spec (at wide 1)) (rows (node "tags")) (names (node "")) (skip-next (iv-num 0)))
     (require (and (= (size low) 18) (= (get low 3) "other-immediate-0-lowtag")
                   (= (get low 9) "list-pointer-lowtag") (= (get low 17) "other-pointer-lowtag")
                   (= (repl-text spec) "(:start #. (+ (ash 1 n-lowtag-bits) other-immediate-0-lowtag) :step 4)"))
@@ -602,13 +602,16 @@
               ((= (pos skip-next) 1) (move skip-next 0))
               (else (put names token)))) 0)
     (require (and (= (size names) 60) (= (pos skip-next) 0)) "incomplete widetag sequence")
-    (print "; Generated from src/compiler/generic/early-objdef.lisp. See compiler/sbcl/COPYING.")
     (fold (i 2 (size low)) (unused 0)
-      (print (repl-text (two "(" (at low i) (iv-num (- i 2))))) 0)
-    (print (repl-text (two "(" (at unbound 1) (at unbound 2))))
+      (push! rows (one (get low i) (iv-num (- i 2)))) 0)
+    (push! rows (one (get unbound 1) (at unbound 2)))
     (fold (i 0 (size names)) (unused 0)
-      (print (repl-text (two "(" (at names i) (iv-num (+ 17 (* (pos (at spec 4)) i)))))) 0)
-    (progn0)))
+      (push! rows (one (get names i) (iv-num (+ 17 (* (pos (at spec 4)) i))))) 0)
+    rows))
+(defun sc-vm-tags ((root str)) unit
+  (print "; Generated from src/compiler/generic/early-objdef.lisp. See compiler/sbcl/COPYING.")
+  (each (sc-vm-rows root) (lambda ((row node)) unit
+    (print (repl-text (two "(" (node (tag row)) (at row 0)))))))
  ; Extract exact top-level definitions for small differential probes.
 ; Keep reader syntax intact. No host Lisp is executed by the converter.
 (defun sc-source-defun ((src str) (name str)) str
@@ -627,8 +630,22 @@
     (print (join forms "\n"))))
 (cond
   ((and (>= (argc) 3) (= (arg 0) "--defuns")) (sc-probe-source (read-file (arg 1))))
+  ((and (= (argc) 2) (= (arg 0) "--gc-tables")) (ep-gc-tables (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-array")) (ep-array (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--primitive-objects")) (ep-objects (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--layout-ids")) (ep-layout-ids (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-errors")) (ep-errors (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-types")) (ep-types (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-neon")) (ep-neon (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-system")) (ep-system (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-memory")) (ep-memory (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-intrinsics")) (ep-intrinsics (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-routines")) (ep-master (arg 1)))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-sap")) (ep-sap (read-file (sc-path (arg 1) "compiler/arm64/sap.lisp"))))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-binops")) (ep-binops (read-file (sc-path (arg 1) "compiler/arm64/arith.lisp"))))
+  ((and (= (argc) 2) (= (arg 0) "--arm64-emitters")) (ep-port (read-file (sc-path (arg 1) "compiler/arm64/insts.lisp"))))
   ((and (= (argc) 2) (= (arg 0) "--tags")) (sc-vm-tags (arg 1)))
   ((and (= (argc) 3) (or (= (arg 0) "--program") (= (arg 0) "--library")))
    (sc-program (read-file (arg 1)) (read-file (arg 2)) (= (arg 0) "--library")))
   ((or (= (argc) 1) (= (argc) 2)) (sc-build (arg 0) (if (> (argc) 1) (read-all (read-file (arg 1))) (sc-units))))
-  (else (error "usage: lispect-sbcl SRC [UNITS] | --defuns SOURCE NAME... | --tags SRC | --program|--library IMAGE.lisp PROGRAM.cl")))
+  (else (error "usage: lispect-sbcl SRC [UNITS] | --defuns SOURCE NAME... | --tags SRC | --arm64-emitters SRC | --arm64-binops SRC | --arm64-sap SRC | --arm64-routines SRC | --arm64-intrinsics SRC | --arm64-memory SRC | --arm64-system SRC | --arm64-neon SRC | --arm64-types SRC | --arm64-errors SRC | --layout-ids SRC | --primitive-objects SRC | --arm64-array SRC | --gc-tables SRC | --program|--library IMAGE.lisp PROGRAM.cl")))

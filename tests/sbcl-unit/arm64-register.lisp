@@ -1,0 +1,7 @@
+(each (read-all "+ - * and or logand logior logxor shl shr")
+  (lambda ((op node)) unit (assert (= (s64-ao-op (tag op)) (ao-op (tag op))))))
+(assert (= (s64-alu "add" true 0 1 2) 2332164128))
+(assert (= (s64-alu "neg" true 1 31 2) 3405906913))
+(assert (= (s64-alu "mvn" true 1 31 2) 2854355937))
+(assert (= (s64-madd false true 4 3 2 31) (s64-alu "mul" true 4 3 2)))
+(assert (= (s64-ao-op "unknown") 0))

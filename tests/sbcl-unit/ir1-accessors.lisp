@@ -1,0 +1,25 @@
+; Only the symbol and descriptor storage is synthetic. Exercise package
+; interning, inherited reader registration and class ownership together.
+(defun ci-sym ((name str) (key str) (pkg str)) node (add (two "sym" (node name) (node key)) (node pkg)))
+(defun sd-describe ((s node) (name node) (key str) (parent node) (fields node) (ctor node)) unit
+  (ci-put (at s 21) (cat "structure:" (ci-key name)) (two "structure-info" (node key) fields)) (progn0))
+(let* ((s (float-test-state)) (pkg (add (two "pkg" (node "sb-c") (ci-table 63)) (node "uses"))))
+  (each (read-all "1 3 18 21") (lambda ((idx node)) unit (set-at! s (pos idx) (ci-table 31))))
+  (ci-put (at s 3) "sb-c" pkg)
+  (ci-put (at s 21) "structure:sb-int::sset-element"
+    (two "structure-info" (node "") (one "fields" (ci-intern pkg "number"))))
+  (ir-class s "cblock" "block-" "sb-int::sset-element" "pred succ" " number ")
+  (ir-class s "node" "node-" "sb-int::sset-element" "flags next prev lexenv source-path" " ")
+  (ir-class s "valued-node" "node-" "sb-c::node" "derived-type lvar" " ")
+  (ir-class s "ref" "ref-" "sb-c::valued-node" "leaf same-refs" " ")
+  (assert (= (ci-key (ci-external pkg "block-number")) "sb-c::block-number"))
+  (assert (= (get (ci-get (at s 1) "sb-c::block-number") 2) "1"))
+  (assert (= (get (ci-get (at s 1) "sb-c::node-flags") 1) "sb-c::node"))
+  (assert (= (get (ci-get (at s 1) "sb-c::ref-lvar") 2) "8"))
+  (assert (cf-structure-instance? s (one "struct" (node "sb-c::ref")) "sb-c::node"))
+  (xm-private s "sb-c" "ir1" "make-empty-component")
+  (assert (= (ci-key (ci-search pkg "make-empty-component")) "sb-c::make-empty-component"))
+  (assert (not (found (ci-external pkg "make-empty-component"))))
+  (xm-private s "sb-cold" "cold" "later")
+  (assert (not (found (ci-package s "sb-cold"))))
+  (assert (= (tag (ci-get (at s 18) "sb-cold::later")) "cold")))

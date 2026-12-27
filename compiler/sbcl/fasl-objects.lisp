@@ -3,7 +3,7 @@
 ; so shared and circular literals do not become duplicated trees.
 ; The private graph envelope carries numeric and text FOP payloads.
 (defun fo-raw-tag? ((kind str)) bool
-  (ci-has " function args bindings variable interpret call set block return-from bind active primary save restore code compiled-entry load-component array closure runtime-template unit flet-bindings labels-bindings macro-bindings function-ref defun defmacro region special-references names intrinsic suspend resumed-value tail-self wide-call wide-mv slot-write range-membership dotimes dolist tagbody tags blocks label go load-time mv-call mv-bind nth-value catch throw restart-case clause restart-options unwind hash-place flat-qq multiple-value-list second-values " kind))
+  (ci-has " function args simd-pack sbcl-argument bindings variable interpret call set block return-from bind active primary save restore code compiled-entry load-component array closure runtime-template unit flet-bindings labels-bindings macro-bindings function-ref defun defmacro region special-references names intrinsic suspend resumed-value tail-self wide-call wide-mv slot-write range-membership dotimes dolist tagbody tags blocks label go load-time mv-call mv-bind nth-value catch throw restart-case restart-signal clause restart-options unwind hash-place flat-qq multiple-value-list second-values " kind))
 (defun fo-decimal? ((text str)) bool
   (let ((n (bytes text)) (start (if (= (peek text 0) 45) 1 0)))
     (and (> n start) (<= n 4096)
@@ -29,30 +29,20 @@
 (defun fo-graph-kind ((v node)) str
   (let ((k (tag v)))
     (cond ((= k "") "missing") ((or (= k "nil") (= k "t")) k)
-          ((fo-decimal? k) "integer") ((= k "sym") "symbol") ((= k "pkg") "package") ((= k "struct") "structure")
+          ((fo-decimal? k) "integer") ((= k "sym") "symbol") ((= k "pkg") "package") ((= k "object") "load-form") ((= k "class") "named-class") ((= k "struct") "structure")
           ((or (> (nf-float-code v) 0) (sa-packed-storage? v)) "numeric-fop")
           ((ci-has " ratio single double " k) "real") ((= k "complex") "complex")
           ((or (= k "text") (= k "char") (= k "pair") (= k "vector") (= k "code-bytes") (= k "bits") (= k "path")) k)
           ((fo-raw-tag? k) "raw") (else "unsupported"))))
 (defun fo-identity? ((kind str)) bool
-  (ci-has " symbol text pair vector raw code-bytes bits path numeric-fop package structure " kind))
-; Freeze never mutates the input graph. A bounded shallow key partitions
-; immutable objects; colliding keys still require exact identity or scalar
-; equality. Bounded depth handles circular literals without recursion cycles.
+  (ci-has " symbol text pair vector raw code-bytes bits path numeric-fop package structure named-class load-form " kind))
+ ; Identity keys stay stable across collections. They never enter
+; the output: references are numbered by discovery order, and every
+; hit still requires an exact object or scalar comparison.
 ; Real SBCL ARM64 compiler units can exceed 64K graph objects. Keep
 ; a finite 256K cap shared by freeze/thaw/decode, with the existing
 ; independent 16 MiB serialized byte and 4096-edge arity bounds.
 (defun fo-object-limit () i64 262144)
-(defun fo-key ((value node) (depth i64)) str
-  (let* ((text (tag value)) (n (bytes text)) (arity (size value))
-         (prefix (cat3 (decimal n) ":" (slice text 0 (if (> n 32) 32 n))))
-         (key (one "parts" (node (cat3 prefix "/" (decimal arity))))))
-    ; Packed lanes are unboxed numeric payloads, not graph edges. Their
-    ; owning storage object is deduplicated by exact node identity.
-    (when (and (> depth 0) (/= text "numeric-data"))
-      (fold (i 0 (if (> arity 2) 2 arity)) (dummy 0)
-        (put key (fo-key (at value i) (- depth 1))) 0))
-    (join key "|")))
 (defun fo-index-kind ((value node)) str
   (let ((kind (fo-graph-kind value)))
     (cond ((fo-identity? kind) "identity")
@@ -68,7 +58,7 @@
             (pos (at entry 0)) idx))))))
 (defun fo-ref ((s node) (state node) (value node)) node
   (let* ((objects (at state 0)) (mode (fo-index-kind value))
-         (key (cond ((= mode "identity") (fo-key value 2)) ((= mode "scalar") (tag value)) (else "")))
+         (key (cond ((= mode "identity") (cat "id:" (decimal (sb-identity-raw value)))) ((= mode "scalar") (tag value)) (else "")))
          (idx (fo-index state value mode key)))
     (if (>= idx 0) (iv-num idx)
       (if (>= (size objects) (fo-object-limit)) (ci-unsupported s "FASL object table limit")
@@ -295,7 +285,11 @@
 (defun fo-structure-record ((s node) (objects node) (value node)) node
   (let* ((key (get value 0)) (info (cf-structure-info s key)))
     (if (or (not (found info)) (/= (size value) (+ 1 (size (at info 1))))
-            (not (fo-saving-slots-method? s value)))
+            (not (cond ((mt-state? value) (mt-ready? value))
+                       ((bq-struct? value) (and (bq-layout? info) (bq-valid? value)
+                                                (or (same-node? info (ci-get (at s 21) "builtin-comma"))
+                                                    (fo-saving-slots-method? s value))))
+                       (else (fo-saving-slots-method? s value)))))
       (ci-unsupported s (cat "FASL structure without verified save-slots method: " key))
       (let ((record (two "structure" (node key) (node (fo-structure-layout info)))))
         (fold (i 1 (size value)) (unused 0)
@@ -305,7 +299,9 @@
     (if (or (not (found info)) (/= n (size (at info 1))) (/= (get record 1) (fo-structure-layout info)))
       (ci-error s "file-error" (cat "FASL structure layout missing/changed: " key))
       (let ((shell (sd-shell key info)))
-        (if (fo-saving-slots-method? s shell) shell
+        (if (or (mt-state? shell) (and (bq-struct? shell) (bq-layout? info)
+                                      (same-node? info (ci-get (at s 21) "builtin-comma")))
+                (fo-saving-slots-method? s shell)) shell
           (ci-error s "file-error" (cat "FASL structure method missing/changed: " key)))))))
 ; Persist nested units as validated instruction bytes plus their constant
 ; pool, not mmap addresses, runtime fragment caches or lexical environments.
@@ -337,6 +333,42 @@
                  (push! value (node (tag words))) (push! value (node (get source 0))))
           (progn (ci-error s "file-error" "FASL nested code link failed") (progn0))))
       (progn (ci-error s "file-error" "FASL invalid nested native unit") (progn0)))))
+ ; src/pcl/env.lisp MAKE-LOAD-FORM on CLASS returns (FIND-CLASS 'name).
+; Retain just the interned name, never a live class layout or arbitrary
+; executable form. The runtime registry is authoritative when loading.
+(defun fo-class-fields? ((record node)) bool
+  (and (= (size record) 3) (fo-package-name? (get record 0))
+       (fo-utf8? (get record 1)) (> (bytes (get record 2)) 0) (fo-utf8? (get record 2))))
+(defun fo-class-record ((s node) (model node)) node
+  (let* ((method (ci-get (at s 1) "make-load-form"))
+         (args (one "args" model)))
+    (if (not (and (= (tag method) "generic") (found (cg-select s method args))))
+      (ci-unsupported s "FASL class has no MAKE-LOAD-FORM method")
+      (let* ((reply (ce-call s (missing) method args))
+             (name (if (> (size model) 1) (at model 1) (ci-cl-symbol s (get model 0))))
+             (form (ci-two (ci-cl-symbol s "find-class") (ci-two (ci-cl-symbol s "quote") name))))
+        (cond ((not (ci-ok s)) (ci-nil))
+              ((not (and (or (= (tag name) "sym") (= (tag name) "t"))
+                         (same-node? model (ci-get (at s 20) (ci-key name)))
+                         (ci-equal s form (dl-primary reply))
+                         (ci-null (dl-get (dl-values reply) 1))))
+               (ci-unsupported s "FASL class requires a canonical FIND-CLASS form"))
+              (else
+               (let ((record (add (two "named-class"
+                                    (node (if (= (tag name) "t") "common-lisp" (get name 2)))
+                                    (node (cs-spelling name))) (node (ci-key name)))))
+                 (if (fo-class-fields? record) record
+                   (ci-unsupported s "FASL class name must be interned")))))))))
+(defun fo-class-object ((s node) (record node)) node
+  (let* ((home (get record 0)) (pkg (ci-package s home))
+         (name (if (found pkg) (cs-intern pkg (get record 1) false) (missing))))
+    (if (not (and (found name) (= (ci-key name) (get record 2))
+                  (or (and (= (tag name) "t") (= home "common-lisp"))
+                      (and (= (tag name) "sym") (= (get name 2) home)))))
+      (ci-error s "file-error" "FASL class name missing or changed")
+      (let ((model (ca-extra s (missing) "find-class" (two "args" name (ci-nil)) name (ci-nil))))
+        (if (= (tag model) "class") model
+          (ci-error s "file-error" (cat "FASL class unavailable: " (get record 1))))))))
 (defun fo-record ((s node) (objects node) (value node)) node
   (let ((kind (fo-graph-kind value)))
     (cond ((= kind "unsupported") (ci-unsupported s (cat "FASL object " (tag value))))
@@ -344,6 +376,14 @@
           ((and (= (tag value) "runtime-template") (not (fo-template-record? value)))
            (ci-unsupported s "FASL invalid runtime template"))
           ((= kind "package") (fo-package-record s value))
+          ((= kind "named-class") (fo-class-record s value))
+          ((= kind "load-form")
+           (let* ((reply (ce-call s (missing) (ci-cl-symbol s "make-load-form") (one "args" value)))
+                  (packet (dl-values reply)))
+             (if (ci-ok s)
+               (two "load-form" (fo-ref s objects (dl-primary reply))
+                    (fo-ref s objects (dl-get packet 1)))
+               (ci-nil))))
           ((= kind "structure")
            (cond ((/= (fo-xc-float-ctor (get value 0)) "") (fo-xc-float-record s value))
                  ((= (get value 0) "sb-impl::complexnum") (fo-xc-complex-record s value))
@@ -379,7 +419,7 @@
 (defun fo-edge-start ((record node)) i64
   (cond ((= (tag record) "raw") 1) ((= (tag record) "structure") 2) (else 0)))
 (defun fo-edge-record? ((record node)) bool
-  (ci-has " pair vector raw structure " (tag record)))
+  (ci-has " pair vector raw structure load-form " (tag record)))
 (defun fo-valid-edges? ((record node) (n i64)) bool
   (and (<= (- (size record) (fo-edge-start record)) 4096)
        (fold (i (fo-edge-start record) (size record)) (ok true)
@@ -388,9 +428,11 @@
 (defun fo-valid-record? ((record node) (n i64)) bool
   (let ((kind (tag record)) (len (size record)))
     (cond ((fo-edge-record? record)
-           (and (or (/= kind "pair") (= len 2))
+           (and (or (not (ci-has " pair load-form " kind)) (= len 2))
                 (or (/= kind "raw") (and (> len 0) (fo-raw-tag? (get record 0))
                                        (or (/= (get record 0) "array") (= len 3))
+                                       (or (/= (get record 0) "simd-pack") (= len 4))
+                                       (or (/= (get record 0) "sbcl-argument") (= len 2))
                                        (or (/= (get record 0) "unit") (= len 4))
                                        (or (/= (get record 0) "runtime-template") (= len 3))
                                        (or (/= (get record 0) "restart-options") (= len 4))
@@ -416,6 +458,7 @@
           ((= kind "char") (and (= len 1) (> (bytes (get record 0)) 0)
                                (= (fo-utf8-width (get record 0) 0) (bytes (get record 0)))))
           ((= kind "symbol") (= len 3))
+          ((= kind "named-class") (fo-class-fields? record))
           ((= kind "package") (and (= len 1) (fo-package-name? (get record 0))))
           ((ci-has " nil t missing " kind) (= len 0))
           (else false))))
@@ -461,6 +504,8 @@
           ((= kind "integer") (sx-integer (node (get record 0))))
           ((= kind "symbol") (fo-symbol s record))
           ((= kind "package") (fo-package-object s record))
+          ((= kind "named-class") (fo-class-object s record))
+          ((= kind "load-form") (ci-error s "file-error" "load form outside compiled file"))
           ((= kind "structure") (fo-structure-shell s record))
           ((= kind "xc-float") (fo-xc-float-object s record))
           ((= kind "xc-complex") (fo-xc-complex-object s record))
@@ -486,7 +531,12 @@
 ; Older files stored the options table's numeric mask without its buckets.
 ; Reject the incomplete clause when loading, before the function can run.
 (defun fo-restart-case-valid? ((v node)) bool
-  (and (> (size v) 0) (= (get v 0) "unit")
+  (and (> (size v) 0)
+       (or (= (get v 0) "unit")
+           (let ((body (at v 0)))
+             (and (= (tag body) "restart-signal") (= (size body) 2)
+                  (= (get body 0) "text") (= (get body 1) "unit")
+                  (ci-has " error signal cerror warn " (get (at body 0) 0)))))
        (fold (i 1 (size v)) (ok true)
          (let ((clause (at v i)))
            (and ok (= (tag clause) "clause") (= (size clause) 3)
@@ -524,7 +574,7 @@
         (fold (i 0 n) (dummy 0)
           (when (ci-ok s)
             (let ((record (at table i)))
-              (if (and defer-layouts (= (tag record) "xc-layout"))
+              (if (and defer-layouts (ci-has " xc-layout named-class load-form " (tag record)))
                 (progn (push! objects (node "late-layout"))
                        (ci-put refs (decimal i) (node "edges"))
                        (move late (+ (pos late) 1)) (progn0))
@@ -532,7 +582,7 @@
         (when (ci-ok s)
           (fold (i 0 n) (dummy 0)
             (let ((record (at table i)))
-              (when (fo-edge-record? record)
+              (when (and (fo-edge-record? record) (/= (tag record) "load-form"))
                 (fold (j (fo-edge-start record) (size record)) (k 0)
                   (let* ((slot (+ (- j (fo-edge-start record)) (if (= (tag record) "structure") 1 0)))
                          (ref (pos (at record j))) (pending (at objects ref)))
@@ -550,6 +600,8 @@
                 (ci-error s "file-error" "invalid FASL restart-case; recompile source") (progn0))) 0))
         (if (and (ci-ok s) (fold (i 0 n) (ok true)
                   (and ok (fo-array-valid? (at objects i))
+                       (or (not (bq-struct? (at objects i))) (bq-valid? (at objects i)))
+                       (or (not (mt-state? (at objects i))) (mt-ready? (at objects i)))
                        (or (/= (tag (at objects i)) "runtime-template") (fo-template-record? (at objects i)))
                        (or (/= (tag (at objects i)) "intrinsic")
                            (and (= (tag (at (at objects i) 0)) "text")
@@ -563,13 +615,13 @@
 (defun fo-thaw ((s node) (table node)) node
   (let ((state (fo-thaw-state s table false)))
     (if (ci-ok s) (at (at state 1) 0) (ci-nil))))
-; Resolve a canonical layout only immediately before the first component
+; Resolve a canonical layout or class immediately before the first component
 ; which references it. Earlier top-level forms may introduce that classoid.
 ; The original graph owns all use sites, so shared references keep EQ.
 (defun fo-resolve-layout-index ((s node) (state node) (idx i64)) unit
   (let* ((objects (at state 1)) (record (at (at state 0) idx)))
     (when (= (tag (at objects idx)) "late-layout")
-      (let ((value (fo-layout-object s record)))
+      (let ((value (fo-shell s record)))
         (when (ci-ok s)
           (set-at! objects idx value)
           (each (ci-get (at state 2) (decimal idx)) (lambda ((edge node)) unit
@@ -578,20 +630,74 @@
 (defun fo-enqueue-index ((queue node) (visited node) (stamp i64) (idx i64)) unit
   (when (/= (pos (at visited idx)) stamp)
     (move (at visited idx) stamp) (push! queue (iv-num idx))))
+; MAKE-LOAD-FORM returns two independent expressions. Collect only the
+; literals reachable from this component. A reference to another literal
+; stops traversal until its own creation/initialization forms are planned.
+(defun fo-form-deps ((s node) (state node) (root i64)) node
+  (let* ((visited (at state 3)) (stamp (+ 1 (pos (at state 4))))
+         (queue (node "queue")) (cursor (iv-num 0)) (refs (node "refs")))
+    (move (at state 4) stamp)
+    (fo-enqueue-index queue visited stamp root)
+    (while (and (ci-ok s) (< (pos cursor) (size queue)))
+      (let* ((idx (pos (at queue (pos cursor)))) (record (at (at state 0) idx)))
+        (cond ((= (tag record) "load-form")
+               (when (= (get (at state 1) idx) "late-layout") (push! refs (iv-num idx))))
+              ((ci-has " xc-layout named-class " (tag record)) (fo-resolve-layout-index s state idx))
+              ((fo-edge-record? record)
+               (fold (j (fo-edge-start record) (size record)) (unused 0)
+                 (fo-enqueue-index queue visited stamp (pos (at record j))) 0) (progn0))
+              (else (progn0))))
+      (move cursor (+ (pos cursor) 1)))
+    refs))
+(defun fo-plan-refs ((seen node) (plan node) (refs node)) unit
+  (each refs (lambda ((ref node)) unit
+    (unless (found (ci-get seen (tag ref)))
+      (ci-put seen (tag ref) ref)
+      (push! plan (one "create" ref))))))
+(defun fo-form-ready? ((objects node) (refs node)) bool
+  (fold (i 0 (size refs)) (ready true)
+    (and ready (/= (get objects (pos (at refs i))) "late-layout"))))
+(defun fo-create-literal ((s node) (state node) (idx i64)) unit
+  (let* ((objects (at state 1)) (record (at (at state 0) idx))
+         (value (ce-one s (missing) (at objects (pos (at record 0))))))
+    (when (ci-ok s)
+      (set-at! objects idx value)
+      (each (ci-get (at state 2) (decimal idx)) (lambda ((edge node)) unit
+        (set-at! (at objects (pos (at edge 0))) (pos (at edge 1)) value)))
+      (move (at state 5) (- (pos (at state 5)) 1)))))
+(defun fo-run-load-forms ((s node) (state node) (refs node)) unit
+  (let ((seen (ci-table 31)) (plan (node "plan")) (created (node "stack"))
+        (cursor (iv-num 0)) (objects (at state 1)))
+    (fo-plan-refs seen plan refs)
+    (while (and (ci-ok s) (< (pos cursor) (size plan)))
+      (let* ((task (at plan (pos cursor))) (record (at (at state 0) (pos (at task 0)))))
+        (fold (j 0 2) (unused 0)
+          (let ((deps (fo-form-deps s state (pos (at record j)))))
+            (push! task deps) (fo-plan-refs seen plan deps) 0)))
+      (move cursor (+ 1 (pos cursor))))
+    ; Initialize as soon as dependencies exist, innermost first. A
+    ; creation cycle cannot be repaired by delaying initialization.
+    (move cursor 0)
+    (while (and (ci-ok s) (< (pos cursor) (size plan)))
+      (let ((init (fold (i 0 (size created)) (choice (missing))
+                    (let ((task (at created i)))
+                      (if (and (= (tag task) "init") (fo-form-ready? objects (at task 2))) task choice)))))
+        (if (found init)
+          (let ((record (at (at state 0) (pos (at init 0)))))
+            (sn-operand s (missing) (at objects (pos (at record 1))))
+            (set-tag! init "done") (move cursor (+ 1 (pos cursor))))
+          (let ((next (fold (i 0 (size plan)) (choice (missing))
+                         (let ((task (at plan i)))
+                           (if (and (not (found choice)) (= (tag task) "create")
+                                    (fo-form-ready? objects (at task 1))) task choice)))))
+            (if (found next)
+              (progn (fo-create-literal s state (pos (at next 0)))
+                     (set-tag! next "init") (push! created next))
+              (progn (ci-error s "file-error" "circular MAKE-LOAD-FORM creation dependency") (progn0)))))))))
 (defun fo-resolve-component-layouts ((s node) (state node) (root i64)) unit
   (when (> (pos (at state 5)) 0)
-    (let* ((table (at state 0)) (visited (at state 3))
-           (stamp (+ (pos (at state 4)) 1)) (queue (node "queue")) (cursor (iv-num 0)))
-      (move (at state 4) stamp)
-      (fo-enqueue-index queue visited stamp root)
-      (while (and (ci-ok s) (< (pos cursor) (size queue)))
-        (let* ((idx (pos (at queue (pos cursor)))) (record (at table idx)))
-          (if (= (tag record) "xc-layout")
-            (fo-resolve-layout-index s state idx)
-            (when (fo-edge-record? record)
-              (fold (j (fo-edge-start record) (size record)) (unused 0)
-                (fo-enqueue-index queue visited stamp (pos (at record j))) 0) (progn0))))
-        (move cursor (+ (pos cursor) 1))))))
+    (let ((refs (fo-form-deps s state root)))
+      (when (and (ci-ok s) (> (size refs) 0)) (fo-run-load-forms s state refs)))))
 (defun fo-deferred-entry ((s node) (form node)) node
   (let* ((state (at form 0)) (idx (pos (at form 1))))
     (fo-resolve-component-layouts s state idx)
@@ -599,7 +705,7 @@
 
 ; Private versioned object-table byte stream. References use the SBCL varint
 ; codec, never printable Lisp source or a host-pointer value.
-(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex numeric-fop text-fop package structure xc-float xc-complex xc-layout"))
+(defun fo-kinds () node (read-all "missing nil t integer symbol text char pair vector raw code-bytes bits path real complex numeric-fop text-fop package structure xc-float xc-complex xc-layout named-class load-form"))
 (defun fo-opcode ((kind str)) i64
   (let ((kinds (fo-kinds)))
     (fold (i 0 (size kinds)) (idx -1) (if (= (get kinds i) kind) i idx))))
@@ -624,7 +730,7 @@
           ((= kind "xc-layout")
            (fo-put-u32 out (size record))
            (fold (i 0 (size record)) (dummy 0) (fo-put-text out (get record i)) 0) (progn0))
-          ((ci-has " integer text char symbol bits path real complex package xc-float xc-complex " kind)
+          ((ci-has " integer text char symbol bits path real complex package xc-float xc-complex named-class " kind)
            (fold (i 0 (size record)) (dummy 0) (fo-put-text out (get record i)) 0) (progn0))
           (else (progn0)))))
 (defun fo-record-small? ((record node)) bool
@@ -636,18 +742,19 @@
     (progn (fo-put-record out record)
            (when (> (size out) 16777216) (ci-unsupported s "FASL byte limit") (progn0)))))
 (defun fo-encode ((s node) (root node)) node
+  (fo-encode-file s root (node "")))
+(defun fo-encode-file ((s node) (root node) (replay node)) node
   (let ((table (fo-freeze s root)) (out (node "octets")))
     (when (ci-ok s)
       (fo-put-text out "LPCG1")
       (fo-put-u32 out (size table))
       (fold (i 0 (size table)) (dummy 0)
+        (when (= (get table i) "load-form") (set-tag! replay "replay"))
         (when (ci-ok s) (fo-emit-record s out (at table i))) 0))
     (if (ci-ok s) out (ci-nil))))
 (defun fo-read-u32 ((s node) (reader node)) i64
-  (let ((reply (fp-varint-read (at reader 0) (pos (at reader 1)))))
-    (if (/= (tag reply) "varint")
-      (progn (ci-error s "file-error" "malformed FASL integer") 0)
-      (progn (set-at! reader 1 (at reply 1)) (pos (at reply 0))))))
+  (let* ((cursor (at reader 1)) (value (fp-varint-at (at reader 0) cursor (pos cursor) 0 1)))
+    (if (< value 0) (progn (ci-error s "file-error" "malformed FASL integer") 0) value)))
 (defun fo-continuation? ((c i64)) bool (and (>= c 128) (<= c 191)))
 (defun fo-utf8-width ((text str) (i i64)) i64
   (let ((a (peek text i)) (b (peek text (+ i 1))) (c (peek text (+ i 2))) (d (peek text (+ i 3))))
@@ -660,11 +767,11 @@
                 (or (/= a 240) (>= b 144)) (or (/= a 244) (<= b 143))) 4)
           (else 0))))
 (defun fo-utf8? ((text str)) bool
-  (let ((cursor (node "0")) (valid (node "yes")))
-    (while (and (= (tag valid) "yes") (< (pos cursor) (bytes text)))
-      (let ((n (fo-utf8-width text (pos cursor))))
-        (if (= n 0) (set-tag! valid "no") (set-tag! cursor (decimal (+ n (pos cursor)))))))
-    (= (tag valid) "yes")))
+  (= (fold (i 0 (bytes text)) (next 0)
+       (cond ((/= i next) next)
+             ((and (> (byte-at text i) 0) (< (byte-at text i) 128)) (+ i 1))
+             (else (+ i (fo-utf8-width text i)))))
+     (bytes text)))
 (defun fo-read-text ((s node) (reader node)) str
   (let* ((n (fo-read-u32 s reader)) (at0 (pos (at reader 1))) (source (at reader 0))
          (pieces (node "")))
@@ -707,26 +814,32 @@
              (if (> n 7168) (progn (ci-error s "file-error" "invalid FASL layout arity") (progn0))
                (progn (fold (i 0 n) (dummy 0)
                          (when (ci-ok s) (push! record (node (fo-read-text s reader)))) 0) (progn0)))))
-          ((ci-has " integer text char symbol bits path real complex package xc-float xc-complex " kind)
-           (fold (i 0 (cond ((= kind "symbol") 3) ((= kind "xc-float") 2) ((= kind "xc-complex") 6) ((= kind "real") 4) ((= kind "complex") 8) (else 1))) (dummy 0)
+          ((ci-has " integer text char symbol bits path real complex package xc-float xc-complex named-class " kind)
+           (fold (i 0 (cond ((or (= kind "symbol") (= kind "named-class")) 3) ((= kind "xc-float") 2) ((= kind "xc-complex") 6) ((= kind "real") 4) ((= kind "complex") 8) (else 1))) (dummy 0)
              (when (ci-ok s) (push! record (node (fo-read-text s reader)))) 0) (progn0))
           (else (progn0)))
         record))))
 (defun fo-read-record ((s node) (reader node)) node
   (fo-read-record-with-kinds s reader (fo-kinds)))
-(defun fo-decode-state ((s node) (octets node) (defer-layouts bool)) node
-  (if (> (size octets) 16777216) (ci-error s "file-error" "FASL byte limit")
-    (let* ((reader (two "reader" octets (iv-num 0))) (magic (fo-read-text s reader)) (n (fo-read-u32 s reader))
+; Also used by the checkpoint inspector. Reading the graph does not
+; intern symbols, resolve packages, or link the retained native code.
+(defun fo-read-graph ((s node) (reader node)) node
+  (if (> (- (size (at reader 0)) (pos (at reader 1))) 16777216) (ci-error s "file-error" "FASL byte limit")
+    (let* ((octets (at reader 0)) (magic (fo-read-text s reader)) (n (fo-read-u32 s reader))
            (table (node "graph")) (kinds (fo-kinds)))
       (if (or (not (ci-ok s)) (/= magic "LPCG1") (= n 0) (> n (fo-object-limit)))
         (ci-error s "file-error" "invalid FASL object table header")
         (progn
           (fold (i 0 n) (dummy 0) (when (ci-ok s) (push! table (fo-read-record-with-kinds s reader kinds))) 0)
-          (if (and (ci-ok s) (= (pos (at reader 1)) (size octets))) (fo-thaw-state s table defer-layouts)
+          (if (and (ci-ok s) (= (pos (at reader 1)) (size octets))) table
             (ci-error s "file-error" "truncated or trailing FASL bytes")))))))
 
+(defun fo-decode-state ((s node) (reader node) (defer-layouts bool)) node
+  (let ((table (fo-read-graph s reader)))
+    (if (ci-ok s) (fo-thaw-state s table defer-layouts) (ci-nil))))
+
 (defun fo-decode ((s node) (octets node)) node
-  (let ((state (fo-decode-state s octets false)))
+  (let ((state (fo-decode-state s (two "reader" octets (iv-num 0)) false)))
     (if (ci-ok s) (at (at state 1) 0) (ci-nil))))
 ; File compiler record: keep the function's reader-resolved metadata and
 ; constant pool as an object graph, and the actual emitted code as packed
@@ -740,7 +853,7 @@
            (f (ce-fn (missing) name forms)) (pool (node "args"))
            (ir (cu-file-body s forms)))
       (if (not (ci-ok s)) (ci-nil)
-        (let* ((words (sx-code-words (sx-lower pool (sn-partition s ir 0))))
+        (let* ((words (sx-emit-code-words (at s 52) (sx-lower pool (sn-partition s (sx-tail-self s ir name) 0))))
                (code (sb-link-raw words)))
           (if (= (tag code) "machine-code")
             (two "install-compiled" name
@@ -759,17 +872,12 @@
 ; Integrity seal on the canonical hex encoding of the payload. This
 ; detects corruption, not adversarial authenticity; the caller must
 ; explicitly identify a trusted build root before linking machine code.
-(defun fo-hash ((s node) (octets node)) str
-  (let* ((hex (sf-hex-octets s octets))
-         (reply (run-process (two "/usr/bin/shasum" (node "-a") (node "256")) hex))
-         (raw (get reply 0)) (digest (slice raw 0 (dt-min 64 (bytes raw)))))
-    (if (and (= (tag reply) "0") (= (bytes digest) 64)
-             (fold (i 0 64) (ok true)
-               (let ((c (byte-at digest i)))
-                 (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
-      digest (progn (ci-error s "file-error" "FASL checksum unavailable") ""))))
+(defun fo-hash ((s node) (octets node) (start i64)) str
+  (let ((digest (sb-fasl-digest-raw octets start)))
+    (if (= (bytes digest) 64) digest
+      (progn (ci-error s "file-error" "FASL checksum unavailable") ""))))
 (defun fo-seal ((s node) (payload node)) node
-  (let ((out (node "octets")) (header (cat "LPCF2" (fo-hash s payload))))
+  (let ((out (node "octets")) (header (cat "LPCF2" (fo-hash s payload 0))))
     (if (not (ci-ok s)) (ci-nil)
       (progn
         (fold (i 0 (bytes header)) (dummy 0) (push! out (iv-num (byte-at header i))) 0)
@@ -777,15 +885,14 @@
 (defun fo-unseal ((s node) (octets node)) node
   (if (or (< (size octets) 69) (> (size octets) 16777285))
     (ci-error s "file-error" "invalid FASL file size")
-    (let ((head0 (node "")) (payload (node "octets")))
+    (let ((head0 (node "")))
       (fold (i 0 69) (dummy 0)
         (let* ((b (at octets i)) (k (if (integer? (tag b)) (pos b) -1)))
           (if (or (< k 32) (> k 126)) (progn (ci-error s "file-error" "invalid FASL file header") (progn0))
             (push! head0 (at (at s 19) k)))) 0)
-      (fold (i 69 (size octets)) (dummy 0) (push! payload (at octets i)) 0)
       (let ((head1 (join head0 "")))
-        (if (and (ci-ok s) (= (slice head1 0 5) "LPCF2") (= (slice head1 5 69) (fo-hash s payload)) (ci-ok s))
-          payload (ci-error s "file-error" "invalid FASL checksum"))))))
+        (if (and (ci-ok s) (= (slice head1 0 5) "LPCF2") (= (slice head1 5 69) (fo-hash s octets 69)) (ci-ok s))
+          (two "reader" octets (iv-num 69)) (ci-error s "file-error" "invalid FASL checksum"))))))
 ; SBCL FASL output records package references separately from object
 ; references (src/compiler/dump.lisp). A file may declare a new package
 ; before any of its symbols are needed. Do not invent undeclared packages.
@@ -808,9 +915,10 @@
     (each names (lambda ((name node)) unit (fo-put-text out (tag name))))
     (each graph (lambda ((b node)) unit (push! out b)))
     (if (> (size out) 16777216) (ci-error s "file-error" "FASL payload limit") out)))
-(defun fo-read-file-payload ((s node) (payload node)) node
-  (let* ((reader (two "reader" payload (iv-num 0))) (magic (fo-read-text s reader)) (n (fo-read-u32 s reader))
-         (names (node "names")) (graph (node "octets")))
+; The package header and graph share the verified input and cursor.
+(defun fo-read-file-payload ((s node) (reader node)) node
+  (let* ((payload (at reader 0)) (magic (fo-read-text s reader)) (n (fo-read-u32 s reader))
+         (names (node "names")))
     (if (or (not (ci-ok s)) (/= magic "LPCP1") (> n 256))
       (ci-error s "file-error" "invalid FASL package header")
       (progn
@@ -822,8 +930,7 @@
                 (push! names (node name))))) 0)
         (if (or (not (ci-ok s)) (>= (pos (at reader 1)) (size payload)))
           (ci-error s "file-error" "invalid FASL graph payload")
-          (progn (fold (i (pos (at reader 1)) (size payload)) (dummy 0) (push! graph (at payload i)) 0)
-                 (two "file-data" names graph)))))))
+          (two "file-data" names reader))))))
 (defun fo-create-package-shells ((s node) (names node)) node
   (let ((created (node "names")))
     (each names (lambda ((name node)) unit
@@ -835,11 +942,13 @@
 (defun fo-rollback-packages ((s node) (created node)) unit
   (each created (lambda ((name node)) unit (ci-put (at s 3) (tag name) (missing)) (progn0))))
 (defun fo-file-freeze ((s node) (code node)) node
+  (fo-file-encode s code (node "")))
+(defun fo-file-encode ((s node) (code node) (replay node)) node
   (let ((records (node "code")) (names (fo-package-list s code)))
     (each code (lambda ((form node)) unit
       (when (ci-ok s) (push! records (fo-file-freeze-entry s form)))))
     (if (ci-ok s)
-      (let* ((graph (fo-encode s records)) (payload (if (ci-ok s) (fo-file-payload s names graph) (ci-nil))))
+      (let* ((graph (fo-encode-file s records replay)) (payload (if (ci-ok s) (fo-file-payload s names graph) (ci-nil))))
         (if (ci-ok s) (fo-seal s payload) (ci-nil)))
       (ci-nil))))
 (defun fo-compiled-entry? ((form node)) bool

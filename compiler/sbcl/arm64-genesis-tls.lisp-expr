@@ -1,0 +1,2 @@
+(src/code/globals.lisp sb-impl
+ (defmacro define-thread-local) (:eval-when defun %define-thread-local))

@@ -279,8 +279,10 @@
 
 ; src/code/float.lisp SINGLE-FLOAT-RATIO and DOUBLE-FLOAT-RATIO.
 ; The pre-rounded quotient fits in p+3 bits, including guard bits.
+(defun cn-integer-log2 ((x node)) i64
+  (if (integer? (tag x)) (- (cn-word-length (pos x)) 1) (dl-log-floor x 2)))
 (defun cn-ratio-shift ((kind str) (num node) (den node)) i64
-  (let ((diff (- (dl-log-floor num 2) (dl-log-floor den 2))))
+  (let ((diff (- (cn-integer-log2 num) (cn-integer-log2 den))))
     (- (- (dt-max diff (- (cn-bias kind))) (cn-format-digits kind)) 2)))
 (defun cn-shifted-quotient ((num node) (den node) (shift i64)) node
   ; Moving a positive shift to the denominator retains both discarded
@@ -298,7 +300,7 @@
 (defun cn-round-real ((s node) (x node) (kind str) (op str)) node
   (let* ((num (node (dl-mag (tag (dl-num x))))) (den (dl-den x)) (negative (cn-sign-bit-set x))
          (shift (cn-ratio-shift kind num den)) (qr (cn-shifted-quotient num den shift))
-         (q (at qr 0)) (bits (if (= (tag q) "0") 0 (+ 1 (dl-log-floor q 2))))
+         (q (at qr 0)) (bits (cn-word-length (pos q)))
          (min-exp (- 1 (cn-bias kind))) (tiny (< (+ shift bits) min-exp))
          (extra (- (dt-max bits (- min-exp shift)) (cn-format-digits kind)))
          (sticky (/= (get qr 1) "0"))
@@ -310,7 +312,7 @@
              (cn-signed-magnitude (one kind (iv-num 0)) negative)))
           (else
            (when (or sticky (/= rounded (pos q))) (cn-note-inexact s tiny op))
-           (if (ci-ok s) (cn-signed-magnitude (one kind (dl-scale (iv-num rounded) 2 shift)) negative)
+           (if (ci-ok s) (cn-signed-magnitude (one kind (cn-dyadic rounded shift)) negative)
              (ci-nil))))))
 (defun cn-ratio-float ((s node) (x node) (kind str)) node
   (cn-round-real s x kind "float"))
@@ -348,7 +350,9 @@
         (else
          (let* ((cancel (dt-min (- exp) (cn-trailing-zeros mantissa)))
                 (top (iv-num (shr mantissa cancel))) (power (- (- exp) cancel)))
-           (if (= power 0) top (dl-ratio top (dl-pow 2 power)))))))
+           ; If a denominator remains the numerator is odd, so the
+           ; dyadic fraction is already in canonical lowest terms.
+           (if (= power 0) top (two "ratio" top (dl-pow 2 power)))))))
 ; QUIET< and QUIET= skip NaNs before comparing against rationals.
 (defun cn-quiet-test ((s node) (lt bool) (x node) (y node)) node
   (cond ((or (cn-nan? x) (cn-nan? y))

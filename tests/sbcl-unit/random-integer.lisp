@@ -1,0 +1,17 @@
+; SBCL 2.6.11 ARM64. Use the same state across bounds to check the
+; exact number and order of chunks consumed by rejection sampling.
+(let ((s (mt-seed 42)))
+  (assert (= (tag (mt-integer s (node "1"))) "0"))
+  (assert (= (tag (mt-integer s (node "7"))) "6"))
+  (assert (= (tag (mt-integer s (node "4294967296"))) "3421126067"))
+  (assert (= (tag (mt-integer s (node "4294967297"))) "787846414"))
+  (assert (= (tag (mt-integer s (node "4611686018427387904"))) "4279532810384561223"))
+  (assert (= (tag (mt-integer s (node "18446744073709551616"))) "11043299886329703444"))
+  (assert (= (tag (mt-integer s (node "18446744073709551617"))) "5756071795894469074"))
+  (assert (= (tag (mt-integer s (node "19807040628566084398385987615"))) "3960414625731697355734996426"))
+  (assert (= (tag (mt-integer s (node "170141183460469231731687303715884105727")))
+             "147372235026792425676470610173416877155"))
+  (assert (= (tag (mt-integer s (node "2923003274661805836407369665432566039311865085975")))
+             "120337115180390107436583536538264621196646286081"))
+  (assert (= (mt-chunk s) 911989541)))
+(assert (= (mt-chunk (mt-integer-seed (node "123456789012345678901234567890"))) 3124625047))

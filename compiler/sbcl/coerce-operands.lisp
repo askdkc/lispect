@@ -1,0 +1,47 @@
+; SBCL src/compiler/{represent,pack}.lisp. CMUCL, Carnegie Mellon
+; University, public domain. See COPYING and CREDITS.
+; Accommodate indirect loads before lifetime analysis so Lispect's
+; allocator sees the temporary's reads, writes and target constraints.
+(defun ro-pick ((s node) (tn node) (loads node) (numbers node)) node
+  (let* ((pt (at tn 3)) (possible (at pt 2)) (current (at tn 16))
+         (i (pos (at current 2))) (direct (at loads i)))
+    (cond ((= (tag direct) "t") (ci-nil))
+          ((ci-pair direct)
+           (let ((p (dl-box direct)) (best (dl-box (missing))))
+             (while (and (ci-more p) (not (found (at best 0))))
+               (let ((id (ci-pop p)))
+                 (when (and (vp-member? possible id) (= (get loads (pos id)) "t"))
+                   (set-at! best 0 id))))
+             (at best 0)))
+          ((ci-null direct)
+           (fold (pass 0 2) (best (missing))
+             (fold (j 0 (size loads)) (hit best)
+               (if (and (not (found hit)) (= (get loads j) "t") (not (ci-null (at numbers j)))
+                        (= (pk-stack? (at numbers j)) (= pass 1)) (vp-member? possible (iv-num j)))
+                 (iv-num j) hit))))
+          (else (ci-unsupported s "conditional load predicate")))))
+(defun ro-change ((s node) (ref node) (temp node) (template node)) node
+  (let* ((op (at ref 5)) (block (at op 2)) (tn (at ref 1)) (write (dl-truth (at ref 2))))
+    (tn-change ref temp)
+    (cond ((not write) (it-emit-before s (at op 10) block template tn temp op))
+          ((and (ci-null (at tn 7)) (= (ci-kw (at tn 2)) "normal")) (node "values"))
+          (else (it-emit-before s (at op 10) block template temp tn (at op 3))))))
+(defun ro-chain ((s node) (first node) (classes node) (more node) (numbers node)
+                 (emit (fn (node node) unit))) unit
+  (let ((p (dl-box first)) (scs (dl-box classes)))
+    (while (and (tn-ref? (at p 0)) (or (ci-more scs) (not (ci-null more))) (ci-budget s))
+      (let* ((ref (at p 0)) (tn (at ref 1)) (loads (if (ci-more scs) (ci-pop scs) more)))
+        (when (and (not (it-unused? tn)) (not (ci-null (at tn 3))))
+          (if (not (and (ir-kind? (at tn 16) "sb-c::storage-class")
+                        (ca-subscript? (at (at tn 16) 2) (iv-num (size loads)))))
+            (progn (ci-type-error s "missing operand class") (progn0))
+            (let ((id (ro-pick s tn loads numbers)))
+              (cond ((not (found id)) (ci-error s "error" "no compatible operand location") (progn0))
+                    ((ci-null id) (progn0))
+                    (else (funcall emit ref id))))))
+        (set-at! p 0 (at ref 7))))))
+(defun ro-operands ((s node) (op node) (numbers node) (emit (fn (node node) unit))) node
+  (let ((info (at op 1)))
+    (ro-chain s (at op 5) (at info 18) (at info 20) numbers emit)
+    (ro-chain s (at op 6) (at info 19) (ci-nil) numbers emit)
+    (node "values")))

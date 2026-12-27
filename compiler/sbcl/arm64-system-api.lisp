@@ -1,0 +1,63 @@
+; SBCL src/compiler/arm64/{system,insts}.lisp. CMUCL,
+; Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun sy64-home ((name str)) str
+  (cond ((begins name "sb-unix::") "sb-unix") ((begins name "sb-lockless:") "sb-lockless") (else "")))
+(defun sy64-install ((s node) (home str)) unit
+  (when (= home "")
+    (xm-private s "sb-vm" "thread-offset" "ldr-str-word-offset-encodable"))
+  (each (s64-system-vops) (lambda ((row node)) unit
+    (let ((pkg (sy64-home (get row 0))))
+      (when (and (ci-ok s) (if (= home "") (or (= pkg "") (found (ci-package s pkg))) (= home pkg)))
+        (is64-template s row "system-generator"))))))
+(defun sy64-coverage ((s node) (dest node) (index node) (regs node)) node
+  (let* ((ic (ve-current s)) (vector (vg-reg s regs 0)) (tmp (vg-reg s regs 1)))
+    (if (not (and (ci-ok s) (bn-count? index 4294967294))) (ci-type-error s "coverage mark index")
+      (let* ((offset (+ (pos index) 1)) (slot (* 8 (- (pos (sh-count (at ic 11))) 2))))
+        (when (> offset 4095) (co64-words s dest (mv-wide tmp offset false)))
+        (en-instruction s dest "load-constant" (two "args" (at regs 0) (iv-num slot)))
+        (ib-word s dest (if (<= offset 4095) (+ 956301312 (shl offset 10) (shl vector 5) 26)
+                          (+ 941647872 (shl tmp 16) (shl vector 5) 26)))))))
+(defun sy64-arena ((s node) (dest node) (arg node)) node
+  (cond ((and (= (mv-sc arg) "immediate") (ir-kind? (at arg 5) "sb-kernel::constant")
+              (integer? (get (at arg 5) 8)))
+         (co64-words s dest (mv-wide 0 (pos (at (at arg 5) 8)) false)))
+        ((and (= (mv-sc arg) "descriptor-reg") (mv-gpr? arg)) (co64-words s dest (mv-word 0 (pos (at arg 17)))))
+        (else (ci-type-error s "arena argument") (progn0)))
+  (if (ci-ok s) (su64-invoke s dest 1 (ci-intern (ci-package s "sb-vm") "switch-to-arena")
+                             false false (ci-nil)) (ci-nil)))
+(defun sy64-registers ((s node) (op str) (regs node) (info node)) node
+  (let* ((x (vg-reg s regs 0)) (y (if (> (size regs) 1) (vg-reg s regs 1) 0))
+         (z (if (> (size regs) 2) (vg-reg s regs 2) 0)))
+    (cond ((= op "descriptor-hash32") (one "words" (iv-num (sy64-mask 0 y x 8589934590))))
+          ((= op "widetag-of") (sy64-tag x y false))
+          ((= op "widetag-of-for-layout") (sy64-tag x y true))
+          ((= op "layout-depthoid")
+           ; FLAGS is target DSD 1. The high halfword begins at 4 + 2*8 - 3.
+           (one "words" (iv-num (+ 3095396352 (shl 17 12) (shl x 5) y))))
+          ((= op "%other-pointer-widetag") (one "words" (iv-num (sy64-byte y x -15))))
+          ((= op "%fun-pointer-widetag") (one "words" (iv-num (sy64-byte y x -11))))
+          ((= op "get-header-data")
+           (let ((out (node "words"))) (rr64-load out y x -15)
+             (push! out (iv-num (ch64-shift y y -8 false))) out))
+          ((= op "test-header-data-bit") (sy64-test s x (ci-car info)))
+          ((= op "binding-stack-pointer-sap") (mv-stack true x 21 2))
+          ((= op "control-stack-pointer-sap") (mv-word x 27))
+          ((ci-has " code-instructions %closure-fun " op) (sy64-code op x 0 y z))
+          ((= op "compute-fun") (sy64-code op x y z (vg-reg s regs 3)))
+          ((= op "code-trailer-ref") (sy64-code op x y z 0))
+          ((= op "current-thread-offset-sap/c") (sy64-thread s x (ci-car info)))
+          ((= op "current-thread-offset-sap") (one "words" (iv-num (+ 4167067648 4096 (shl x 16) (shl 21 5) y))))
+          ((= op "%read-cycle-counter") (one "words" (iv-num (+ 3577471040 x))))
+          ((= op "sb-lockless:get-next") (sy64-next x y z))
+          (else (ci-unsupported s op)))))
+(defun sy64-generate ((s node) (op str) (vop node)) node
+  (let ((dest (ci-var s "sb-assem::*current-destination*")) (regs (vg-registers s vop)) (info (at vop 9)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((= op "switch-to-arena") (sy64-arena s dest (at regs 0)))
+          ((= op "sb-c::mark-covered") (sy64-coverage s dest (ci-car info) regs))
+          (else
+           (let ((words (cond ((= (size regs) 0) (sy64-plain s op))
+                              ((= op "set-header-data") (sy64-set-header s (vg-reg s regs 0) (at regs 1) (vg-reg s regs 2)))
+                              (else (sy64-registers s op regs info)))))
+             (when (ci-ok s) (co64-words s dest words))
+             (node "values"))))))

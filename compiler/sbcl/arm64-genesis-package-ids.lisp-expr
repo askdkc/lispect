@@ -1,0 +1,5 @@
+(src/cold/shebang.lisp sb-cold target-platform-keyword backend-assembler-target-name backend-asm-package-name)
+(src/code/package.lisp sb-impl (defconstant +package-id-keyword+) (defconstant sb-fasl::+package-id-lisp+)
+ (:eval-when defconstant +last-stable-package-id+) package-id)
+(src/compiler/generic/genesis.lisp common-lisp-user package-name-id (defvar +package-id-user+)
+ (defvar +package-id-kernel+) (defvar +package-id-sys+) (defvar *package-id-count*) package-id-generator)

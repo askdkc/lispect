@@ -110,11 +110,10 @@
   (let* ((n (if (sb_managed (obj a)) (sb_count (obj a)) (field (obj a) 32)))
          (bytes (sb_payload_bytes vm:simple-bit-vector-widetag n)) (p (sb_allocate bytes)) (src (obj a)))
     (sys_memset p 0 bytes) (st p vm:simple-bit-vector-widetag) (st (+ p 8) (shl n 1))
-    (fold (i 0 n) (k 0)
-      (sb_bit_store p i
-        (cond ((not (sb_managed src)) (sb_pack (child a i)))
-              ((= (sb_kind src) vm:simple-bit-vector-widetag) (* 2 (logand 1 (shr (ld (sb_bit_slot (sb_base src) i)) (logand i 63)))))
-              (else (ld (sb_index src i))))) 0)
+    (if (and (sb_managed src) (= (sb_kind src) vm:simple-bit-vector-widetag))
+      (progn (sys_memcpy (+ p 16) (+ (sb_base src) 16) (* 8 (sb_words n 1))) 0)
+      (fold (i 0 n) (k 0)
+        (sb_bit_store p i (if (sb_managed src) (ld (sb_index src i)) (sb_pack (child a i)))) 0))
     (ref_out d (+ p vm:other-pointer-lowtag))))
 (defun sb_utf_len ((v i64)) i64
   (let* ((start (text v)))
@@ -167,6 +166,20 @@
   (if (= x 0) 0 (+ 1 (sb_popcount (logand x (- x 1))))))
 (defun sb_word_length ((x i64)) i64
   (if (< x 0) 64 (sb_bitlen x)))
+ ; SBCL src/code/numbers.lisp LOGBITP. Read the two's-complement
+; payload directly, extending the highest word for out-of-range bits.
+(defun p_sb_logbit ((d i64) (v i64) (index i64)) i64
+  (let* ((w (sb_pack v)) (bit (ld index)))
+    (when (< bit 0) (die (addr "negative bit index")))
+    (if (= (logand w 1) 0)
+      (boolean_out d (if (>= bit 63) (< w 0)
+                       (/= 0 (logand (shr w (+ bit 1)) 1))))
+      (progn
+        (unless (and (sb_managed w) (= (sb_kind w) vm:bignum-widetag))
+          (die (addr "not a CL integer")))
+        (let* ((p (sb_base w)) (n (sb_payload_length p)) (i (shr bit 6)))
+          (boolean_out d (if (>= i n) (< (field p (* 8 n)) 0)
+                           (/= 0 (logand (shr (field p (* 8 (+ 1 i))) (logand bit 63)) 1)))))))))
 (defun p_sb_measure ((d i64) (v i64) (length i64)) i64
   (let* ((w (sb_pack v)) (want-length (/= 0 (ld length))))
     (if (= (logand w 1) 0)

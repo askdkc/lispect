@@ -1,0 +1,133 @@
+; Cross-host bindings for src/code/cross-misc.lisp. See COPYING and CREDITS.
+; Keep late-created host packages lazy. SB-COLD creates SB-ASSEM and
+; SB-SYS, so installing their names here must not replace their packages.
+(defun xm-private ((s node) (home str) (family str) (names str)) unit
+  (let ((pkg (ci-package s home)))
+    (each (read-all names) (lambda ((name node)) unit
+      ; FIND-SYMBOL must see preinstalled functions before the first
+      ; source reference. Preserve deferred keys for cold packages.
+      (let ((key (if (found pkg) (ci-key (ci-intern pkg (tag name))) (cat3 home "::" (tag name)))))
+        (ci-put (at s 18) key (one family name)) (progn0))))))
+(defun xm-install ((s node)) unit
+  (pe-functions s "sb-int" "host-hash" "%hash-table-alist")
+  (xm-private s "sb-impl" "host-hash" "make-system-hash-table")
+  (pe-functions s "sb-int" "host-unary" "%boundp find-undeleted-package-or-lose
+    logically-readonlyize possibly-base-stringize possibly-base-stringize-to-heap sys-copy-struct ensure-heap-list unbound-marker-p")
+  (pe-functions s "sb-kernel" "host-unary" "array-header-p simple-array-nil-p %instancep %negate
+     %fun-name %numerator %denominator symbol-%info symbol-dbinfo")
+  (pe-functions s "sb-kernel" "host-range" "range< range<= range<<= range<=< check-range<=")
+  (pe-functions s "sb-kernel" "host-array" "%svset data-vector-ref data-vector-ref-with-offset
+     %with-array-data %with-array-data/fp %find-position %puthash %ldb %dpb")
+  (pe-functions s "sb-kernel" "host-bind" "%set-symbol-global-value make-unbound-marker")
+  (xm-private s "sb-impl" "host-bind" "%defvar %defglobal %defparameter %defun")
+  (pe-functions s "sb-c" "host-compile" "compile-in-lexenv eval-with-compile-in-lexenv source-location")
+  (pe-functions s "sb-ext" "host-compile" "eval-tlf")
+  (xm-private s "sb-sys" "host-sap" "vector-sap")
+  (xm-private s "sb-assem" "host-sap" "asm-set-sap-ref-16 asm-set-sap-ref-32")
+  (each (read-all "16 32") (lambda ((bits node)) unit
+    (ci-put (at s 21) (cat "short-setter:sb-assem::sap-ref-" (tag bits))
+            (one "builtin" (node (cat "sb-assem::asm-set-sap-ref-" (tag bits))))) (progn0)))
+  (pe-macros s "sb-int" "host-macro" "named-lambda with-system-mutex")
+  (pe-macros s "sb-ext" "host-macro" "truly-the")
+  (pe-macros s "sb-kernel" "host-macro" "the* do-rest-arg %with-output-to-string")
+  (pe-macros s "sb-c" "host-macro" "with-source-form")
+  (pe-macros s "sb-impl" "host-macro" "with-single-package-locked-error")
+  (each (read-all "sb-sys::%primitive sb-thread::barrier sb-thread::define-thread-local sb-format::tokens")
+    (lambda ((name node)) unit
+      (let* ((key (tag name)) (hook (cat "%expand:" key))
+             (start (fold (i 0 (bytes key)) (at0 0) (if (= (byte-at key i) 58) (+ i 1) at0))))
+        (ci-put (at s 2) key (one "macro-hook" (one "builtin" (node hook))))
+        (ci-put (at s 18) hook (one "host-macro" (node (slice key start (bytes key))))) (progn0))))
+  (ci-global s "sb-c::*unbound-marker*" (ci-gen s "unbound-marker"))
+  (ci-put (at s 12) "sb-c::*unbound-marker*" (ci-yes)) (progn0))
+(defun xm-unary ((s node) (op str) (args node) (x node)) node
+  (cond ((/= (size args) 1) (ci-bad s op))
+        ((= op "%boundp") (cf-boundp s x))
+        ((= op "unbound-marker-p") (dl-bool (se-eq x (ci-var s "sb-c::*unbound-marker*"))))
+        ((= op "find-undeleted-package-or-lose")
+         (let ((p (cf-package-designator s x)))
+           (if (cf-package-live? s p) p (cs-missing-package s x))))
+        ((= op "logically-readonlyize") x)
+        ((= op "sys-copy-struct") (cf-copy-structure s args))
+        ((= op "ensure-heap-list") (cf-call s (missing) "copy-list" args))
+        ((or (= op "possibly-base-stringize") (= op "possibly-base-stringize-to-heap"))
+         (if (cf-string-object? x) (cf-string-text s x) (ci-type-error s op)))
+        ((= op "%instancep")
+         (dl-bool (or (= (tag x) "pkg")
+           (and (= (tag x) "struct") (not (cf-structure-instance? s x "sb-impl::target-num"))))))
+        ((= op "array-header-p")
+         (dl-bool (and (cf-array? x) (or (ca-view? x) (sh-pointer? x) (/= (size (cq-shape x)) 1)))))
+        ((= op "simple-array-nil-p")
+         (if (and (cf-array? x) (= (cq-element x) "nil")) (ci-error s "error" "host NIL array") (ci-nil)))
+        ((= op "%negate") (xc-call s "-" args x (ci-nil)))
+        ((= op "%fun-name") (dl-get (dl-values (sx-function-op s "function-lambda-expression" args)) 2))
+        ((or (= op "symbol-%info") (= op "symbol-dbinfo"))
+         (gd-symbol-info s x))
+        ((/= (tag x) "ratio") (ci-type-error s op))
+        ((= op "%numerator") (dl-num x))
+        (else (dl-den x))))
+(defun xm-bind ((s node) (op str) (args node) (x node) (y node) (z node)) node
+  (let ((n (size args)))
+    (cond ((= op "make-unbound-marker")
+           (if (= n 0) (ci-var s "sb-c::*unbound-marker*") (ci-bad s op)))
+          ((= op "%set-symbol-global-value") (cf-set s args))
+          ((= op "%defun")
+           (cond ((or (< n 2) (> n 3)) (ci-bad s op))
+                 ((not (and (or (dl-kind x "symbolp") (se-simple-writer? x)) (cf-type s y (node "function"))))
+                  (ci-type-error s op))
+                 (else (ci-put (at s 1) (sx-name x) y))))
+          ((or (< n (if (= op "%defvar") 2 3)) (> n 4)) (ci-bad s op))
+          ((not (se-variable-name? x)) (ci-type-error s op))
+          (else
+            (ci-put (at s 12) (ci-key x) (ci-yes))
+            (cond ((/= op "%defvar") (ci-store s (missing) (ci-key x) y))
+                  ((and (>= n 3) (ci-null (cf-boundp s x))) (ci-store s (missing) (ci-key x) z))
+                  (else (ci-nil)))))))
+(defun xm-compile ((s node) (op str) (args node) (x node)) node
+  (let ((n (size args)))
+    (cond ((= op "source-location") (if (= n 0) (ci-nil) (ci-bad s op)))
+          ((= op "eval-tlf") (if (or (= n 2) (= n 3)) (cf-eval s (one "args" x)) (ci-bad s op)))
+          ((= n 0) (ci-bad s op))
+          (else
+            (let* ((form (xm-lambda (lambda ((key str)) node (ci-cl-symbol s key)) x))
+                   (unit0 (sx-compiler-call s "lispect-sb::compile-in-lexenv"
+                            (two "args" form (one "environment" (missing))))))
+              (if (= op "compile-in-lexenv") unit0
+                (ce-call s (missing) (dl-primary unit0) (node "args"))))))))
+
+(defun xm-find-position ((s node) (env node) (args node)) node
+  (let* ((xs (at args 1)) (call (two "args" (at args 0) xs))
+         (keys (read-all "from-end start end key test")))
+    (fold (i 0 5) (k 0)
+      (push! call (ci-keyword s (get keys i))) (push! call (at args (+ i 2))) 0)
+    (let ((index (cf-call s env "position" call)))
+      (two "values" (if (or (ci-null index) (not (ci-ok s))) (ci-nil)
+                      (cf-call s env "elt" (two "args" xs index))) index))))
+(defun xm-array ((s node) (env node) (op str) (args node) (x node) (y node) (z node)) node
+  (let ((n (cond ((= op "data-vector-ref") 2) ((= op "%dpb") 4) ((= op "%find-position") 7) (else 3))))
+    (cond ((/= (size args) n) (ci-bad s op))
+          ((= op "%puthash") (cf-hash-set s y x z))
+          ((= op "%find-position") (xm-find-position s env args))
+          ((= op "%ldb") (sp-byte-op s "ldb" (two "args" (dl-pair x y) z)))
+          ((= op "%dpb") (sp-byte-op s "dpb" (add (two "args" x (dl-pair y z)) (at args 3))))
+          ((or (= op "%with-array-data") (= op "%with-array-data/fp"))
+           (if (and (cf-array? x) (not (or (ca-view? x) (sh-pointer? x))) (= (size (cq-shape x)) 1))
+             (add (add (two "values" x y) z) (iv-num 0)) (ci-type-error s op)))
+          ((or (/= (tag x) "vector") (not (dl-number? y))) (ci-type-error s op))
+          ((= op "%svset") (ca-store-index s x y z))
+          ((and (= n 3) (not (dl-number? z))) (ci-type-error s op))
+          (else (let ((index (if (= n 2) y (dl-add y z))))
+                  (if (ca-subscript? index (iv-num (size x))) (at x (pos index))
+                    (ca-index-error s op index (size x))))))))
+(defun xm-sap ((s node) (op str) (args node) (x node) (y node) (z node)) node
+  (cond ((= op "vector-sap")
+         (cond ((/= (size args) 1) (ci-bad s op))
+               ((sa-simple-packed? x "(unsigned-byte 8)") (two "struct" (node "sb-kernel::asm-sap-wrapper") x))
+               (else (ci-type-error s op))))
+        ((/= (size args) 3) (ci-bad s op))
+        ((not (and (= (tag x) "struct") (= (size x) 2) (= (get x 0) "sb-kernel::asm-sap-wrapper")
+                   (sa-simple-packed? (at x 1) "(unsigned-byte 8)"))) (ci-type-error s op))
+        (else
+          (let ((data (sa-raw-data (at x 1))))
+            (xm-sap-store s (size data) y z (if (= op "asm-set-sap-ref-16") 2 4)
+              (lambda ((i i64) (octet i64)) unit (sb-lane-set-raw data i octet)))))))

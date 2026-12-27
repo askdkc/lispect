@@ -1,0 +1,16 @@
+vv-header-inits vv-template-name vv-stack? vv-overflow? vv-elidable? vv-zero? bn-count? li-key-parts li-publish li-install li-allocate li-cold-words ci-store ci-gen ci-package ci-search ci-intern-key ci-external ci-intern ci-cl-symbol ci-keyword ci-kw ci-yes ci-export-name ci-arg ci-pack
+cf-structure-info vp-init-sc vp-install vp-ref vp-primitive-spec vp-add-type vp-init-types
+sv-special sv-define sv-constants sv-exact-limits
+ch64-install ch64-template ch64-type ch64-costs ve-temp tn-record vc-direct vc-class
+bo-word bo-template bo-class bo-type bo-install vp-alias vp-or-type vp-parse-type vp-member? vg-operand-types tg-related?
+ap64-install ap64-type ap64-value-sc ap64-template
+ap64-cas-template ap64-other ap64-pointers
+ap64-index-template
+ao64-template ao64-install
+ao64-list-template
+va-operand
+nx64-template nx64-install
+bo-constant-template mv-wide mv-half
+va-apply va-scs
+sy64-install sy64-home
+ne-type ne-element ne-install

@@ -1,0 +1,125 @@
+; SBCL early-globaldb and globaldb. See COPYING and CREDITS.
+; No metadata or hash tables are shared between CL images.
+(defun gd-description ((s node) (pkg node) (name str) (fields str) (readonly bool)) unit
+  (let* ((internal (ci-package s "sb-int")) (sym (ci-export-name internal name))
+         (items (node "fields")) (id (node (ci-key sym))))
+    (each (read-all fields) (lambda ((field node)) unit
+      (let* ((slot (ci-intern pkg (tag field))) (reader (cat3 name "-" (tag field)))
+             (access (if (= reader "meta-info-number") (ci-export-name internal reader) (ci-intern pkg reader))))
+        (push! items (if readonly (dl-pair slot (dl-pair (ci-nil) (ci-two (ci-keyword s "read-only") (ci-yes)))) slot))
+        (ci-put (at s 1) (ci-key access) (add (two "structure-op" (node "get") id) (iv-num (size items))))
+        (progn0))))
+    (sd-describe s sym "" (missing) items (missing))))
+(defun gd-install ((s node)) unit
+  (let* ((impl (ci-package s "sb-impl")) (int (ci-package s "sb-int"))
+         (types (fold (i 0 64) (xs (node "args")) (add xs (ci-nil))))
+         (priority (gd-priority)) (empty (gd-wrap (dl-vector (one "args" (iv-num 0))))))
+    (gd-description s impl "packed-info" "cells" true)
+    (gd-description s impl "meta-info" "number category kind type-spec type-checker validate-function default" true)
+    (ci-export-name int "info-number")
+    (sv-define s int "info-number-bits" (iv-num 6))
+    (sv-define s int "+infos-per-word+" (iv-num 10))
+    (sv-define s int "+fdefn-info-num+" (iv-num 63))
+    (sv-define s int "+nil-packed-infos+" empty)
+    (sv-special s (ci-intern impl "*info-types*") (dl-vector types))
+    (sv-special s (ci-intern impl "*globaldb-observer*") (ci-nil))
+    (sv-special s (ci-export-name int "*info-environment*") (cf-hash-create s (node "args") "equal"))
+    (ci-put (at s 21) "globaldb-priority" priority)
+    (pe-functions s "sb-int" "packed-info" "packed-info-field packed-info-insert info-find-aux-key/packed")
+    (xm-private s "sb-impl" "packed-info"
+      "packify-infos unpackify-infos packed-info-value-index packed-info-remove packed-info-len
+       packed-info-p %make-packed-info copy-packed-info packed-info-cells %info-ref compute-packified-info-size
+       compute-unpackified-info-size")
+    (pe-macros s "sb-int" "globaldb-expand" "define-info-type atomic-set-info-value get-info-value-initializing")
+    (pe-functions s "sb-int" "globaldb" "info clear-info clear-info-values meta-info set-info-value")
+    (xm-private s "sb-impl" "globaldb" "get-info-value pick-info-number !%define-info-type !make-meta-info
+       register-meta-info meta-info-p %get-info-value-initializing %atomic-set-info-value")
+    (each (read-all "setf:sb-impl::%info-ref setf:sb-int::info") (lambda ((setter node)) unit
+      (let ((ref (= (tag setter) "setf:sb-impl::%info-ref")))
+        (ci-put (at s 1) (tag setter) (one "builtin" setter))
+        (ci-put (at s 18) (tag setter) (one (if ref "packed-info" "globaldb")
+                                       (node (if ref "setf:%info-ref" "setf:info")))) (progn0))))))
+(defun gd-meta-for ((s node) (category node) (kind node) (required bool)) node
+  (if (not (and (dl-kind category "symbolp") (dl-kind kind "symbolp"))) (ci-type-error s "meta-info kind")
+    (let ((meta (gd-find-meta s category kind)))
+      (cond ((found meta) meta)
+            (required (ci-error s "error" (cat4 "unknown info " (ci-name category) " " (ci-name kind))))
+            (else (ci-nil))))))
+(defun gd-name ((s node) (name node)) node
+  (if (found (ci-package s "xc-strict-cl"))
+    (ux-tree s name (lambda ((sym node)) node (ux-symbol s sym "uncross"))) name))
+; The image executes callbacks synchronously. Re-read the current root
+; after a callback so a nested update to another field is not lost.
+(defun gd-update ((s node) (name node) (id node) (fn node) (initialize bool)) node
+  (if (not (gp-number? id)) (ci-type-error s "info number")
+    (let* ((key (gd-key name)) (old (gd-lookup s (gd-root s key) key id)))
+      (cond ((not (ci-ok s)) (ci-nil))
+            ((and initialize (found old)) old)
+            (else
+              (let* ((params (if initialize (node "args")
+                               (two "args" (if (found old) old (ci-nil)) (dl-bool (found old)))))
+                     (new (dl-primary (ce-call s (missing) fn params)))
+                     (current (if (ci-ok s) (gd-lookup s (gd-root s key) key id) (missing))))
+                (cond ((not (ci-ok s)) (ci-nil))
+                      ((and initialize (found current)) current)
+                      ((and (found current) (se-eq new current)) current)
+                      (else (gd-write s name id new)))))))))
+(defun gd-call ((s node) (op str) (args node) (x node) (y node) (z node)) node
+  (let ((n (size args)))
+    (cond ((= op "!%define-info-type") (gd-define s args))
+          ((= op "!make-meta-info") (if (= n 7) (gd-meta args) (ci-bad s op)))
+          ((= op "meta-info-p") (if (= n 1) (dl-bool (gd-entry? x)) (ci-bad s op)))
+          ((= op "register-meta-info")
+           (if (and (= n 1) (gd-entry? x)) (gd-register-meta s x) (ci-type-error s op)))
+          ((= op "meta-info")
+           (if (or (= n 2) (= n 3)) (gd-meta-for s x y (or (= n 2) (dl-truth z))) (ci-bad s op)))
+          ((= op "pick-info-number")
+           (let ((types (ci-var s "sb-impl::*info-types*")))
+             (if (and (= n 2) (= (size types) 64) (ci-keyword? x) (ci-keyword? y))
+               (gd-pick (ci-get (at s 21) "globaldb-priority") types x y) (ci-bad s op))))
+          ((and (= op "get-info-value") (= n 2)) (gd-read s (gd-name s x) y))
+          ((and (= op "set-info-value") (= n 3)) (gd-write s (gd-name s x) y z))
+          ((and (= op "clear-info-values") (= n 2)) (gd-clear s (gd-name s x) (ci-pack s y)))
+          ((and (= op "%atomic-set-info-value") (= n 3)) (gd-update s (gd-name s x) y z false))
+          ((and (= op "%get-info-value-initializing") (= n 3)) (gd-update s (gd-name s y) x z true))
+          ((and (= op "setf:info") (= n 4))
+           (let ((meta (gd-meta-for s y z true)))
+             (if (ci-ok s) (gd-set-meta s (gd-name s (at args 3)) meta x) (ci-nil))))
+          ((and (or (= op "info") (= op "clear-info")) (= n 3))
+           (let ((meta (gd-meta-for s x y true)))
+             (cond ((not (ci-ok s)) (ci-nil))
+                   ((= op "info") (gd-read s (gd-name s z) (at meta 1)))
+                   (else (gd-clear s (gd-name s z) (one "ids" (at meta 1)))))))
+          (else (ci-bad s op)))))
+
+(defun gd-expand-definition ((s node) (args node)) node
+  (let* ((pair (ci-pack s (ci-arg args 0))) (category (ci-arg pair 0)) (kind (ci-arg pair 1))
+         (type (ci-opt args 1 "type-spec" (missing))) (validate (ci-opt args 1 "validate-function" (ci-nil)))
+         (default (ci-opt args 1 "default" (ci-nil))) (cl (lambda ((k str)) node (ci-cl-symbol s k)))
+         (types (ci-var s "sb-impl::*info-types*")))
+    (cond ((or (not (ci-ok s)) (/= (size pair) 2) (not (ci-keyword? category)) (not (ci-keyword? kind))
+               (not (found type)) (/= (size types) 64)
+               (not (sp-valid s args "define-info-type" 1 -1 "type-spec validate-function default")))
+           (ci-bad s "define-info-type"))
+          (else
+            (let ((id (gd-pick (ci-get (at s 21) "globaldb-priority") types category kind)))
+              (if (ci-null id) (ci-error s "error" "no free info number")
+                (gd-definition-form cl
+                  (lambda ((k str)) node (ci-intern (ci-package s "sb-int") k))
+                  (lambda ((k str)) node (ci-intern (ci-package s "sb-impl") k))
+                  (ss-feature? (ci-pack s (ci-var s "*features*")) "sb-xc-host")
+                  (ci-keyword s "compile-toplevel") id category kind type
+                  (gd-checker-form cl type (ci-gen s "value")) validate default)))))))
+(defun gd-expand ((s node) (op str) (form node)) node
+  (let ((args (ci-pack s (ci-cdr form))))
+    (cond ((= op "define-info-type") (gd-expand-definition s args))
+          ((/= (size args) 4) (ci-bad s op))
+          (else
+            (let* ((int (ci-package s "sb-int")) (category (at args 0)) (kind (at args 1))
+                   (id (if (and (ci-keyword? category) (ci-keyword? kind))
+                         (let ((meta (gd-meta-for s category kind true))) (if (ci-ok s) (at meta 1) (ci-nil)))
+                         (ci-two (ci-intern int "meta-info-number")
+                           (dl-pair (ci-intern int "meta-info") (ci-two category kind))))))
+              (gd-delayed-update (lambda ((k str)) node (ci-cl-symbol s k))
+                (lambda ((k str)) node (ci-intern (ci-package s "sb-impl") k))
+                id (at args 2) (at args 3) (= op "get-info-value-initializing")))))))

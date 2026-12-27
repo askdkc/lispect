@@ -1,0 +1,66 @@
+; SBCL 2.6.11 src/assembly/arm64/assem-rtns.lisp and
+; src/compiler/arm64/cell.lisp UNBIND-TO-HERE. CMUCL, Carnegie
+; Mellon University, public domain. See COPYING and CREDITS.
+(defun uw64-word ((out node) (load bool) (reg i64) (base i64) (slot i64)) unit
+  (push! out (iv-num (+ (if load 4181721088 4177526784) (shl slot 10) (shl base 5) reg))))
+(defun uw64-ldp ((out node) (a i64) (b i64) (base i64) (slot i64)) unit
+  (push! out (iv-num (+ 4194304 (co64-pair a b base slot)))))
+(defun uw64-cbz ((out node) (reg i64) (target i64)) unit
+  (push! out (iv-num (s64-branch (+ 3019898880 reg) (size out) target true))))
+(defun uw64-unbind ((out node) (where i64) (symbol i64) (value i64) (bsp i64)) unit
+  (let ((start (size out)))
+    (uw64-word out true bsp 21 2)
+    (push! out (iv-num (ib-compare where bsp)))
+    (ar-bcond out 0 (+ start 9))
+    (uw64-ldp out value symbol bsp -2)
+    (uw64-cbz out symbol (+ start 6))
+    (push! out (iv-num (+ 4162873344 (shl symbol 16) (shl 21 5) value)))
+    (push! out (iv-num (+ (co64-pair 31 31 bsp -2) 8388608)))
+    (push! out (iv-num (ib-compare where bsp)))
+    (ar-bcond out 1 (+ start 3))
+    (uw64-word out false bsp 21 2)))
+(defun uw64-throw () node
+  (let ((out (node "words")) (sites (node "sites")))
+    (uw64-word out true 11 21 3)
+    (uw64-cbz out 11 9)
+    (uw64-ldp out 9 12 11 6)
+    (push! out (iv-num (ib-compare 12 10))) (ar-bcond out 0 7)
+    (av-move out 11 9) (rr64-b out 1)
+    (av-move out 10 11)
+    (rr64-fix sites out 335544320 false "unwind" 0)
+    (push! out (iv-num (tl64-break (+ 16 10) 10)))
+    (two "linked-routine" out sites)))
+(defun uw64-restore ((out node) (base i64) (pop bool)) unit
+  (uw64-word out true 11 base 5)
+  (uw64-unbind out 11 12 13 9)
+  (when pop
+    (uw64-word out true 3 base 0)
+    (uw64-word out false 3 21 4))
+  (uw64-ldp out 29 30 base 1)
+  (uw64-word out true 3 base 6)
+  (uw64-word out false 3 21 3)
+  (uw64-ldp out 24 3 base 3)
+  (push! out (iv-num (+ 2432696320 (shl 3 5) 31)))
+  (push! out (iv-num (s64-branch-reg "blr" 30))))
+(defun uw64-unwind () node
+  (let ((out (node "words")) (again 1) (ret 27) (exit0 30) (invalid 47))
+    (uw64-cbz out 10 invalid)
+    (uw64-word out true 2 21 4)
+    (uw64-word out true 25 10 0)
+    (push! out (iv-num (ib-compare 2 25))) (ar-bcond out 0 exit0)
+    (push! out (iv-num (- (co64-pair 10 19 27 4) 8388608)))
+    (push! out (iv-num (+ 268435456 (shl (- ret (size out)) 5) 3)))
+    (push! out (iv-num (co64-pair 23 3 27 -2)))
+    (uw64-restore out 2 true)
+    (require (= (size out) ret) "unwind cleanup return")
+    (rr64-load out 23 27 -16)
+    (push! out (iv-num (+ 12582912 (co64-pair 10 19 27 -4))))
+    (rr64-b out again)
+    (require (= (size out) exit0) "unwind final exit")
+    (uw64-restore out 10 false)
+    (require (= (size out) invalid) "invalid unwind block")
+    (push! out (iv-num (tl64-break (+ 16 9) 31)))
+    (one "routine" out)))
+(defun uw64-continue () node
+  (let ((out (node "words")))
+    (rr64-load out 30 27 -8) (push! out (iv-num (s64-branch-reg "ret" 30))) out))

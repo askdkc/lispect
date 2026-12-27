@@ -1,0 +1,68 @@
+; SBCL src/compiler/ir2tran.lisp. CMUCL, Carnegie Mellon University,
+; public domain. See COPYING and CREDITS.
+(defun il-emit ((s node) (x node) (b node) (op str) (inputs node) (outputs node) (info node)) node
+  (let* ((template (vp-ref s "template-or-lose" (is64-symbol s op)))
+         (args (add (two "args" x b) template)))
+    (if (not (ci-ok s)) (ci-nil)
+      (progn
+        (push! args (tn-chain s inputs false false (ci-nil)))
+        (push! args (tn-chain s outputs false true (ci-nil)))
+        (push! args (ci-nil)) (push! args info)
+        (ve-template-call s args true)))))
+(defun il-capture ((s node) (x node) (block node) (env node) (entry node)) unit
+  (let* ((info (at env 5)) (p (dl-box (at info 1))) (label (ci-one (at entry 2))))
+    (when (ci-more p)
+      (let ((closure (gt-normal s (ci-yes))) (index (iv-num 0)))
+        (when (> (ls-quality s x 18) 1)
+          (let ((home (gt-representation s (vp-resolve s (ci-yes)) (iv-num 1) (ci-yes))))
+            (av-emit s x block "setup-closure-environment" (node "args") (one "args" home) label)
+            (when (ci-ok s)
+              (set-at! info 10 home) (vt-live s (ve-current s) home) (progn0))))
+        (av-emit s x block "setup-closure-environment" (node "args") (one "args" closure) label)
+        (while (and (ci-more p) (ci-budget s))
+          (let ((loc (ci-pop p)))
+            (av-emit s x block "closure-ref" (one "args" closure) (one "args" (ci-cdr loc))
+                     (ci-one (iv-num (pos index))))
+            (move index (+ (pos index) 1))))))))
+(defun il-ancestor? ((leaf node) (env node)) bool
+  (and (gt-indirect? leaf) (not (gt-explicit? leaf)) (ir-kind? (at leaf 9) "sb-c::clambda")
+       (not (same-node? env (at (at leaf 9) 28)))))
+(defun il-read ((s node) (x node) (block node) (leaf node) (env node) (v node)) node
+  (let ((tn (gt-find s leaf env)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((or (not (gt-indirect? leaf)) (and (not (gt-explicit? leaf)) (not (il-ancestor? leaf env))))
+           (it-result s x block (ci-one tn) v))
+          (else
+           (let* ((locs (it-locations s v (ci-one (at leaf 4)) x)) (res (one "args" (ci-car locs))))
+             (when (ci-ok s)
+               (if (gt-explicit? leaf)
+                 (il-emit s x block "slot" (one "args" tn) res
+                          (dl-pair (ci-intern (ci-package s "sb-c") "value-cell-ref")
+                                   (ci-two (iv-num 1) (iv-num 15))))
+                 (av-emit s x block "ancestor-frame-ref" (two "args" tn (at leaf 7)) res (ci-nil))) (progn0))
+             (if (ci-ok s) (it-result s x block locs v) (ci-nil)))))))
+(defun il-store ((s node) (x node) (block node) (var node) (value node)) unit
+  (unless (ci-null (at var 6))
+    (let* ((home (fn-home s x)) (env (if (ir-kind? home "sb-c::clambda") (at home 28) (ci-nil)))
+           (tn (if (ir-kind? env "sb-c::environment") (gt-find s var env) (ci-type-error s "SET environment"))))
+      (when (ci-ok s)
+        (cond ((and (gt-indirect? var) (gt-explicit? var))
+               (il-emit s x block "value-cell-set" (two "args" tn value) (node "args") (ci-nil)) (progn0))
+              ((il-ancestor? var env)
+               (av-emit s x block "ancestor-frame-set" (two "args" tn value) (one "args" (at var 7)) (ci-nil)) (progn0))
+              (else
+               (when (= (ci-kw (at tn 2)) "debug-environment")
+                 (av-emit s x block "keep-live" (one "args" tn) (node "args") (ci-nil)) (progn0))
+               (it-move s x block value tn) (progn0)))))))
+(defun il-set ((s node) (x node) (block node)) node
+  (let* ((v (at x 8)) (leaf (at x 9)) (src (at x 10))
+         (value (it-lvar-tn s x block src (at src 6))))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((ir-kind? leaf "sb-c::lambda-var")
+           (il-store s x block leaf value)
+           (if (and (ci-ok s) (ir-lvar? v))
+             (let ((locs (it-locations s v (ci-one (at leaf 4)) x)))
+               (when (ci-ok s) (it-move s x block value (ci-car locs)) (progn0))
+               (if (ci-ok s) (it-result s x block locs v) (ci-nil)))
+             (node "values")))
+          (else (ci-unsupported s "global SET destination")))))

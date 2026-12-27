@@ -1,0 +1,12 @@
+(dolist (x '(0.0d0 -0.0d0 0.5d0 -0.5d0 0.25f0 1/3 0 1))
+  (dolist (op '(sin cos tan sinh cosh tanh asin acos atan asinh exp phase))
+    (let ((v (funcall op x)))
+      (format t "~A ~A~%" op (if (typep v 'double-float)
+                                 (sb-kernel:double-float-bits v)
+                                 (sb-kernel:single-float-bits v))))))
+(dolist (v (list (acosh 2d0) (atanh 0.25d0) (atan 1d0 -1d0) (atan -0d0 -0d0)))
+  (format t "~A~%" (sb-kernel:double-float-bits v)))
+(assert (equalp (cis 0d0) #c(1d0 0d0)))
+(assert (handler-case (progn (sin :bad) nil)
+          (type-error (c) (eq :bad (type-error-datum c)))))
+t

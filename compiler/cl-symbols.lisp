@@ -18,6 +18,64 @@
           (let ((symbol (ci-exact-sym name (ci-intern-key pkg slot (cat3 (get pkg 0) "::|" (cat text "|"))) (get pkg 0) text)))
             (when (= (get pkg 0) "keyword") (ci-put map (cs-external-slot text) symbol) (progn0))
             (ci-put map slot symbol)))))))
+ ; SBCL src/code/defpackage.lisp FIND-ALL-SYMBOLS. The Lispect package
+; table stores the spelling key for both internal and exported names.
+; Direct lookup excludes inherited symbols without walking every use-list.
+(defun cs-present-key ((raw str)) str
+  (if (= raw (dialect-upper raw)) (cat "=" (lower raw)) (cat "exact:" raw)))
+(defun cs-find-all-symbols ((s node) (args node)) node
+  (if (/= (size args) 1) (ci-bad s "find-all-symbols")
+    (let* ((raw (get (sp-text s (at args 0)) 0)) (key (cs-present-key raw))
+           (matches (node "args")))
+      (when (ci-ok s)
+        (each (at s 3) (lambda ((bucket node)) unit
+          (each bucket (lambda ((entry node)) unit
+            (let ((pkg (at entry 0)))
+              (when (and (found pkg) (= (get pkg 0) (tag entry)))
+                (let ((v (ci-get (at pkg 1) key)))
+                  (when (and (found v) (= raw (cs-spelling v)) (not (fold (i 0 (size matches)) (hit false) (or hit (ci-eql v (at matches i))))))
+                    (push! matches v))))))))))
+      (dl-suffix matches 0))))
+; Use the same character pairs as CHAR-EQUAL for non-ASCII names.
+(defun cs-query-fold ((s node) (raw str)) str
+  (if (fold (i 0 (bytes raw)) (ascii true) (and ascii (< (byte-at raw i) 128)))
+    (dialect-upper raw)
+    (get (sp-string-case s "string-upcase" (one "args" (dl-text raw))) 0)))
+; On Darwin SBCL scans the live symbol tables. An EQ set eliminates the
+; same symbol imported into several packages, preserving homographs.
+(defun cs-query-package ((s node) (pkg node) (pattern str) (external bool) (visible node)
+                         (seen node) (out node)) unit
+  (let ((entries (node "args")))
+    (sh-symbols pkg external entries)
+    (each entries (lambda ((sym node)) unit
+      (let ((raw (cs-spelling sym)))
+        (when (and (repl-contains (cs-query-fold s raw) pattern)
+                   (or (not (found visible)) (ci-eql (cs-intern visible raw false) sym))
+                   (not (found (ci-get seen (ci-key sym)))))
+          (ci-put seen (ci-key sym) sym)
+          (push! out sym)))))))
+(defun cs-apropos-list ((s node) (env node) (args node)) node
+  (if (or (= (size args) 0) (> (size args) 3)) (ci-bad s "apropos-list")
+    (let* ((pattern (cs-query-fold s (get (sp-text s (at args 0)) 0)))
+           (designator (ci-arg args 1)) (external (dl-truth (ci-arg args 2)))
+           (out (node "args")) (seen (ci-table 127)))
+      (cond ((not (ci-ok s)) (progn0))
+            ((ci-null designator)
+             (each (ci-pack s (sh-packages s (ci-nil))) (lambda ((pkg node)) unit
+               (cs-query-package s pkg pattern external (missing) seen out))))
+            ((not (cf-package-designator? designator))
+             (ci-wrong s "apropos-list" designator "package-designator") (progn0))
+            (else
+             (let ((pkg (cf-package-designator s designator)))
+               (if (not (cf-package-live? s pkg)) (progn (cs-missing-package s designator) (progn0))
+                 (progn
+                   (cs-query-package s pkg pattern external (missing) seen out)
+                   (unless external
+                     (each (at pkg 2) (lambda ((used node)) unit
+                       (cs-query-package s used pattern true pkg seen out)))))))))
+      (if (ci-ok s)
+        (cq-sort s env (two "args" (dl-suffix out 0) (ci-cl-symbol s "string-lessp")))
+        (ci-nil)))))
 (defun cs-char-names () node
   (let ((out (fold (i 0 160) (v (node "")) (add v (missing)))))
     (su-base-names out)
@@ -55,6 +113,7 @@
     (cond ((not (ci-ok s)) (ci-nil))
           ((or (= (size parts) 0) (not (dl-kind (at parts 0) "symbolp")))
            (ci-wrong s "proclaim declaration" spec "cons"))
+          ((= (ci-key (at parts 0)) "optimize") (po-proclaim s spec))
           ((= (ci-key (at parts 0)) "special")
            (fold (i 1 (size parts)) (ignore 0)
              (let ((symbol (at parts i)))
@@ -103,18 +162,45 @@
   (let ((c (ci-arg args 0)) (control (= op "simple-condition-format-control")))
     (cond ((/= (size args) 1) (ci-bad s op))
           ((not (cf-type s c (node "simple-condition"))) (ci-wrong s op c "simple-condition"))
+          ((and (> (size c) 4) (= (tag (at c 4)) "simple-fields"))
+           (at (at c 4) (if control 0 1)))
           ((and (> (size c) 2) (= (tag (at c 2)) "simple-fields"))
            (at (at c 2) (if control 0 1)))
           ; Internal runtime errors synthesized from a literal diagnostic
           ; have a control string but no FORMAT arguments.
           ((= (tag c) "condition") (if control (dl-text (get c 1)) (ci-nil)))
           (else (ci-unsupported s "simple-condition inherited slots unavailable")))))
+(defun cs-condition-value ((s node) (op str) (args node) (kind str) (index i64)) node
+  (let ((c (ci-arg args 0)))
+    (cond ((/= (size args) 1) (ci-bad s op))
+          ((not (cf-type s c (node kind))) (ci-wrong s op c kind))
+          ((and (= (tag c) "condition") (> (size c) index) (found (at c index))) (at c index))
+          (else (ci-unsupported s (cat op " slot unavailable"))))))
 (defun cs-make-condition ((s node) (args node)) node
   (let* ((designator (ci-arg args 0))
          (kind (if (= (tag designator) "class") (get designator 0) (ci-name designator)))
          (package (ci-opt args 1 "package" (missing))))
     (if (= (size args) 0) (ci-bad s "make-condition")
-      (cond ((and (= kind "package-error") (found package))
+      (cond ((cf-condition-is kind "arithmetic-error")
+             (add (add (two "condition" (node kind) (node ""))
+                       (ci-opt args 1 "operation" (ci-nil)))
+                  (ci-opt args 1 "operands" (missing))))
+            ((= kind "print-not-readable")
+             (add (two "condition" (node kind) (node "")) (ci-opt args 1 "object" (missing))))
+            ((cf-condition-is kind "cell-error")
+             (let ((c (add (two "condition" (node kind) (node "")) (ci-opt args 1 "name" (missing)))))
+               (if (= kind "unbound-slot") (add c (ci-opt args 1 "instance" (missing))) c)))
+            ((or (= kind "file-error") (cf-condition-is kind "stream-error"))
+             (add (two "condition" (node kind) (node ""))
+                  (ci-opt args 1 (if (= kind "file-error") "pathname" "stream") (missing))))
+            ((cf-condition-is kind "type-error")
+             (let ((c (add (add (two "condition" (node kind) (node ""))
+                                (ci-opt args 1 "datum" (missing)))
+                           (ci-opt args 1 "expected-type" (missing)))))
+               (if (= kind "simple-type-error")
+                 (add c (two "simple-fields" (ci-opt args 1 "format-control" (ci-nil))
+                                             (ci-opt args 1 "format-arguments" (ci-nil)))) c)))
+            ((and (= kind "package-error") (found package))
              (cs-package-condition package (node "")))
             ((ci-has " simple-condition simple-error simple-warning simple-style-warning " kind)
              (cs-simple-condition kind (ci-opt args 1 "format-control" (ci-nil))
@@ -133,8 +219,8 @@
   (let ((datum (ci-arg args 0)))
     (cond ((= (size args) 0) (ci-bad s op))
           ((cf-type s datum (node "condition"))
-           (if (= (size args) 1) datum (ci-bad s "condition arguments")))
-          ((= (tag datum) "text") (cs-simple-condition default-kind datum (dl-suffix args 1)))
+           (if (= (size args) 1) datum (ci-wrong s op (dl-suffix args 1) "null")))
+          ((or (cf-string-object? datum) (cf-type s datum (node "function"))) (cs-simple-condition default-kind datum (dl-suffix args 1)))
           ((= (tag datum) "sym") (cg-op s "make-condition" args datum (ci-nil)))
           (else (ci-wrong s op datum "condition designator")))))
 (defun cs-signal ((s node) (args node)) node
@@ -155,17 +241,20 @@
     (if (and (ci-ok s) (not (cf-type s c (node "warning"))))
       (ci-wrong s "warn" c "warning") c)))
 (defun cs-warning-report ((s node) (c node)) unit
-  (let ((message (if (= (tag c) "object")
-                   (ci-show (cf-type-of s c) false 0)
-                   (if (and (> (size c) 2) (= (tag (at c 2)) "simple-fields")
-                            (= (tag (at (at c 2) 0)) "text"))
-                     (get (cf-format s (ci-nil) (at (at c 2) 0) (ci-pack s (at (at c 2) 1))) 0)
-                     (get c 1)))))
+  (let ((message (cond ((and (> (size c) 2) (= (tag (at c 2)) "simple-fields")
+                              (= (tag (at (at c 2) 0)) "text"))
+                       (get (cf-format s (ci-nil) (at (at c 2) 0) (ci-pack s (at (at c 2) 1))) 0))
+                      ((= (tag c) "object") (ci-show (cf-type-of s c) false 0))
+                      (else (get c 1)))))
     (when (ci-ok s) (ct-emit s (ci-var s "*error-output*") (cat3 "Warning: " message "\n")))) (progn0))
 (defun cs-warn ((s node) (args node)) node
   (let* ((c (cs-warning-condition s args)) (saved (at s 35))
          (r (two "restart" (ci-cl-symbol s "muffle-warning") c)))
     (when (ci-ok s)
+      (let ((warnings (ci-var s "%file-warnings")))
+        (when (= (tag warnings) "compilation-warnings")
+          (set-at! warnings 0 (ci-yes))
+          (unless (cf-type s c (node "style-warning")) (set-at! warnings 1 (ci-yes)))))
       (set-at! s 35 (dl-pair r saved))
       (cs-notify-condition s c)
       (set-at! s 35 saved))
@@ -241,8 +330,22 @@
     (let ((answer (ce-call s (missing) (at r 3) (one "args" condition))))
       (set-at! s 35 saved)
       (and (ci-ok s) (dl-truth (dl-primary answer))))))
+; SBCL src/code/restart.lisp WITH-CONDITION-RESTARTS pushes and pops
+; the associations on the same restart object across UNWIND-PROTECT.
+; Built-in restarts can begin with one directly stored condition.
+(defun cs-restart-conditions ((s node) (args node) (value node)) node
+  (let ((r (ci-arg args 0)))
+    (cond ((/= (size args) 1) (ci-bad s "restart-associated-conditions"))
+          ((/= (tag r) "restart") (ci-type-error s "expected restart"))
+          ((found value) (set-at! r 1 value) value)
+          ((or (ci-pair (at r 1)) (ci-null (at r 1))) (at r 1))
+          (else (ci-one (at r 1))))))
+(defun cs-restart-visible? ((r node) (condition node)) bool
+  (let ((owners (at r 1)))
+    (or (ci-null condition) (ci-null owners) (same-node? condition owners)
+        (and (ci-pair owners) (co-member owners condition)))))
 (defun cs-restart-applicable ((s node) (r node) (condition node)) bool
-  (and (or (ci-null condition) (ci-null (at r 1)) (same-node? condition (at r 1)))
+  (and (cs-restart-visible? r condition)
        (or (< (size r) 5) (ci-null (at r 3))
            (cs-call-restart-test s r condition))))
 (defun cs-restart-matches ((r node) (designator node)) bool
@@ -270,22 +373,22 @@
       (while (and (ci-more p) (ci-null (at out 0)))
         (let ((r (ci-pop p))) (when (same-node? r designator) (dl-store out r) (progn0))))
       (at out 0))))
-(defun cs-bound-restart-report ((s node) (r node)) str
+(defun cs-restart-report ((s node) (r node)) str
   (let ((report (at (at r 4) 0)))
-    (if (and (found report) (not (ci-null report)))
-      (let ((stream (one "output-stream" (node ""))))
-        (ce-call s (missing) report (one "args" stream))
-        (join (at stream 0) ""))
-      (if (ci-null (at r 0)) (ci-show r true 0) (ci-print-value s (at r 0) true 0)))))
+    (cond ((= (tag report) "text") (get report 0))
+          ((and (found report) (not (ci-null report)))
+           (let ((stream (one "output-stream" (node ""))))
+             (ce-call s (missing) report (one "args" stream))
+             (join (at stream 0) "")))
+          ((ci-null (at r 0)) (ci-show r true 0))
+          (else (ci-print-value s (at r 0) true 0)))))
 (defun cs-invoke-interactive ((s node) (r node)) node
   (cond ((ci-null r) (ci-error s "control-error" "restart is not active"))
-        ((cs-bound-restart? r)
-         (let ((fn (at (at r 4) 1)))
+        ((or (cs-bound-restart? r) (= (size r) 5))
+         (let ((fn (at (at r 4) (if (cs-bound-restart? r) 1 2))))
            (if (or (not (found fn)) (ci-null fn)) (cs-invoke-with-args s r (node "args"))
              (let ((actual (dl-primary (ce-call s (missing) fn (node "args")))))
                (cs-invoke-with-args s r (ci-pack s actual))))))
-        ((and (= (size r) 5) (found (at (at r 4) 2)))
-          (ci-unsupported s "restart-case interactive option"))
         (else (cs-invoke-with-args s r (node "args")))))
 (defun cs-invoke-restart ((s node) (r node)) node
   (if (ci-null r) (ci-error s "control-error" "restart is not active")
@@ -301,10 +404,17 @@
          (if (= (size args) 1) (ci-exit s "restart" r (at args 0)) (ci-bad s "store-value restart arity")))
         ((= (size args) 0) (cs-invoke-restart s r))
         (else (ci-bad s "restart arity"))))
-(defun cs-store-value ((s node) (args node)) node
-  (if (or (< (size args) 1) (> (size args) 2)) (ci-bad s "store-value")
-    (let ((r (cs-find-restart s (ci-cl-symbol s "store-value") (ci-arg args 1))))
+; SBCL src/code/target-error.lisp DEFINE-NIL-RETURNING-RESTART.
+(defun cs-value-restart ((s node) (op str) (args node)) node
+  (if (or (< (size args) 1) (> (size args) 2)) (ci-bad s op)
+    (let ((r (cs-find-restart s (ci-cl-symbol s op) (ci-arg args 1))))
       (if (ci-null r) (ci-nil) (cs-invoke-with-args s r (one "args" (ci-arg args 0)))))))
+ ; An ABORT restart must transfer control. Returning normally is an error.
+(defun cs-abort ((s node) (args node)) node
+  (if (> (size args) 1) (ci-bad s "abort")
+    (let ((r (cs-find-restart s (ci-cl-symbol s "abort") (ci-arg args 0))))
+      (cs-invoke-with-args s r (node "args"))
+      (if (ci-ok s) (ci-error s "control-error" "ABORT restart returned") (ci-nil)))))
 (defun cs-request-store-value ((s node) (condition node)) node
   (let* ((saved (at s 35)) (r (two "restart" (ci-cl-symbol s "store-value") condition)))
     (set-at! s 35 (dl-pair r saved))
@@ -318,17 +428,22 @@
   (cs-condition-designator s "cerror" "simple-error" (dx-tail args 1)))
 (defun cs-cerror ((s node) (args node)) node
   (if (< (size args) 2) (ci-bad s "cerror")
-    (let* ((c (cs-cerror-condition s args)) (saved (at s 35))
-           (r (two "restart" (ci-cl-symbol s "continue") c)))
-      (when (ci-ok s)
-        (set-at! s 35 (dl-pair r saved))
-        (cs-notify-condition s c)
-        (set-at! s 35 saved))
-      (cond ((and (= (get s 5) "restart") (same-node? (at (at s 5) 0) r)) (ci-take s))
-            ((ci-ok s)
-             ; The active handler clusters have already been notified.
-             (set-at! s 5 (add (two "error" (at c 0) c) (node "notified"))) (ci-nil))
-            (else (ci-nil))))))
+    (cs-continue-error s (cs-cerror-condition s args))))
+(defun cs-continue-error ((s node) (c node)) node
+  (let ((saved (at s 35)) (r (two "restart" (ci-cl-symbol s "continue") c)))
+    (when (ci-ok s)
+      (let ((warnings (ci-var s "%file-warnings")))
+        (when (= (tag warnings) "compilation-warnings")
+          (set-at! warnings 0 (ci-yes))
+          (unless (cf-type s c (node "style-warning")) (set-at! warnings 1 (ci-yes)))))
+      (set-at! s 35 (dl-pair r saved))
+      (cs-notify-condition s c)
+      (set-at! s 35 saved))
+    (cond ((and (= (get s 5) "restart") (same-node? (at (at s 5) 0) r)) (ci-take s))
+          ((ci-ok s)
+           ; The active handler clusters have already been notified.
+           (set-at! s 5 (add (two "error" (at c 0) c) (node "notified"))) (ci-nil))
+          (else (ci-nil)))))
 
 ; Notify while both alternatives are live. The caller owns their effects.
 (defun cs-choose-restart ((s node) (condition node) (a node) (b node)) node

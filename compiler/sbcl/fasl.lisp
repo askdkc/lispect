@@ -9,23 +9,20 @@
         (push! out (node (decimal (+ 128 (rem (pos left) 128)))))
         (set-tag! left (decimal (/ (pos left) 128))))
       (push! out (node (decimal (pos left)))) out)))
+; Keep the accumulator and scale in ARM64 registers. Only commit the
+; cursor after the final octet. -1 is truncated and -2 is invalid.
+(defun fp-varint-at ((source node) (cursor node) (i i64) (total i64) (scale i64)) i64
+  (if (or (< i 0) (>= i (size source))) -1
+    (let* ((raw (tag (at source i))) (n (if (integer? raw) (integer raw) -1)))
+      (cond ((or (< n 0) (> n 255) (and (= scale 268435456) (> n 15))) -2)
+            ((< n 128) (set-tag! cursor (decimal (+ i 1))) (+ total (* n scale)))
+            (else (fp-varint-at source cursor (+ i 1) (+ total (* (- n 128) scale)) (* scale 128)))))))
 (defun fp-varint-read ((source node) (start i64)) node
-  (if (or (< start 0) (>= start (size source))) (node "truncated-varint")
-    (let ((reply (node "truncated-varint")) (total (node "0"))
-          (scale (node "1")) (offset (node (decimal start))))
-      (while (and (= (tag reply) "truncated-varint")
-                  (< (pos offset) (size source)) (< (- (pos offset) start) 5))
-        (let* ((raw (at source (pos offset))) (n (if (integer? (tag raw)) (pos raw) -1))
-               (last (= (- (pos offset) start) 4)))
-          (cond ((or (< n 0) (> n 255) (and last (> n 15)))
-                 (set-tag! reply "invalid-varint"))
-                (else
-                 (set-tag! total (decimal (+ (pos total) (* (rem n 128) (pos scale)))))
-                 (set-tag! offset (decimal (+ 1 (pos offset))))
-                 (if (< n 128)
-                   (progn (set-tag! reply "varint") (push! reply total) (push! reply offset))
-                   (set-tag! scale (decimal (* 128 (pos scale)))))))))
-      reply)))
+  (let* ((cursor (node "")) (value (fp-varint-at source cursor start 0 1)))
+    (cond ((= value -1) (node "truncated-varint"))
+          ((= value -2) (node "invalid-varint"))
+          (else (let ((reply (node "varint")))
+                  (push! reply (node (decimal value))) (push! reply cursor) reply)))))
 
 ; SBCL src/compiler/dump.lisp DUMP-UNSIGNED-BYTE-32 writes the low
 ; octets first. Lispect's native ARM64 code section uses 32-bit words.
@@ -36,13 +33,11 @@
         (push! out (node (decimal (rem left 256)))) (/ left 256)) out)))
 (defun fp-word-read ((source node) (start i64)) node
   (if (or (< start 0) (> start (- (size source) 4))) (node "truncated-word")
-    (let ((reply (node "word")) (total (node "0")))
-      (fold (i 0 4) (scale 1)
-        (let* ((raw (at source (+ start i))) (n (if (integer? (tag raw)) (pos raw) -1)))
-          (if (or (< n 0) (> n 255)) (set-tag! reply "invalid-word")
-            (set-tag! total (decimal (+ (pos total) (* scale n)))))
-          (* scale 256)))
-      (when (= (tag reply) "word") (push! reply total)) reply)))
+    (let ((word (fold (i 0 4) (acc 0)
+                  (let* ((raw (tag (at source (+ start (- 3 i))))) (n (if (integer? raw) (integer raw) -1)))
+                    (if (or (< acc 0) (< n 0) (> n 255)) -1 (+ (* acc 256) n))))))
+      (if (< word 0) (node "invalid-word")
+        (let ((reply (node "word"))) (push! reply (node (decimal word))) reply)))))
 (defun fp-entry-valid? ((word i64) (count i64)) bool
   (and (= (/ word 67108864) 5) (> (rem word 67108864) 0)
        (< (rem word 67108864) count)))

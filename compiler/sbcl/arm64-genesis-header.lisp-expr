@@ -1,0 +1,8 @@
+(src/compiler/arm64/parms.lisp sb-fasl (defconstant sb-fasl:+backend-fasl-file-implementation+))
+(src/code/misc.lisp sb-fasl lisp-implementation-version)
+(src/code/cross-io.lisp sb-fasl (defmacro with-fast-read-byte))
+(src/code/cross-misc.lisp sb-fasl (defmacro %with-output-to-string))
+(src/code/load.lisp sb-fasl (defglobal *fasl-header-string-start-string*) (defconstant +fasl-file-version+)
+ (defglobal *features-potentially-affecting-fasl-format*) (defconstant +fasl-header-string-stop-char-code+)
+ (defmacro fast-read-u-integer) (defmacro read-arg) read-byte-arg read-word-arg read-unsigned-byte-32-arg
+ read-string-as-bytes maybe-skip-shebang-line compute-features-affecting-fasl-format check-fasl-header)

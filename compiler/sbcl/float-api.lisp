@@ -96,7 +96,8 @@
            (bits (if (found sticky) (cn-trap-mask s sticky) (logand (cn-modes s) 255))))
       (cond ((not (ci-ok s)) (ci-nil))
             ((< mode 0) (ci-error s "error" "unknown rounding mode"))
-            (else (cn-set-modes s (cn-pack-modes enabled bits mode fast)) (node "values"))))))
+            (else (cn-set-modes s (logior (cn-pack-modes enabled bits mode fast)
+                                  (if (found traps) 0 (logand (cn-modes s) (cn-power-range-bit))))) (node "values"))))))
 ; Expand into the native LET and UNWIND-PROTECT path. Only selected
 ; trap and sticky bits are restored, even on a non-local exit.
 (defun cn-mask-form ((let-op node) (protect node) (progn-op node) (start node) (restore node)

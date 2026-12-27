@@ -1,8 +1,12 @@
 ; Bootstrap bindings for the printer functions selected from SBCL.
 ; Only the diagnostic identity suffix uses this host-side ID. It is
 ; never passed to a SAP operation or used as a target address.
-(defpackage "LISPECT-XC-PRINT" (:use "COMMON-LISP"))
+(defpackage "LISPECT-XC-PRINT" (:use "COMMON-LISP") (:shadow "APROPOS" "APROPOS-LIST"))
 (in-package "LISPECT-XC-PRINT")
+; SBCL adds EXTERNAL-ONLY. Keep the extended entry points in the
+; implementation package and export only the ANSI lambda lists in CL.
+(defun cl:apropos (string &optional package)
+  (apropos string package))
 (defvar *printed-objects* (make-hash-table :test #'eq))
 (defun get-lisp-obj-address (object)
   (or (gethash object *printed-objects*)

@@ -264,3 +264,51 @@ for each edit. The session keeps its prior definitions.
 ```sh
 python3 bench/sbcl/work-session.py "$tree" "$image" --edits 3
 ```
+
+## Parallel Darwin target compilation
+
+Use a private configured tree with its existing stage 1–3 inputs and
+host FASLs. Prepare it as in the serial example. The source host must
+include the Darwin worker services. Use an absolute image path.
+
+```sh
+repo=$(pwd -P)
+sh tools/sbcl-direct.sh "$tree" "$image" "$repo/target/arm64/lispect" prepare 0
+(
+  cd "$tree" || exit 1
+  exec "$image" --sbcl-source-host --trace --build-root="$(pwd -P)" \
+    --xc-workers=4 --step-limit=1000000000 \
+    --retry-source=src/cold/compile-cold-sbcl.lisp \
+    --retry-load=obj/lispect/arm64-workers.cl \
+    '--eval=(load "loader.lisp")' --eval="$(cat "$repo/compiler/sbcl/arm64-stage4.cl")"
+)
+```
+
+The option enables the host's process operations. The adapter sets
+SB-COLD's parallelism and installs the compatibility definitions. The
+original PARALLEL-MAKE-HOST-2 in src/cold/compile-cold-sbcl.lisp forks a
+native Lispect worker per target. The parent runs the compile-time
+effects in order before forking the next worker. The bound must be
+between 1 and 64. Choose it to fit the memory available for private
+heap pages. Each worker uses its own stdout and stderr files in output/.
+
+The parent must remain the same process until it reaps its workers.
+Use a single source retry before the group. A moving checkpoint, work
+session or read retry cannot own concurrent children. A retry reuses
+the loaded host and reruns the target group. Keep the group's output
+separate from serial builds. A receipt requires XC-PUBLISHED with the
+expected source and object after the final rename, followed by a zero
+exit status for that PID. Run `sh tests/cl-image/xc-workers.sh "$image"`
+to test the process boundary and unlinking open worker logs.
+
+For a retry in the same host, an uninterrupted prefix of successfully
+joined objects can be reused. Verify the source, feature configuration,
+adapter dependencies and object digests against the saved attempt first.
+Set `sb-cold::*lispect-joined-prefix*` in the private retry adapter to a
+list of `(source-path object-path byte-count)` records in target order.
+Leave it NIL to start at the first target. The adapter matches each
+record to the actual stem and checks the on-disk length. It runs the
+upstream compile-time effects of the prefix before parallel compilation
+resumes. XC-REPLAYED is a state restoration message. Keep the original
+publication and successful exit records as the compilation evidence.
+Start the suffix at or before the first changed dependency.

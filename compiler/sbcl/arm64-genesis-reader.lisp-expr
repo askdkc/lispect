@@ -1,0 +1,1 @@
+(src/cold/shebang.lisp sb-cold target-featurep read-targ-feature-expr)

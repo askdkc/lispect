@@ -1,0 +1,15 @@
+;;; Radix, precision and dimensionality must survive the same reader.
+(dolist (base '(2 10 24 31 35 36))
+  (let ((*read-base* base) (*print-base* base)
+        (*print-readably* t) (*read-default-float-format* 'double-float))
+    (dolist (v (list (vector nil t 1.125f0 -0.0f0)
+                     (make-array nil :element-type '(unsigned-byte 8) :initial-element 7)
+                     (make-array '(2 3) :element-type '(unsigned-byte 8)
+                                 :initial-contents '((1 2 3) (4 5 6)))
+                     (make-array '(0 2) :element-type 'single-float)))
+      (let ((copy (read-from-string (write-to-string v))))
+        (assert (equal (array-dimensions copy) (array-dimensions v)))
+        (assert (equal (array-element-type copy) (array-element-type v)))
+        (assert (equalp copy v))
+        (when (vectorp copy) (assert (typep (aref copy 2) 'single-float)))))))
+t

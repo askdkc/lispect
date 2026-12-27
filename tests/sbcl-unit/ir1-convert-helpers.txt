@@ -1,0 +1,5 @@
+tr-prepare tr-linear? tr-linear-order ir-special fn-new ir-new ir-make-block-key df-find df-clean rt-tail ci-yes ci-env ci-package ci-allocate-pkg
+ci-intern ci-intern-key ci-search ci-external ci-keyword ci-cl-symbol ci-store cf-structure-instance? cf-structure-subtype
+in-reference in-current in-find-constant
+vl-derive vl-deliver lt-type gv-info gv-function gv-free-fun gv-free-var
+gt-var en-required ci-gen

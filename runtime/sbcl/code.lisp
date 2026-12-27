@@ -7,12 +7,27 @@
     (unless (= (sys_munmap (field o 88) (- 0 (field o 48))) 0)
       (die (addr "unable to release CL code")))
     (save 184 (- (global 184) 1))) 0)
+; SBCL src/compiler/generic/sanctify.lisp. Keep the text size apart
+; from the mmap limit. Only a private linked component has this tail.
+(defun sb_code_ready ((o i64)) bool
+  (and (/= o 0) (not (sb_managed o)) (= (field o 24) 104)
+       (< (field o 48) 0) (/= (field o 88) 0)
+       (> (field o 96) 0) (<= (field o 96) (- 0 (field o 48)))
+       (= (logand (field o 96) 3) 0)))
+(defun sb_sanctify ((o i64)) i64
+  (sys_cacheflush (field o 88) (field o 96)) o)
+(defun p_sb_sanctify ((d i64) (code i64)) i64
+  (let* ((o (obj code)))
+    (if (sb_code_ready o)
+      (progn (sb_sanctify o) (boolean_out d true))
+      (boolean_out d false))))
 (defun p_sb_link ((d i64) (words i64)) i64
   (sb_init)
   (sb_put 432 (+ 1 (sb_get 432)))
-  (let* ((root (enter 1)))
-    (literal root (addr "machine-code"))
-    (p_node d root) (leave root)
+  (let* ((component (allocate 8)))
+    (st (+ component 48) 0)
+    (literal (+ component 56) (addr "machine-code"))
+    (ref_out d component)
     (let* ((src (text words)) (len (length_of words)) (o (obj d)))
       (guard_image (prefix src (addr "// lispect-arm64-v1\n")))
       ; Each word has at least one digit and all but the last a newline.
@@ -21,14 +36,15 @@
         (if (= p -1)
           (literal (+ o 56) (addr "code-map-error"))
           (let* ((n (decode_words src p limit)))
-            (sys_cacheflush p n)
+            (st (+ o 88) p) (st (+ o 96) n)
+            (sb_sanctify o)
             (if (= (sys_mprotect p limit 5) 0)
-              (progn (st (+ o 48) (- 0 limit)) (st (+ o 88) p)
-                (save 184 (+ (global 184) 1)))
-              (progn (sys_munmap p limit) (literal (+ o 56) (addr "code-protect-error")))))))) 0))
+              (progn (st (+ o 48) (- 0 limit)) (save 184 (+ (global 184) 1)))
+              (progn (sys_munmap p limit) (st (+ o 88) 0) (st (+ o 96) 0)
+                     (literal (+ o 56) (addr "code-protect-error")))))))) 0))
 (defun p_sb_run ((d i64) (code i64) (dispatch i64) (pool i64)) i64
   (let* ((o (obj code)))
-    (when (or (= o 0) (sb_managed o) (>= (field o 48) 0) (= (field o 88) 0))
+    (when (not (sb_code_ready o))
       (die (addr "invalid CL code component")))
     (let* ((frame (enter 2)))
       (transfer frame dispatch)
@@ -86,3 +102,22 @@
           (unless (= (sys_write (ld sink) (addr "Y") 1) 1) (sys__exit 1))
           (sys__exit 0))
         (number_out d status)))))
+
+; Darwin host boundary for SB-COLD::PARALLEL-MAKE-HOST-2.
+; Child code stays in this native image. Preserve waitpid's full status,
+; including signal death. The signed result -1 denotes a syscall error.
+(defun sb_wait_worker () i64
+  (let* ((pair (storage 16)))
+    (st pair (sys_waitpid -1 (+ pair 8) 0))
+    (while (and (< (ld pair) 0) (= (ld32 (sys___error)) 4))
+      (st pair (sys_waitpid -1 (+ pair 8) 0)))
+    (let* ((pid (ld pair)) (status (ld32 (+ pair 8))))
+      (sys_free pair)
+      (if (< pid 0) -1 (+ (shl pid 32) (logand status 4294967295))))))
+(defun p_sb_worker ((d i64) (request i64)) i64
+  (let* ((op (ld request)))
+    (cond ((= op -1) (number_out d (sys_getpid)))
+          ((= op -2) (flush_output) (number_out d (sys_fork)))
+          ((= op -3) (number_out d (sb_wait_worker)))
+          ((and (>= op 0) (< op 256)) (flush_output) (sys__exit op))
+          (else (die (addr "invalid cold worker operation"))))))

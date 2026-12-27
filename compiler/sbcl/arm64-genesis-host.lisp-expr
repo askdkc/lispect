@@ -1,0 +1,5 @@
+(src/code/primordial-extensions.lisp common-lisp-user (defmacro with-unique-names) (defmacro awhen) (defmacro acond) singleton-p)
+(src/code/early-extensions.lisp common-lisp-user filter-dolist-declarations (defmacro dovector)
+ (defmacro aver) %failed-aver bug)
+(src/code/target-error.lisp common-lisp-user (define-condition bug))
+(src/code/early-extensions.lisp common-lisp-user (defun collect-list-expander) (defmacro collect) extract-var-decls (defmacro binding*))

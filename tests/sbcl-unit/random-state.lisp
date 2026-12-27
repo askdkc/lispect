@@ -1,0 +1,13 @@
+; sb-ext:seed-random-state and sb-kernel:random-chunk on SBCL 2.6.11.
+(let* ((a (mt-seed 5489)) (b (mt-copy a)))
+  (assert (= (mt-chunk a) 3499211612))
+  (assert (= (mt-chunk a) 581869302))
+  (assert (= (mt-big-chunk b) (cn-join-words 3499211612 581869302)))
+  (fold (i 2 623) (k 0) (mt-chunk a) 0)
+  (assert (= (mt-chunk a) 4020325887))
+  (assert (= (mt-chunk a) 4178893912))
+  (assert (= (mt-chunk b) 3890346734)))
+(let ((a (mt-byte-seed 5 (lambda ((i i64)) i64 (+ i 1))))
+      (b (mt-key-seed 4 (lambda ((i i64)) i64 (+ 291 (* i 273))))))
+  (assert (= (mt-chunk a) 1732748426))
+  (assert (= (mt-chunk b) 1067595299)))

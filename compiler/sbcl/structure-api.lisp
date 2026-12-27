@@ -26,11 +26,72 @@
 (defun cf-structure-constructors ((s node) (env node) (name node) (fields node) (ctors node)) unit
   (each ctors (lambda ((ctor node)) unit
     (sd-install-ctor s env name (at ctor 0) fields (at ctor 1)))))
+; SBCL src/code/defstruct.lisp, PARSE-DEFSTRUCT-OPTIONS. Typed
+; structures have a sequence layout, not a class or native slot header.
+; Inherited indices remain stable across offsets and additional names.
+(defun sd-sequence-info ((s node) (key str)) node
+  (ci-get (at s 21) (cat "sequence-structure:" key)))
+(defun sd-sequence-description ((s node) (name node) (options node) (fields node) (parent node)) node
+  (let* ((type (ci-first (cf-structure-option options "type") 1))
+         (listp (= (ci-key type) "list"))
+         (element (if (ci-pair type) (ci-first type 1) (ci-yes)))
+         (kind (if listp "list" (ca-element-kind s element)))
+         (offset (cf-structure-option options "initial-offset"))
+         (skip (if (found offset) (ci-first offset 1) (iv-num 0)))
+         (named (found (cf-structure-option options "named")))
+         (pred (cf-structure-option options "predicate"))
+         (indices (node "indices")) (tags (node "tags"))
+         (base (if (found parent) (pos (at parent 0)) 0)))
+    (cond ((not (ci-has " list vector " (ci-key (sd-first type)))) (ci-bad s "invalid structure type"))
+          ((and (found parent) (/= (tag parent) kind)) (ci-bad s "incompatible included structure type"))
+          ((or (not (integer? (tag skip))) (< (pos skip) 0)) (ci-bad s "invalid initial offset"))
+          ((or (>= (pos skip) (ca-size-limit))
+               (>= (+ (+ base (pos skip)) (+ (if named 1 0) (- (size fields) (if (found parent) (size (at parent 1)) 0))))
+                   (ca-size-limit)))
+           (ci-unsupported s "sequence structure size"))
+          ((and (not named) (found pred)
+                (or (not (ci-pair (ci-cdr pred))) (not (ci-null (ci-first pred 1)))))
+           (ci-error s "simple-error" "a typed structure predicate requires :named"))
+          ((and named (not listp) (not (cf-type s name element)))
+           (ci-error s "simple-error" "structure name incompatible with vector element type"))
+          (else
+            (when (found parent)
+              (each (at parent 2) (lambda ((idx node)) unit (push! indices idx)))
+              (each (at parent 3) (lambda ((entry node)) unit (push! tags entry))))
+            (let* ((start (+ base (pos skip))) (first (+ start (if named 1 0)))
+                   (inherited (size indices)) (length (+ first (- (size fields) inherited))))
+              (when named (push! tags (two "marker" (iv-num start) name)))
+              (fold (i inherited (size fields)) (unused 0)
+                (push! indices (iv-num (+ first (- i inherited)))) 0)
+              (add (add (two kind (iv-num length) fields) indices) tags))))))
+(defun sd-sequence-allocate ((s node) (layout node) (args node)) node
+  (let* ((kind (tag layout)) (length (pos (at layout 0))) (items (node "args"))
+         (pad (cond ((= kind "character") (one "char" (node " ")))
+                    ((sa-numeric-kind? kind) (sa-numeric-zero kind))
+                    ((= kind "bit") (iv-num 0)) (else (ci-nil)))))
+    (if (or (< length 0) (/= (size args) (+ 1 (size (at layout 2)))))
+      (ci-bad s "invalid structure size")
+      (progn
+        (fold (i 0 length) (unused 0) (push! items pad) 0)
+        (each (at layout 3) (lambda ((entry node)) unit (set-at! items (pos (at entry 0)) (at entry 1))))
+        (fold (i 0 (size (at layout 2))) (unused 0)
+          (set-at! items (pos (at (at layout 2) i)) (at args (+ i 1))) 0)
+        (ca-convert s kind items)))))
+(defun sd-sequence-p ((s node) (layout node) (value node)) node
+  (if (not (cf-type s value (node (if (= (tag layout) "list") "list" "vector")))) (ci-nil)
+    (let* ((tags (at layout 3)) (marker (at tags (- (size tags) 1)))
+           (items (cf-sequence s value)) (index (pos (at marker 0))))
+      (dl-bool (and (< index (size items)) (ci-eql (at items index) (at marker 1)))))))
+(defun sd-sequence-op ((s node) (layout node) (fn node) (args node) (value node)) node
+  (cond ((= (get fn 0) "p") (sd-sequence-p s layout value))
+        ((= (get fn 0) "copy") (cq-copy-seq s args))
+        (else (ca-elt s "elt" (two "args" value (at (at layout 2) (- (pos (at fn 2)) 1)))))))
 (defun sd-allocate ((s node) (args node) (name node)) node
-  (let* ((key (ci-key name)) (info (cf-structure-info s key)))
-    (if (or (not (found info)) (/= (size args) (+ (size (at info 1)) 1)))
-      (ci-bad s "structure slot count")
-      (sd-initialize s (sd-shell key info) args))))
+  (let* ((key (ci-key name)) (info (cf-structure-info s key)) (layout (sd-sequence-info s key)))
+    (cond ((found layout) (sd-sequence-allocate s layout args))
+          ((or (not (found info)) (/= (size args) (+ (size (at info 1)) 1)))
+           (ci-bad s "structure slot count"))
+          (else (sd-initialize s (sd-shell key info) args)))))
 
 ; DEFINE-RAW-SLOT-ACCESSORS in target-defstruct.lisp generates three
 ; calling conventions per kind. SETF puts the new value first.

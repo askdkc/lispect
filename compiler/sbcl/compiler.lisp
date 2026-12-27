@@ -58,19 +58,16 @@
        (if (found rest)
          (two op (sx-convert s env (ci-car forms) (+ depth 1)) rest)
          (missing))))))
-(defun sx-flat-qq-unquote? ((item node)) bool
-  (and (ci-pair item) (= (ci-name (ci-car item)) "unquote")
-       (= (get (ci-car item) 2) "lispect-reader")
-       (ci-pair (ci-cdr item)) (ci-null (ci-cdr (ci-cdr item)))))
+(defun sx-flat-qq-unquote? ((item node)) bool (= (bq-kind item) 0))
 (defun sx-flat-qq-shape? ((template node)) bool
   (let ((cur (dl-box template)) (count (iv-num 0)) (valid (node "yes")))
-    (when (ci-has " unquote unquote-splicing quasiquote " (ci-name (ci-car template)))
+    (when (or (>= (bq-kind template) 0) (= (bq-marker template) "quasiquote"))
       (set-tag! valid "no"))
     (while (and (= (tag valid) "yes") (ci-more cur) (< (pos count) 128))
-      (if (ce-qq-tail-form? (at cur 0)) (set-tag! valid "no")
+      (if (bq-tail? (at cur 0)) (set-tag! valid "no")
         (let ((item (ci-pop cur)))
           (unless (or (sx-flat-qq-unquote? item)
-                      (and (not (ci-pair item)) (not (= (tag item) "vector"))))
+                      (and (not (bq-struct? item)) (not (ci-pair item)) (not (= (tag item) "vector"))))
             (set-tag! valid "no"))
           (move count (+ (pos count) 1)))))
     (and (= (tag valid) "yes") (ci-null (at cur 0)))))
@@ -80,7 +77,7 @@
       (while (and (ci-more cur) (ci-ok s))
         (let ((item (ci-pop cur)))
           (push! ir (if (sx-flat-qq-unquote? item)
-                         (sx-convert s env (ci-first item 1) (+ depth 1))
+                         (sx-convert s env (bq-expr item) (+ depth 1))
                          (sx-reference "constant" item)))))
       ir)
     (missing)))
@@ -117,7 +114,7 @@
 (defun sn-invalid ((s node) (op str)) node
   (ci-bad s op) (sx-reference "constant" (ci-nil)))
 (defun sn-control? ((op str)) bool
-  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string pprint-logical-block progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet define-symbol-macro destructuring-bind define-compiler-macro define-method-combination deftype defsetf define-setf-expander with-compilation-unit with-standard-io-syntax defstruct loop-finish loop multiple-value-setq check-type ccase ctypecase case ecase typecase etypecase handler-case handler-bind restart-bind ignore-errors assert " op))
+  (ci-has " do-external-symbols do-all-symbols do-symbols with-package-iterator package-iterator-next with-hash-table-iterator hash-iterator-next with-open-file formatter with-input-from-string with-output-to-string pprint-logical-block progv setq setf psetq psetf rotatef shiftf pushnew push pop incf decf remf quasiquote defvar defparameter defconstant declaim declare in-package defgeneric defmethod defclass define-condition defpackage prog prog* do do* symbol-macrolet define-symbol-macro destructuring-bind define-compiler-macro define-method-combination call-method deftype defsetf define-setf-expander with-compilation-unit with-standard-io-syntax defstruct loop-finish loop multiple-value-setq check-type ccase ctypecase case ecase typecase etypecase handler-case handler-bind restart-bind ignore-errors assert " op))
 (defun sn-intrinsic ((op str) (xs node)) node (two "intrinsic" (dl-text op) xs))
  ; SBCL src/code/defstruct.lisp DSD-PRIMITIVES pairs a boxed slot
 ; reader with an instance write. Capture the object once before the
@@ -137,6 +134,55 @@
           ((and (= (tag reader) "structure-op") (= (get reader 0) "get"))
            (co-write-slot s reader object value))
           (else (ci-error s "undefined-function" (sx-name (at record 1)))))))
+; SBCL src/code/setf.lisp MACROEXPAND-FOR-SETF. An operator can have
+; both a read macro and a SETF expander. Expanding the read macro first
+; loses the writer. Stop as soon as the expander or inverse is visible.
+(defun sx-setf-place ((s node) (env node) (place node)) node
+  (let ((p (dl-box place)) (done (node "")))
+    (while (and (ci-ok s) (not (found done)))
+      (let ((form (dl-load p)))
+        (if (and (ci-pair form)
+                 (or (found (co-setf-expander s form))
+                     (found (ci-get (at s 21) (cat "short-setter:" (ci-key (ci-car form)))))))
+          (set-tag! done "yes")
+          (let ((step (sh-macroexpand-step s env form)))
+            (if (and (ci-ok s) (dl-truth (at step 1)) (ci-budget s))
+              (progn (dl-store p (at step 0)) (progn0)) (set-tag! done "yes"))))))
+    (dl-load p)))
+; Bind place operands once, in order, before evaluating the new value.
+; The writer determines the returned value packet, including zero values.
+(defun sx-setf-writer ((s node) (packet node) (value node)) node
+  (if (or (/= (tag packet) "values") (/= (size packet) 5))
+    (ci-bad s "expected five SETF expansion values")
+    (let ((temps (ci-pack s (at packet 0))) (forms (ci-pack s (at packet 1)))
+          (bindings (node "args")))
+      (if (/= (size temps) (size forms)) (ci-bad s "SETF expansion temporary count")
+        (progn
+          (fold (i 0 (size temps)) (k 0)
+            (push! bindings (ci-two (at temps i) (at forms i))) k)
+          (dl-pair (ci-cl-symbol s "let*")
+            (ci-two (dl-suffix bindings 0)
+              (dl-pair (ci-cl-symbol s "multiple-value-bind")
+                (dl-pair (at packet 2) (ci-two value (at packet 3)))))))))))
+(defun sx-setf ((s node) (env node) (args node) (depth i64)) node
+  (let ((pairs (ci-pack s args)) (ir (node "sequence")))
+    (when (/= (rem (size pairs) 2) 0) (ci-bad s "odd SETF arguments") (progn0))
+    (fold (i 0 (/ (size pairs) 2)) (k 0)
+      (when (ci-ok s)
+        (let* ((place (sx-setf-place s env (at pairs (* i 2))))
+               (value (at pairs (+ (* i 2) 1))) (expander (co-setf-expander s place)))
+          (when (ci-ok s)
+            (let ((inverse (if (ci-pair place)
+                             (ci-get (at s 21) (cat "short-setter:" (ci-key (ci-car place)))) (missing))))
+              (push! ir
+                (cond ((found expander)
+                       (sx-convert s env (sx-setf-writer s (co-setf-expansion s env place 0) value) depth))
+                      ((and (found inverse) (= (tag inverse) "sym"))
+                       (let ((forms (ci-pack s (ci-cdr place))))
+                         (push! forms value)
+                         (sx-convert s env (dl-pair inverse (dl-suffix forms 0)) (+ depth 1))))
+                      (else (sn-intrinsic "setf" (ci-two place value))))))))) k)
+    (if (= (size ir) 0) (sx-reference "constant" (ci-nil)) ir)))
 (defun sx-convert ((s node) (env node) (form node) (depth i64)) node
   (cond
     ((not (ci-ok s)) (sx-reference "constant" (ci-nil)))
@@ -148,17 +194,21 @@
              (a (ci-car args)) (tail (ci-cdr args)) (b (ci-car tail)) (next (+ depth 1)))
         (cond
           ((not (sp-valid-operands op args)) (sn-invalid s (cat "invalid operands for " op)))
+          ((and (or (= op "sb-xc::ldb") (= op "sb-xc::dpb")) (xb-open-code? s env form op))
+           (sx-convert s env (xb-cl-expand s form (= op "sb-xc::dpb")) next))
           ((begins op "%special:")
            (sx-convert s env (dl-pair (ci-cl-symbol s (slice op 9 (bytes op))) args) next))
           ((= op "quote")
            (if (and (ci-pair args) (ci-null tail)) (sx-reference "constant" a) (sn-invalid s op)))
           ((= op "if")
            (unless (and (ci-pair tail) (ci-null (ci-cdr (ci-cdr tail)))) (ci-bad s "if") (progn0))
-           (add (two "if" (sx-convert s env a next) (sx-convert s env b next))
-                (sx-convert s env (ci-first args 2) next)))
-          ((and (= op "quasiquote") (sx-flat-qq-shape? a))
-           (let ((ir (sx-flat-qq s env a depth)))
-             (if (found ir) ir (sn-intrinsic op args))))
+           (ir-native-if (sx-convert s env a next) (sx-convert s env b next)
+                         (sx-convert s env (ci-first args 2) next)))
+          ((or (= op "quasiquote")
+               (and (= op "sb-int::quasiquote") (= (tag (ce-function s env operator true)) "macro-hook")))
+           (cond ((not (and (ci-pair args) (ci-null tail))) (sn-invalid s op))
+                 ((sx-flat-qq-shape? a) (sx-flat-qq s env a depth))
+                 (else (sx-convert s env (bq-form s a true) next))))
           ((and (= op "setf") (ci-pair tail) (ci-null (ci-cdr tail)) (sx-boxed-slot? s env a))
            (let ((slot (two "slot-write" (ci-car a) (ci-two operator (ci-car a)))))
              (add (two "slot-write" slot (sx-convert s env (ci-first a 1) next)) (sx-convert s env b next))))
@@ -213,7 +263,7 @@
            (let ((ir (if (= op "cond") (sx-cond s env args depth) (sx-short-circuit s env args op depth))))
              (if (found ir) ir (sn-invalid s op))))
           ((= op "locally") (sn-locally s env args next))
-          ((or (= op "progn") (= op "time")) (sx-sequence s env args next))
+          ((= op "progn") (sx-sequence s env args next))
           ((= op "the") (sx-convert s env b next))
           ((= op "block") (two "block" a (sx-sequence s env tail next)))
           ((or (= op "return-from") (= op "return"))
@@ -237,6 +287,7 @@
           ((= op "go") (one "go" a))
           ((or (= op "dotimes") (= op "dolist"))
            (two "block" (ci-nil) (sn-iteration s env a tail op next)))
+          ((= op "setf") (sx-setf s env args next))
           ((sn-control? op) (sn-intrinsic op args))
           ((ci-pair operator)
            (if (= (ci-key (ci-car operator)) "lambda")
@@ -245,8 +296,9 @@
           (else
             (let ((macro (ce-function s env operator true)))
               (if (found macro)
-                (sx-convert s env (dl-primary (sh-expand s env macro form)) next)
-                (sx-combination s env operator args depth)))))))))
+                (sx-convert s env (dl-primary (mx-compiler-expansion s env macro form)) next)
+                (if (begins op "sb-vm::") (mc-fold s env operator args depth)
+                  (sx-combination s env operator args depth))))))))))
 (defun sx-pool ((pool node) (item node)) str
   (let ((idx (size pool))) (push! pool item) (decimal idx)))
 (defun sx-hook ((pool node) (record node) (args str)) str
@@ -281,7 +333,9 @@
                      (if (= (size x) 3) (sx-lower pool (at x 2)) "predicate"))))
       ((= op "block")
        (dialect-if (dialect-binary "=" (dialect-call "tag" (sx-hook pool (node "active") "constants")) "\"t\"")
-           (sx-hook pool (one op (at x 0)) (sx-args pool x 1 2))
+           (dialect-binary "progn"
+             (sx-hook pool (two op (at x 0) (ci-yes)) "constants")
+             (sx-hook pool (two op (at x 0) (ci-nil)) (sx-args pool x 1 2)))
            (dialect-binary "at" "constants" (sx-pool pool (ci-nil)))))
       ((= op "slot-write") (sx-hook pool (at x 0) (sx-args pool x 1 3)))
       ((= op "arguments") (sx-args pool x 0 (size x)))
@@ -321,13 +375,19 @@
            (dialect-binary "progn" (sx-hook pool (node "restore") "constants") "answer")))
          (dialect-call "progn" (join actions " "))))
       (else (sx-hook pool x "constants")))))
-(defun sx-code-words ((text str)) str
-  ; One private entry with a fixed signature and no external relocations.
-  (let* ((forms (read-all text)) (params (at (read-all "((dispatch (fn (i64 node) node)) (constants node))") 0))
-         (lib (library)) (m (add (add (two "arm64" lib (node "")) (node "")) (node ""))))
-    (put m "0") (put m "1") (push! m (arm-unit)) (push! m (name-index lib))
+(defun sx-native-signature () node
+  (let* ((params (at (read-all "((dispatch (fn (i64 node) node)) (constants node))") 0))
+         (lib (library)))
+    (add (two "signature" params lib) (name-index lib))))
+(defun sx-emit-code-words ((sig node) (text str)) str
+  ; Each component gets fresh register state and fixups. The primitive
+  ; signatures and the entry lambda list are read-only throughout emission.
+  (let* ((forms (read-all text)) (params (at sig 0))
+         (m (add (add (two "arm64" (at sig 1) (node "")) (node "")) (node ""))))
+    (put m "0") (put m "1") (push! m (arm-unit)) (push! m (at sig 2))
     (emit-function m "entry" params (node "node") forms 0 (node ""))
     (arm-link (at m 6))))
+(defun sx-code-words ((text str)) str (sx-emit-code-words (sx-native-signature) text))
 (defun sx-code ((text str)) node (sb-link-raw (sx-code-words text)))
 ; Preserve direct tail calls across branches and sequences.
 (defun sx-tail-self ((s node) (ir node) (name node)) node
@@ -335,7 +395,10 @@
     (cond
       ((and (= op "call") (ci-eql (at ir 0) name)) (set-tag! ir "tail-self") ir)
       ((= op "call") (sn-split-call s ir name 1))
-      ((and (= op "sequence") (> (size ir) 0))
+      ; %DO-FORMS-FROM-INFO in src/compiler/main.lisp ends in a
+      ; LET*/UNLESS self call. Only the body is in tail position.
+      ; SX-SELF-CALL captures the dynamic bindings before RESTORE.
+      ((and (ci-has " sequence let let* " op) (> (size ir) 0))
        (let ((last (- (size ir) 1))) (set-at! ir last (sx-tail-self s (at ir last) name))) ir)
       ((= op "if")
        (set-at! ir 1 (sx-tail-self s (at ir 1) name)) (set-at! ir 2 (sx-tail-self s (at ir 2) name)) ir)
@@ -389,18 +452,25 @@
               (sx-range-member s (at a 0) (at b 0)) (missing))))
     (if (found v) v (sn-enter s (at record 2) env (at frame 3) (at frame 4)))))
 (defun sx-function-unit ((s node) (f node) (ir node)) node
-  (let* ((name (at f 0))
-         (unit-data (sn-unit s (if (= (tag name) "sym") (sx-tail-self s ir name) ir))))
-    (if (and (ci-ok s) (sx-range-template? s f))
-      (let ((params (ci-car (at f 1))))
-        (sn-unit s (add (two "range-membership" (ci-car params) (ci-first params 1)) unit-data)))
-      unit-data)))
+  ; Select the ABI before compiling. A failed SBCL backend invocation
+  ; propagates the error and is never retried by another compiler.
+  (let* ((ready (and (ci-ok s) (found (ci-var s "sb-c::*backend-sc-numbers*"))))
+         (literal (ab-literal f ir)) (arg (if ready (ab-argument s f ir) (missing))))
+    (cond ((and ready (found literal)) (ab-native-unit s literal))
+          ((and (found arg) (> (ls-quality s (ci-nil) 4) 0)) (ab-unary-unit s arg))
+          (else
+            (let* ((name (at f 0))
+                   (unit-data (sn-unit s (if (= (tag name) "sym") (sx-tail-self s ir name) ir))))
+              (if (and (ci-ok s) (sx-range-template? s f))
+                (let ((params (ci-car (at f 1))))
+                  (sn-unit s (add (two "range-membership" (ci-car params) (ci-first params 1)) unit-data)))
+                unit-data))))))
 (defun sx-lambda ((s node) (f node)) node
   (let ((nest (at s 41)))
     (if (>= (pos nest) 80) (ci-bad s "nested function depth")
       (progn
         (move nest (+ 1 (pos nest)))
-        (let* ((ir (sx-sequence s (at f 2) (ci-cdr (at f 1)) 0))
+        (let* ((ir (sx-sequence s (at f 2) (pb-code s (ci-cdr (at f 1))) 0))
                (unit-data (sx-function-unit s f ir)))
           (move nest (- (pos nest) 1))
           (if (ci-ok s) (cg-compiled-function f unit-data) (ci-nil)))))))
@@ -433,12 +503,34 @@
 (defun sx-execute ((s node) (frame node) (index i64) (args node)) node
   (let* ((env (at frame 0)) (record (at (at frame 2) index)) (op (tag record)))
     (cond
+      ((not (ci-ok s)) (sx-control s frame record args env op))
+      ((= op "variable") (sn-variable s env (at record 0)))
+      ((= op "call")
+        (fold (i 0 (size args)) (n 0) (set-at! args i (dl-primary (at args i))) 0)
+        (if (ci-budget s) (ce-call s env (at record 0) args) (ci-nil)))
+      ((= op "primary") (dl-primary (at args 0)))
+      ((= op "bind")
+       (fold (i 0 (size args)) (n 0)
+         (set-at! frame 0 (ce-let-bind s (at frame 0) (ci-key (at (at record 0) i)) (dl-primary (at args i)) (at (at record 0) (size args)))) 0)
+       (ci-nil))
+      ((= op "set") (co-write s env (co-capture-place s env (at record 0)) (dl-primary (at args 0))))
+      (else (sx-control s frame record args env op)))))
+; SAVE, RESTORE and BLOCK must also run when a nonlocal exit is pending.
+(defun sx-control ((s node) (frame node) (record node) (args node) (env node) (op str)) node
+  (cond
       ((= op "save")
        (set-at! frame 1 (add (two "saved" env (at s 4)) (at frame 1))) (ci-nil))
       ((= op "restore")
        (let ((saved (at frame 1)))
          (set-at! frame 0 (at saved 0)) (set-at! s 4 (at saved 1)) (set-at! frame 1 (at saved 2)) (ci-nil)))
-      ((= op "block") (ce-end-block s (at record 0) (at args 0)))
+      ((= op "block")
+       (cond ((= (size record) 1) ; older FASLs have only a named exit
+              (ce-end-block s (at record 0) (at args 0)))
+             ((dl-truth (at record 1))
+              (set-at! frame 0 (ce-block-scope env (at record 0))) (ci-nil))
+             (else
+              (set-at! frame 0 (at env 1))
+              (ce-end-block s (at env 0) (at args 0)))))
       ((not (ci-ok s)) (ci-nil))
       ((= op "resumed-value") (at (at s 42) (pos (at record 0))))
       ((= op "suspend") (sn-suspend s frame record args))
@@ -473,8 +565,7 @@
       ((= op "restart-case") (sn-with-restarts s env record))
       ((= op "unwind") (sn-unwind s env (at record 0) (at record 1)))
       ((= op "active") (ci-yes))
-      ((= op "return-from") (ci-exit s "return" (at record 0) (at args 0)))
-      ((= op "primary") (dl-primary (at args 0)))
+      ((= op "return-from") (ci-exit s "return" (ce-block-target env (at record 0)) (at args 0)))
       ((= op "hash-place")
        (co-hash-place-write s (dl-primary (at args 0)) (dl-primary (at args 1)) (dl-primary (at args (- (size args) 1)))))
       ((= op "flat-qq")
@@ -482,27 +573,27 @@
          (dl-pair (dl-primary (at args (- (- (size args) 1) i))) tail)))
       ((= op "multiple-value-list") (dl-suffix (dl-values (at args 0)) 0))
       ((= op "second-values") (sx-second-values s env (at record 0) (at args 0)))
-      ((= op "variable") (sn-variable s env (at record 0)))
-      ((= op "set") (co-write s env (co-capture-place s env (at record 0)) (dl-primary (at args 0))))
-      ((= op "bind")
-       (fold (i 0 (size args)) (n 0)
-         (set-at! frame 0 (ce-let-bind s (at frame 0) (ci-key (at (at record 0) i)) (dl-primary (at args i)) (at (at record 0) (size args)))) 0)
-       (ci-nil))
-      ((= op "call")
-        (fold (i 0 (size args)) (n 0) (set-at! args i (dl-primary (at args i))) 0)
-        (if (ci-budget s) (ce-call s env (at record 0) args) (ci-nil)))
-      (else (ci-unsupported s (cat "unknown native operation " op))))))
+      (else (ci-unsupported s (cat "unknown native operation " op)))))
+(defun sx-finish-call ((s node) (f node) (env node) (saved node) (started bool) (v node)) node
+  (when (and (= (tag s) "trace") (= (get s 5) "error") (not (ci-null (at f 0))))
+    (cond ((= (get s 8) "0") (console "stderr" (cat3 "  exhausted in " (sx-name (at f 0)) "\n")))
+          ((= (get (at s 5) 0) "undefined-function")
+           (console "stderr" (cat4 "  undefined call in " (sx-name (at f 0)) " to " (cat (get (at (at s 5) 1) 1) "\n"))))
+          ((and (= (get (at s 5) 0) "unsupported")
+                (= (get (at (at s 5) 1) 1) "evaluation depth"))
+           (console "stderr" (cat3 "  depth in " (sx-name (at f 0)) "\n")))
+          (else "")))
+  (set-at! s 4 saved)
+  (if (or (not started) (and (ci-null (at f 0)) (= (size f) 3))) v
+    (ce-end-block s (ce-block-target env (sx-block-name (at f 0))) v)))
 (defun sx-run-inner ((s node) (compiled node) (args node) (whole node)) node
   (let* ((f (at compiled 0)) (unit-data (at compiled 1)) (saved (at s 4)) (prior (at s 38)))
     (set-at! s 38 (at unit-data 2))
     (let* ((env (ce-function-scope s f args whole))
            (started (ci-ok s))
            (v (sn-enter s unit-data env compiled saved)))
-      (when (and (= (tag s) "trace") (not (ci-ok s)) (= (get s 8) "0") (not (ci-null (at f 0))))
-        (console "stderr" (cat3 "  exhausted in " (sx-name (at f 0)) "\n")))
-      (set-at! s 4 saved) (set-at! s 38 prior)
-      (if (or (not started) (and (ci-null (at f 0)) (= (size f) 3))) v
-        (ce-end-block s (sx-block-name (at f 0)) v)))))
+      (set-at! s 38 prior)
+      (sx-finish-call s f env saved started v))))
 (defun sx-run ((s node) (compiled node) (args node)) node
   (sx-run-whole s compiled args (ci-nil)))
 (defun sx-run-whole ((s node) (compiled node) (args node) (whole node)) node
@@ -512,7 +603,9 @@
         (else
          (move (at s 11) (+ 1 (pos (at s 11))))
          (move (ci-native-depth s) (+ 1 (pos (ci-native-depth s))))
-         (let ((v (sn-drive s compiled args whole)))
+         (let ((v (if (>= (pos (ci-native-depth s)) 48)
+                      (sn-native-drive s compiled args whole)
+                      (sn-drive s compiled args whole))))
            (move (ci-native-depth s) (- (pos (ci-native-depth s)) 1))
            (move (at s 11) (- (pos (at s 11)) 1)) v))))
 (defun sx-compiled? ((f node)) bool
@@ -535,13 +628,12 @@
      (sx-load-top s (fo-deferred-entry s form) (+ depth 1)))
     ((= (tag form) "install-compiled")
      (ci-put (at s 1) (sx-name (at form 0)) (at form 1)) (at form 0))
-    ((and (ci-pair form) (= (ci-key (ci-car form)) "progn"))
-     (let ((parts (ci-pack s (ci-cdr form))))
-       (fold (i 0 (size parts)) (v (ci-nil))
-         (if (ci-ok s) (sx-load-top s (at parts i) (+ depth 1)) v))))
+    ((= (tag form) "load-component")
+     (sn-enter s (at form 0) (missing) (missing) (at s 4)))
     (else
-      (let ((component (if (= (tag form) "load-component") form (sx-toplevel s form))))
-        (sn-enter s (at component 0) (missing) (missing) (at s 4))))))
+     (let ((output (one "source-load" (ci-nil))))
+       (sn-file-scoped s output form false depth (missing) (node "file-wrappers"))
+       (at output 0)))))
 (defun sx-install ((s node)) unit
   (let ((pkg (ci-new-pkg s "lispect")))
     (each (read-all "ucd-normalize-stream ucd-filter-ascii-stream ucd-property-values ucd-split-string ucd-output-pages ucd-hash-misc ucd-range-member ucd-fill-unallocated ucd-bidi-class ucd-fixup-decompositions ucd-fixup-ages") (lambda ((n node)) unit
@@ -551,10 +643,20 @@
     (let ((sym (ci-intern pkg "xc-read-list")))
       (ci-put (at pkg 1) ".xc-read-list" sym)
       (ci-put (at s 18) (ci-key sym) (node "xc-reader")) (progn0))
-    (each (read-all "gc heap-statistics representation code-info") (lambda ((n node)) unit
+    (each (read-all "gc heap-statistics representation code-info native-components") (lambda ((n node)) unit
       (let ((sym (ci-intern pkg (tag n))))
         (ci-put (at pkg 1) (cat "." (tag n)) sym)
         (ci-put (at s 18) (ci-key sym) (node "heap")) (progn0))))))
+ ; Decode a copy of the retained native code, never a pointer into
+; executable memory. A generic function can have several compiled methods.
+(defun sx-collect-components ((s node) (fn node) (out node)) unit
+  (cond ((= (tag fn) "compiled")
+         (let ((words (fp-machine-words (get (at fn 1) 3))))
+           (if (= (tag words) "words") (push! out (dl-vector words))
+             (progn (ci-error s "error" "invalid ARM64 instruction buffer") (progn0)))))
+        ((= (tag fn) "generic")
+         (each (at fn 2) (lambda ((method node)) unit (sx-collect-components s (at method 1) out))))
+        (else (progn0))))
 (defun sx-inspect ((s node) (op str) (args node)) node
   (let ((v (ci-arg args 0)) (n (size args)))
     (cond
@@ -570,6 +672,9 @@
            (push! values (ci-keyword s (get keys i))) (push! values (iv-num (sb-stat-raw i))) 0)
          (dl-suffix values 0)))
       ((/= n 1) (ci-bad s op))
+      ((= op "lispect::native-components")
+       (let ((out (node "components")))
+         (sx-collect-components s v out) (dl-suffix out 0)))
       ((= op "lispect::representation")
        (let ((kind (sb-kind-raw v)))
          (ci-keyword s (cond ((= kind 0) "fixnum") ((= kind 7) "cons")
@@ -608,6 +713,9 @@
           ((sx-special? sym) (one "special" sym))
           (else (let ((expander (sh-macro s (missing) sym)))
                   (if (ci-null expander) (missing) expander))))))
+(defun sx-builtin-function ((s node) (name str)) node
+  (let* ((key (cat "builtin-function:" name)) (prior (ci-get (at s 21) key)))
+    (if (found prior) prior (ci-put (at s 21) key (one "builtin" (node name))))))
 (defun sx-function-op ((s node) (op str) (args node)) node
   (let ((x (ci-arg args 0)))
     (cond
@@ -631,7 +739,12 @@
        (ci-put (at s 1) (sx-name x) (missing)) (ci-put (at s 2) (sx-name x) (missing)) x)
       (else
         (let ((v (sx-defined s x)))
-          (cond ((= op "fboundp") (dl-bool (found v))) ((found v) v)
+          (cond ((= op "fboundp") (dl-bool (found v)))
+                ((= (tag v) "builtin")
+                 ; Builtin descriptors are synthesized by SX-DEFINED.
+                 ; Reuse the function object for repeated FDEFINITIONs.
+                 (sx-builtin-function s (get v 0)))
+                ((found v) v)
                 (else (ci-exit s "error" (node "undefined-function")
                   (add (two "condition" (node "undefined-function") (node (sx-name x))) x)))))))))
 (defun sx-compiler-call ((s node) (op str) (args node)) node

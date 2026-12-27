@@ -1,0 +1,45 @@
+; Private Genesis diagnostics only. Keep the target reader in charge of
+; feature selection. Pinned declarations start a line or follow a feature
+; test, and are read under the most recent IN-PACKAGE.
+(defun tls-at ((src str) (i i64) (prefix str)) bool
+  (let ((end (+ i (bytes prefix))))
+    (and (<= end (bytes src)) (= (slice src i end) prefix))))
+(defun tls-line ((src str) (i i64)) i64
+  (let ((p (iv-num i)))
+    (while (and (> (pos p) 0) (/= (byte-at src (- (pos p) 1)) 10))
+      (move p (- (pos p) 1)))
+    (pos p)))
+(defun tls-condition ((src str) (at0 i64)) i64
+  (let* ((line (tls-line src at0)) (prev (if (> line 0) (tls-line src (- line 1)) line)))
+    (cond ((and (= line at0) (or (tls-at src prev "#+") (tls-at src prev "#-")))
+           (let ((p (one (decimal (+ prev 2)) (node "common-lisp"))))
+             (read-one src p 0)
+             (if (= (skip src (pos p)) at0) prev at0)))
+          ((or (= line at0) (tls-at src line "#+") (tls-at src line "#-")) line)
+          (else (error (cat "unexpected nested TLS declaration at " (decimal at0))) 0))))
+(defun tls-forms ((name str) (src str) (out node)) unit
+  (let ((package (node "")) (cursor (one "0" (node "common-lisp"))))
+    (fold (i 0 (bytes src)) (k 0)
+      (when (and (= (byte-at src i) 40) (>= i (pos cursor)))
+        (cond ((and (tls-at src i "(in-package ") (= i (tls-line src i)))
+               (move cursor i)
+               (read-one src cursor 0)
+               (set-tag! package (slice src i (pos cursor))))
+              ((or (tls-at src i "(define-thread-local ") (tls-at src i "(sb-impl:define-thread-local "))
+               (require (found package) (cat "missing package in " name))
+               (move cursor i)
+               (read-one src cursor 0)
+               (put out (cat3 ";;;; " name (cat " byte " (decimal i))))
+               (put out (tag package))
+               (put out (slice src (tls-condition src i) (pos cursor))))
+              (else (progn0)))) k)
+    (progn0)))
+(let ((out (node "forms")) (order (read-all (read-file (arg 1)))))
+  (put out ";;;; SBCL 2.6.11, CMUCL, Carnegie Mellon University. Public domain.")
+  (put out ";;;; See compiler/sbcl/COPYING and CREDITS.")
+  (each order (lambda ((row node)) unit
+    (when (and (= (head row) "stem") (= (get row 1) "2"))
+      (let ((name (get (at row 3) 0)))
+        (tls-forms name (read-file (cat3 (arg 0) "/" name)) out)))))
+  (require (> (size out) 2) "no target TLS declarations")
+  (print (join out "\n")))

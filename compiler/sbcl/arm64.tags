@@ -37,7 +37,7 @@
 (weak-pointer-widetag 89)
 (fdefn-widetag 93)
 (unused-widetag 97)
-(unused01-widetag 101)
+(simd-pack-widetag 101)
 (unused03-widetag 105)
 (unused04-widetag 109)
 (unused05-widetag 113)

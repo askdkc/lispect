@@ -1,0 +1,20 @@
+; Use one generated register form and one branch. The last check
+; rejects an out-of-range register before appending a partial instruction.
+(defun af-find ((name str)) node
+  (let ((rows (s64-layouts)))
+    (fold (i 0 (size rows)) (hit (missing))
+      (if (= (get (at rows i) 0) name) (at rows i) hit))))
+(let* ((s (float-test-state)) (seg (as-segment 0)) (add0 (af-find "emit-add-sub-shift-reg"))
+       (branch (af-find "emit-uncond-branch")) (args (one "args" seg))
+       (jump (add (two "args" seg (iv-num 0)) (iv-num -1))))
+  (each (read-all "1 2 0 2 0 31 1") (lambda ((x node)) unit (push! args x)))
+  (assert (= (pos (s64-encode-layout s add0 args)) (s64-alu "neg" true 1 31 2)))
+  (s64-emit-layout s branch jump seg)
+  (assert (= (get seg 4) "4"))
+  (let ((buf (sa-raw-data (at seg 1))))
+    (assert (= (get buf 0) "255")) (assert (= (get buf 3) "23")))
+  (assert (ci-ok s))
+  (set-at! args 7 (iv-num 32))
+  (s64-emit-layout s add0 args seg)
+  (assert (= (get (at s 5) 0) "type-error"))
+  (assert (= (get seg 4) "4")))

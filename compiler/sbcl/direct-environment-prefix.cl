@@ -1,0 +1,52 @@
+(in-package "LISPECT-XC-PRINT")
+; Preserve Lispect's interactive SBCL search commands in CL-USER.
+; Packages using COMMON-LISP get the two-argument ANSI interfaces.
+(shadowing-import '(apropos apropos-list) "CL-USER")
+(defvar *short-site-name* nil)
+(defvar *long-site-name* nil)
+(defpackage "SB-SYS" (:use "CL"))
+(defpackage "SB-FASL" (:use "CL"))
+(import 'lispect-sb::*fasl-file-type* "SB-FASL")
+(export 'lispect-sb::*fasl-file-type* "SB-FASL")
+(defvar sb-sys::*sbcl-homedir-pathname* nil)
+(import 'sb-int::ensure-list)
+(import 'sb-ext::*module-provider-functions*)
+(export 'sb-ext::*module-provider-functions* "SB-EXT")
+(defun file-exists-p (path)
+  (not (null (probe-file path))))
+(import '(sb-int::gensymify sb-int::singleton-p sb-int::define-info-type))
+(import 'cl:defmacro "SB-XC")
+(export 'cl:defmacro "SB-XC")
+(defpackage "SB-PCL" (:use "CL") (:export "SYSTEM-CLASS"))
+(defpackage "SB-MOP" (:use "CL") (:export "FUNCALLABLE-STANDARD-CLASS"))
+; Lispect class descriptors carry the layout and method dispatch tables.
+(defclass sb-pcl:system-class (class) ())
+(defclass sb-pcl::condition-class (class) ())
+(defclass sb-mop:funcallable-standard-class (class) ())
+(defpackage "SB-FORMAT" (:use "CL") (:export "TOKENS"))
+; Lispect FORMAT resolves ~/package:name/ from the control string.
+; Keep the original designators instead of a cross-image proxy.
+(defmacro sb-format:tokens (control)
+  (check-type control string)
+  control)
+(defun sb-impl::print-lambda-list (out ll &optional colon at)
+  (declare (ignore colon at))
+  (let ((*package* (find-package "CL"))) (format out "~:A" ll)))
+(export 'sb-impl::print-lambda-list "SB-IMPL")
+(defun compiler-error (datum &rest arguments)
+  (apply #'error datum arguments))
+(defun style-warn-once (thing control &rest args)
+  (declare (ignore thing))
+  (warn 'simple-style-warning :format-control control :format-arguments args))
+
+; SBCL time.lisp TIME passes a thunk and a reporting function. Use
+; Lispect's real and process clocks and preserve every value of the thunk.
+(defun print-time (real run)
+  (format *trace-output* "~&Evaluation took ~D real and ~D run time units (~D per second).~%"
+          real run internal-time-units-per-second))
+(defun call-with-timing (timer function &rest arguments)
+  (let ((start (get-internal-real-time))
+        (cpu (get-internal-run-time)))
+    (multiple-value-prog1 (apply function arguments)
+      (funcall timer (- (get-internal-real-time) start)
+                     (- (get-internal-run-time) cpu)))))

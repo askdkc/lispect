@@ -33,7 +33,7 @@
       (let* ((upper (+ n (pos (at r 3)))) (lower (+ n (pos (at r 4))))
              (up (sp-char-range s upper)) (down (sp-char-range s lower)))
         ; Common Lisp pairs reversible, single-character case mappings.
-        (if (and (found up) (found down)
+        (if (and (or (= n upper) (= n lower)) (found up) (found down)
                  (= lower (+ upper (pos (at up 4)))) (= upper (+ lower (pos (at down 3)))))
           (two "vector" (iv-num lower) (iv-num upper)) (ci-nil))))))
 (defun sp-case-info ((s node) (v node)) node
@@ -69,7 +69,8 @@
     (while (and (< (pos p) (bytes text)) (= (logand (byte-at text (pos p)) 192) 128))
       (move p (+ 1 (pos p)))) (pos p)))
 (defun sp-text ((s node) (v node)) node
-  (cond ((cf-string-object? v) (cf-string-text s v)) ((= (tag v) "char") (dl-text (get v 0)))
+  (cond ((and (cf-nil-vector? v) (= (pos (ca-view-length v)) 0)) (dl-text ""))
+        ((cf-string-object? v) (cf-string-text s v)) ((= (tag v) "char") (dl-text (get v 0)))
         ((dl-kind v "symbolp") (dl-text (cs-spelling v)))
         (else (ci-wrong s "string designator" v "string-designator") (dl-text ""))))
  ; Transform one character using the same reversible case pairs as
@@ -136,7 +137,7 @@
   (let* ((x (sp-text s a)) (y (sp-text s b)) (op (slice name 6 (bytes name)))
          (equal (or (= op "=") (= op "-equal"))) (ignore (begins op "-")))
     (if (and equal (ci-null end1) (ci-null end2) (= (tag start1) "0") (= (tag start2) "0")
-             (= (get x 0) (get y 0))) (ci-yes)
+             (or (not ignore) (= (get x 0) (get y 0)))) (dl-bool (= (get x 0) (get y 0)))
       (let* ((left (cf-sequence s x)) (right (cf-sequence s y))
              (z1 (if (ci-null end1) (iv-num (size left)) end1)) (z2 (if (ci-null end2) (iv-num (size right)) end2)))
         (if (not (and (integer? (tag start1)) (integer? (tag start2)) (integer? (tag z1)) (integer? (tag z2))

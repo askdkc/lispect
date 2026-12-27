@@ -1,0 +1,1 @@
+(src/code/primordial-extensions.lisp common-lisp-user proper-list-of-length-p (defmacro named-let))

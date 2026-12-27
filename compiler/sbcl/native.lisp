@@ -22,7 +22,7 @@
          (share (<= (bytes text) (if cold 65536 3072)))
          (hit (if share (ci-get (at s 39) text) (missing))))
     (if (found hit) hit
-      (let* ((words (sx-code-words text)) (code (sn-link-code text words))
+      (let* ((words (sx-emit-code-words (at s 52) text)) (code (sn-link-code text words))
              (entry (two "linked-unit" code (node words))) (cost (+ (bytes text) (bytes words))))
         (when (= (tag s) "trace") (move (at s 54) (+ 1 (pos (at s 54)))))
         (when (and share (= (tag code) "machine-code") (<= cost 16777216))
@@ -59,8 +59,11 @@
     (let* ((pool (at unit-data 1)) (prior (at s 38))
            (frame (add (add (add (two "frame" env (missing)) pool) compiled) saved)))
       (set-at! s 38 (at unit-data 2))
-      (let ((v (sb-run-raw (at unit-data 0)
-                 (lambda ((i i64) (packet node)) node (sx-execute s frame i packet)) pool)))
+      (let* ((input (ab-input s env pool))
+             (v (if (ci-ok s)
+                  (sb-run-raw (at unit-data 0)
+                    (lambda ((i i64) (packet node)) node (sx-execute s frame i packet)) input)
+                  (ci-nil))))
         (set-at! s 38 prior) v))))
 (defun sn-variable ((s node) (env node) (x node)) node
   (let* ((key (ci-key x)) (frame (sb-frame-raw env key true)))
@@ -180,29 +183,31 @@
   (let ((vs (node "args")))
     (fold (i 1 (size args)) (unused 0) (dl-packet-append vs (at args i)) 0)
     (ce-call s env (dl-primary (at args 0)) vs)))
+(defun sn-catch-result ((s node) (saved node) (key node) (v node)) node
+  (set-at! s 22 saved)
+  (if (and (= (get s 5) "throw") (ci-eql (at (at s 5) 0) key)) (ci-take s) v))
 (defun sn-catch ((s node) (env node) (key node) (body node)) node
   (let ((saved (at s 22)))
     (set-at! s 22 (dl-pair key saved))
-    (let ((v (sn-enter s body env (missing) (at s 4))))
-      (set-at! s 22 saved)
-      (if (and (= (get s 5) "throw") (ci-eql (at (at s 5) 0) key)) (ci-take s) v))))
+    (sn-catch-result s saved key (sn-enter s body env (missing) (at s 4)))))
 (defun sn-unwind ((s node) (env node) (protected node) (cleanup node)) node
   (let* ((v (sn-enter s protected env (missing) (at s 4))) (status (at s 5)))
     (set-at! s 5 (missing))
     (sn-enter s cleanup env (missing) (at s 4))
     (when (ci-ok s) (set-at! s 5 status)) v))
-(defun sn-mv-bind ((s node) (env node) (names node) (packet node) (body node) (specials node)) node
-  (let* ((saved (at s 4)) (values (dl-values packet))
+(defun sn-values-scope ((s node) (env node) (names node) (packet node) (specials node)) node
+  (let* ((values (dl-values packet))
          (scope (fold (i 0 (size names)) (e env)
-                  (ce-let-bind s e (ci-key (at names i)) (ci-arg values i) specials)))
-         (v (sn-enter s body (ce-special-scope scope specials) (missing) saved)))
+                  (ce-let-bind s e (ci-key (at names i)) (ci-arg values i) specials))))
+    (ce-special-scope scope specials)))
+(defun sn-mv-bind ((s node) (env node) (names node) (packet node) (body node) (specials node)) node
+  (let* ((saved (at s 4)) (scope (sn-values-scope s env names packet specials))
+         (v (sn-enter s body scope (missing) saved)))
     (set-at! s 4 saved) v))
 ; Adapt the dynamic compilation-unit boundary from SBCL 2.6.11
 ; src/compiler/main.lisp %WITH-COMPILATION-UNIT. The native compiler
 ; records unresolved named function references during translation of
 ; function bodies, then checks definitions at the owning unit's exit.
-; Other compiler diagnostics and SBCL-specific policy options are not
-; implemented by this first port.
 (defun cu-note-call ((s node) (env node) (name node)) unit
   (let ((unit-data (at s 50)))
     (when (and (found unit-data) (> (pos (at s 41)) 0)
@@ -214,15 +219,14 @@
           (ci-put (at unit-data 0) key name)
           (push! (at unit-data 1) name)))) (progn0)))
 (defun cu-options ((s node) (env node) (options node)) node
-  (let ((p (dl-box options)) (override (dl-box (ci-nil))) (seen (node "")))
-    (while (and (ci-ok s) (ci-more p))
-      (let ((key (ci-pop p)))
-        (cond ((or (/= (ci-kw key) "override") (not (ci-more p)) (found seen))
-               (ci-bad s "invalid or unsupported compilation unit option") (progn0))
-              (else (set-tag! seen "yes")
-                    (dl-store override (ce-one s env (ci-pop p))) (progn0)))))
-    (unless (ci-null (at p 0)) (ci-bad s "invalid compilation unit options") (progn0))
-    (at override 0)))
+  (let ((pairs (ci-pack s options)) (values0 (node "args")))
+    (if (not (sp-valid s pairs "with-compilation-unit" 0 -1 "override policy")) (ci-nil)
+      (progn
+        (fold (i 0 (/ (size pairs) 2)) (k 0)
+          (when (ci-ok s)
+            (push! values0 (at pairs (* i 2)))
+            (push! values0 (ce-one s env (at pairs (+ 1 (* i 2)))))) 0)
+        (two "options" (ci-opt values0 0 "override" (ci-nil)) (ci-opt values0 0 "policy" (ci-nil)))))))
 (defun cu-warn-unresolved ((s node) (name node)) unit
   (let ((message (dl-text (cat "undefined function: " (sx-name name)))))
     (cs-notify-condition s (two "condition" (node "style-warning") message))
@@ -244,17 +248,29 @@
     (when (and (ci-ok s) (not (found (ci-get (at unit-data 2) (sx-name name))))
                (not (found (sx-defined s name))))
       (cu-warn-unresolved s name)))))
+(defun cu-run-scoped ((s node) (env node) (override node) (body node)) node
+  (let ((saved (at s 50)))
+    (if (and (found saved) (ci-null override)) (ce-body s env body)
+      (let ((unit-data (add (two "compilation-unit" (ci-table 255) (node "args")) (ci-table 255))))
+        (set-at! s 50 unit-data)
+        (let ((outer (at s 4)))
+          (set-at! s 4 (ci-env outer "sb-c::*ir1-namespace*" (in-create s)))
+          (let ((v (ce-body s env body)))
+            (set-at! s 4 outer)
+            (set-at! s 50 saved)
+            (when (ci-ok s) (cu-finish s unit-data))
+            v))))))
+; SBCL src/compiler/main.lisp %WITH-COMPILATION-UNIT. An explicit
+; non-NIL policy scopes both proclamations and restrictions.
 (defun cu-run ((s node) (env node) (options node) (body node)) node
-  (let* ((saved (at s 50)) (override (cu-options s env options)))
-    (cond ((not (ci-ok s)) (ci-nil))
-          ((and (found saved) (ci-null override)) (ce-body s env body))
-          (else
-           (let ((unit-data (add (two "compilation-unit" (ci-table 255) (node "args")) (ci-table 255))))
-             (set-at! s 50 unit-data)
-             (let ((v (ce-body s env body)))
-               (set-at! s 50 saved)
-               (when (ci-ok s) (cu-finish s unit-data))
-               v))))))
+  (let ((opts (cu-options s env options)))
+    (if (not (ci-ok s)) (ci-nil)
+      (let ((saved (at s 4)) (override (at opts 0)) (policy (at opts 1)))
+        (unless (ci-null policy)
+          (set-at! s 4 (po-scope s saved (dl-truth override)))
+          (po-proclaim s policy) (progn0))
+        (let ((v (if (ci-ok s) (cu-run-scoped s env override body) (ci-nil))))
+          (set-at! s 4 saved) v)))))
 ; Runtime operations with binding syntax or deferred operands. The
 ; compiler selects the operation. Executable subexpressions use native
 ; fragments and never re-enter a tree evaluator.
@@ -279,7 +295,7 @@
       ((= op "pushnew") (co-pushnew s env xs))
       ((or (= op "push") (= op "pop") (= op "incf") (= op "decf")) (co-update s env op a b))
       ((= op "remf") (co-remf s env xs))
-      ((= op "quasiquote") (ce-qq s env a 1))
+      ((= op "quasiquote") (sn-operand s env (bq-form s a true)))
       ((= op "define-symbol-macro") (ci-define-symbol-macro s a b))
       ((and (ci-has " defvar defparameter defconstant " op)
             (found (ci-get (at s 21) (cat "symbol-macro:" (ci-key a)))))
@@ -302,7 +318,7 @@
        (let ((pkg (cf-package-designator s a)))
          (if (found pkg) (ci-store s env "*package*" pkg) (ci-error s "package-error" (ci-name a)))))
       ((or (= op "defgeneric") (= op "defmethod")) (cg-define s env a tail (= op "defmethod")))
-      ((or (= op "defclass") (= op "define-condition")) (cg-class s a tail (= op "define-condition")))
+      ((or (= op "defclass") (= op "define-condition")) (cg-class s env a tail (= op "define-condition")))
       ((= op "defpackage") (cg-defpackage s a tail))
       ((or (= op "prog") (= op "prog*") (= op "do") (= op "do*")) (co-program s env op a tail))
       ((= op "symbol-macrolet") (ce-symbol-macrolet s env a tail))
@@ -311,22 +327,37 @@
               (e (ce-bind-pattern s env a v (node "names"))) (r (ce-body s e (ci-cdr tail))))
          (set-at! s 4 saved) r))
       ((and (= op "defsetf") (= (tag b) "sym"))
+       (ci-put (at s 21) (cat "define-setf-expander:" (ci-key a)) (missing))
+       (ci-put (at s 21) (cat "setf-doc:" (ci-key a)) (ci-first tail 1))
        (ci-put (at s 21) (cat "short-setter:" (ci-key a)) b) a)
+      ((and (= op "defsetf") (found (ci-get (at s 1) "lispect-xc-print::long-defsetf-forms")))
+       (let* ((builder (ci-get (at s 1) "lispect-xc-print::long-defsetf-forms"))
+              (forms (ce-call s env builder (add (add (two "args" a b) (ci-first tail 1)) (ci-cdr (ci-cdr tail)))))
+              (fn (if (ci-ok s) (sn-template s env a forms) (missing))))
+         (when (ci-ok s)
+           (ci-put (at s 21) (cat "short-setter:" (ci-key a)) (missing))
+           (ci-put (at s 21) (cat "setf-doc:" (ci-key a)) (cg-function-body-doc forms))
+           (ci-put (at s 21) (cat "define-setf-expander:" (ci-key a)) fn) (progn0))
+         a))
       ((or (= op "define-compiler-macro") (= op "deftype") (= op "define-setf-expander"))
+       (when (= op "define-setf-expander")
+         (ci-put (at s 21) (cat "setf-doc:" (ci-key a)) (cg-function-body-doc tail))
+         (ci-put (at s 21) (cat "short-setter:" (ci-key a)) (missing)) (progn0))
        (when (= op "deftype") (ci-put (at s 21) (cat "type:" (ci-key a)) a) (progn0))
        (let ((fn (sn-template s env a (if (= op "deftype") (sn-deftype-forms s tail) tail))))
          (when (ci-ok s)
            (if (= op "define-compiler-macro")
-             (ci-put (at s 21) (sh-compiler-macro-key a) (two "expander" fn (node "compiler-macro")))
+             (ci-put (at s 21) (mx-name a) (two "expander" fn (node "compiler-macro")))
              (ci-put (at s 21) (cat3 op ":" (ci-key a)) fn)) (progn0)) a))
-      ((or (= op "define-method-combination") (= op "defsetf"))
+      ((= op "call-method") (cg-effective-call s env a tail))
+      ((= op "define-method-combination") (cg-register-combination s env a tail))
+      ((= op "defsetf")
        (ci-put (at s 21) (cat3 op ":" (ci-key a)) (one "definition" tail)) a)
       ((= op "with-compilation-unit")
        (if (ci-pair xs) (cu-run s env a tail) (ci-bad s "with-compilation-unit options")))
       ((= op "with-standard-io-syntax")
-       (let* ((saved (at s 4)) (base (ci-env (ci-env saved "*package*" (ci-package s "cl-user")) "*read-base*" (iv-num 10)))
-              (printer (ci-env (ci-env (ci-env base "*print-length*" (ci-nil)) "*print-level*" (ci-nil)) "*print-readably*" (ci-yes))))
-         (set-at! s 4 printer)
+       (let ((saved (at s 4)))
+         (set-at! s 4 (ci-standard-io-bindings s saved))
          (let ((v (ce-body s env xs))) (set-at! s 4 saved) v)))
       ((= op "defstruct") (cf-structure s env a tail))
       ((= op "loop-finish")
@@ -338,7 +369,7 @@
       ((or (= op "case") (= op "ecase") (= op "typecase") (= op "etypecase")) (co-case s env op (ce-one s env a) tail))
       ((= op "restart-bind") (cs-restart-bind s env xs))
       ((or (= op "handler-case") (= op "handler-bind") (= op "ignore-errors")) (co-handler s env op xs))
-      ((= op "assert") (if (dl-truth (ce-one s env a)) (ci-nil) (ci-error s "simple-error" "assertion")))
+      ((= op "assert") (co-assert s env xs))
       (else (ci-unsupported s (cat "native primitive " op))))))
 
 ; Split a result call at recursive argument sites. The prefix, the
@@ -364,7 +395,7 @@
     (set-at! s 42 values) (set-at! s 4 (at record 1))
     (let ((v (sn-enter s (at record 3) (at record 2) compiled (at s 4))))
       (set-at! s 42 saved)
-      (ce-end-block s (sx-block-name (at f 0)) v))))
+      (ce-end-block s (ce-block-target (at record 2) (sx-block-name (at f 0))) v))))
 (defun sn-suspend ((s node) (frame node) (record node) (packet node)) node
   (let* ((name (at record 0)) (n (pos (at record 1))) (env (at frame 0))
          (prefix (fold (i 0 n) (xs (node "values")) (add xs (dl-primary (at packet i)))))
@@ -388,6 +419,155 @@
           (progn
             (dl-store v (sn-resume s compiled (ci-pop stack) action)) (progn0)))))
     (set-at! s 4 outer) (at v 0)))
+
+; A native unit is straight-line code, packet construction and branches.
+; Every Lisp effect goes through SX-EXECUTE. For deep calls, save the
+; results of completed sites so the caller can leave the machine stack
+; before the next function starts. Re-entry reconstructs transient packets
+; in the same native code, without repeating a callback or its side effects.
+; A repeated function holds a guarded logical frame while its caller is
+; parked. Only a real machine entry takes a native-depth slot. Self calls
+; retain their tail/suspend protocol. No source recompile is used.
+(defun sn-on-path? ((stack node) (compiled node)) bool
+  (let ((p (dl-box stack)) (seen (node "")))
+    (while (and (ci-more p) (not (found seen)))
+      (when (same-node? (at (at (ci-pop p) 0) 0) compiled) (set-tag! seen "yes")))
+    (found seen)))
+; A nested component has its own native return site, but no implicit
+; function block. Preserve the binding and catcher across child calls.
+(defun sn-subframe ((s node) (frame node) (site node) (args node)) node
+  (let* ((op (tag site)) (env (at frame 0)) (saved (at s 4))
+         (unit-data (at site (if (= op "mv-bind") 1 0)))
+         (scope (if (= op "mv-bind")
+                  (sn-values-scope s env (at site 0) (at args 0) (at site 2)) env))
+         (compiled (if (= op "region") (at frame 3) (missing)))
+         (part (add (add (add (two "nested" scope (missing)) (at unit-data 1)) compiled)
+                    (if (= op "region") (at frame 4) saved)))
+         (owner (add (two op compiled (add part unit-data)) saved)))
+    (when (= op "catch")
+      (push! owner (at s 22))
+      (push! owner (dl-primary (at args 0)))
+      (set-at! s 22 (dl-pair (at owner 4) (at owner 3))))
+    owner))
+(defun sn-finish-scope ((s node) (owner node) (answer node)) node
+  (set-at! s 4 (at owner 2))
+  (if (/= (tag owner) "catch") answer
+    (sn-catch-result s (at owner 3) (at owner 4) answer)))
+(defun sn-site-request ((s node) (frame node) (site node) (args node) (stack node)) node
+  (cond
+    ((not (ci-ok s)) (missing))
+    ((ci-has " region catch mv-bind " (tag site)) (two "native-call" (sn-subframe s frame site args) args))
+    ((and (= (tag site) "call") (dl-kind (at site 0) "symbolp"))
+     (let* ((name (at site 0)) (binding (ce-function s (at frame 0) name false))
+            (apply (and (not (found binding)) (= (ci-key name) "apply") (>= (size args) 2)))
+            (funcall (and (not (found binding)) (= (ci-key name) "funcall") (> (size args) 0)))
+            (designator (if (or apply funcall) (dl-primary (at args 0)) binding))
+            (fn (if (and apply (dl-kind designator "symbolp"))
+                    (ce-function s (missing) designator false) designator)))
+       (if (and (= (tag fn) "compiled") (ci-budget s))
+         (let ((values (if (or apply funcall) (cf-invocation-args s args apply)
+                         (fold (i 0 (size args)) (out (node "args"))
+                           (add out (dl-primary (at args i)))))))
+           (if (ci-ok s)
+             (let ((owner (add (two "owner" fn (ci-nil)) (at s 4))))
+               (when (or (same-node? fn (at frame 3)) (sn-on-path? stack fn))
+                 (push! owner (ci-yes)))
+               (two "native-call" owner values))
+             (missing)))
+         (missing))))
+    (else (missing))))
+(defun sn-record-site ((s node) (frame node) (index i64) (args node)
+                       (stack node) (log node) (request node)) node
+  (let ((job (sn-site-request s frame (at (at frame 2) index) args stack)))
+    (if (found job)
+      (progn
+        (dl-store request (add (add job frame) log))
+        (push! log (one (decimal index) (missing)))
+        (ci-nil))
+      (let ((answer (sx-execute s frame index args)))
+        (push! log (one (decimal index) answer))
+        answer))))
+(defun sn-machine-pass ((s node) (frame node) (stack node) (log node)) node
+  (let* ((unit-data (at frame 5)) (cursor (iv-num 0))
+         (count (size log)) (request (dl-box (missing)))
+         (raw-answer (sb-run-raw (at unit-data 0)
+           (lambda ((i i64) (packet node)) node
+             (cond ((found (dl-load request)) (ci-nil))
+                   ((< (pos cursor) count)
+                    (let ((entry (at log (pos cursor))))
+                      (require (= (pos entry) i) "native return path changed")
+                      (move cursor (+ 1 (pos cursor)))
+                      (at entry 0)))
+                   (else (sn-record-site s frame i packet stack log request))))
+           (at frame 2))))
+    (require (= (pos cursor) count) "incomplete native return path")
+    (if (found (dl-load request)) (dl-load request) raw-answer)))
+(defun sn-start-function ((s node) (owner node) (args node) (stack node)) node
+  (let* ((compiled (at owner 0)) (f (at compiled 0)) (unit-data (at compiled 1))
+         (saved (at s 4)) (prior (at s 38)))
+    (set-at! s 38 (at unit-data 2))
+    (let* ((env (ce-function-scope s f args (at owner 1))) (started (ci-ok s))
+           (frame (add (add (add (two "frame" env (missing)) (at unit-data 1)) compiled) saved))
+           (answer (if started (sn-machine-pass s (add frame unit-data) stack (node "results")) (ci-nil))))
+      (set-at! s 38 prior)
+      (if (= (tag answer) "native-call") answer
+        (sx-finish-call s f env saved started answer)))))
+(defun sn-native-start ((s node) (owner node) (args node) (stack node)) node
+  (if (= (tag owner) "owner") (sn-start-function s owner args stack)
+    (let ((frame (at owner 1)) (prior (at s 38)))
+      (set-at! s 38 (at (at frame 5) 2))
+      (let ((answer (sn-machine-pass s frame stack (node "results"))))
+        (set-at! s 38 prior) answer))))
+; A cycle is charged once on entry and released only on return to the
+; suspended caller, even across tail transfers and non-local exits.
+(defun sn-start-child ((s node) (task node) (stack node)) node
+  (let ((owner (at task 0)))
+    (if (and (= (tag owner) "owner") (= (size owner) 4))
+      (if (ci-eval-depth-allowed? s)
+        (progn (move (at s 11) (+ 1 (pos (at s 11))))
+               (sn-native-start s owner (at task 1) stack))
+        (progn (set-at! owner 3 (missing)) (ci-unsupported s "evaluation depth")))
+      (sn-native-start s owner (at task 1) stack))))
+(defun sn-native-return ((s node) (task node) (value node) (stack node)) node
+  (let* ((frame (at task 2)) (compiled (at frame 3)) (log (at task 3)) (prior (at s 38)))
+    (let ((owner (at task 0)))
+      (when (and (= (tag owner) "owner") (= (size owner) 4) (found (at owner 3)))
+        (move (at s 11) (- (pos (at s 11)) 1))))
+    (set-at! (at log (- (size log) 1)) 0 value)
+    (set-at! s 38 (at (at frame 5) 2))
+    (let ((answer (sn-machine-pass s frame stack log)))
+      (set-at! s 38 prior)
+      (if (or (= (tag frame) "nested") (= (tag answer) "native-call")) answer
+        (sx-finish-call s (at compiled 0) (at frame 0) (at frame 4) true answer)))))
+; Keep the outer dynamic environment of each function across self-tail
+; transfers. A non-local exit must also visit suspended BLOCK/RESTORE sites.
+(defun sn-native-drive ((s node) (compiled node) (args node) (whole node)) node
+  (let* ((owner (dl-box (add (two "owner" compiled whole) (at s 4))))
+         (stack (dl-box (ci-nil))) (done (node ""))
+         (v (dl-box (sn-native-start s (dl-load owner) args (dl-load stack)))))
+    (while (not (found done))
+      (let* ((action (dl-load v)) (kind (tag action)) (current (dl-load owner)))
+        (cond
+          ((and (ci-ok s) (= kind "native-call"))
+           (dl-store stack (dl-pair (two "waiting" current action) (dl-load stack)))
+           (dl-store owner (at action 0))
+           (dl-store v (sn-start-child s action (dl-load stack))) (progn0))
+          ((and (ci-ok s) (= (tag current) "owner") (or (= kind "self-tail") (= kind "self-resume")))
+           (when (= kind "self-resume")
+             (dl-store stack (dl-pair (two "waiting" current action) (dl-load stack))) (progn0))
+           (set-at! s 4 (at action 1))
+           (dl-store v (sn-native-start s current (at action 0) (dl-load stack))) (progn0))
+          (else
+            (dl-store v (sn-finish-scope s current action))
+            (if (ci-more stack)
+              (let* ((wait (ci-pop stack)) (caller (at wait 0)) (task (at wait 1)))
+                (dl-store owner caller)
+                (cond ((= (tag task) "native-call")
+                       (dl-store v (sn-native-return s task (dl-load v) (dl-load stack))) (progn0))
+                      ((ci-ok s) (dl-store v (sn-resume s (at caller 0) task (dl-load v))) (progn0))
+                      (else (progn0))))
+              (set-tag! done "yes"))))))
+    (dl-load v)))
 
 ; TAGBODY compiles maximal straight-line regions between tags. GO
 ; transfers to the selected region with the caller's lexical cells.
@@ -535,9 +715,17 @@
       (push! code component)
       (when (or also (ci-has " in-package defmacro defpackage defconstant deftype defstruct define-condition define-symbol-macro declaim " op))
         (sx-load s component) (progn0)))))
+; SBCL src/compiler/main.lisp PROCESS-TOPLEVEL-FORM and
+; PROCESS-TOPLEVEL-PROGN. LOAD and COMPILE-FILE share the one-step
+; expansion and lexical scope walk. Only leaf handling and the selected
+; EVAL-WHEN situations differ. Each sibling sees the previous definitions.
+(defun sn-source-leaf ((s node) (output node) (form node) (wrappers node)) unit
+  (let ((component (sx-toplevel s (sn-file-wrap wrappers form))))
+    (when (ci-ok s) (set-at! output 0 (sn-enter s (at component 0) (missing) (missing) (at s 4))))))
 (defun sn-file-scoped ((s node) (code node) (form node) (also bool) (depth i64)
                        (env node) (wrappers node)) unit
-  (let ((op (ci-key (ci-car form))) (args (ci-cdr form)))
+  (let ((op (ci-key (ci-car form))) (args (ci-cdr form)) (source (= (tag code) "source-load")))
+    (when source (set-at! code 0 (ci-nil)))
     (cond
       ((> depth 128) (ci-bad s "top-level nesting") (progn0))
       ((= op "progn")
@@ -550,16 +738,17 @@
       ((= op "eval-when")
        (unless (ci-pair args) (ci-bad s op) (progn0))
        (let* ((flags (sn-situations s (ci-car args)))
-              (now (or (/= (logand flags 1) 0) (and also (/= (logand flags 4) 0))))
-              (emit (/= (logand flags 2) 0)))
+              (now (and (not source) (or (/= (logand flags 1) 0) (and also (/= (logand flags 4) 0)))))
+              (emit (/= (logand flags (if source 4 2)) 0)))
          (each (ci-pack s (ci-cdr args)) (lambda ((part node)) unit
            (when (ci-ok s)
              (if emit (sn-file-scoped s code part now (+ 1 depth) env wrappers)
                (when now (sx-load s (sn-file-wrap wrappers part)) (progn0))))))))
       ((and (ci-pair form) (found (ce-function s env (ci-car form) true)))
        (let* ((macro (ce-function s env (ci-car form) true))
-              (expanded (dl-primary (sh-expand s env macro form))))
+              (expanded (dl-primary (mx-compiler-expansion s env macro form))))
          (when (ci-ok s) (sn-file-scoped s code expanded also (+ depth 1) env wrappers))))
+      (source (sn-source-leaf s code form wrappers))
       (else (sn-file-leaf s code form also wrappers)))))
 (defun sn-process-file ((s node) (code node) (form node) (also bool) (depth i64)) unit
   (sn-file-scoped s code form also depth (missing) (node "file-wrappers")))
@@ -588,7 +777,14 @@
       (ci-bad s "invalid restart clause"))))
 (defun sn-restart-case ((s node) (env node) (args node) (depth i64)) node
   (if (not (ci-pair args)) (sn-invalid s "empty restart-case")
-    (let ((ir (one "restart-case" (sn-unit s (sx-convert s env (ci-car args) depth)))))
+    (let* ((form (dl-primary (sh-macroexpand s env (ci-car args) false)))
+           (op (ci-key (ci-car form)))
+           ; Evaluate operands inside the restart cluster before associating it.
+           (body (if (ci-has " error signal cerror warn " op)
+                   (two "restart-signal" (dl-text op)
+                        (sn-unit s (sx-combination s env (ci-cl-symbol s "values") (ci-cdr form) depth)))
+                   (sn-unit s (sx-convert s env form depth))))
+           (ir (one "restart-case" body)))
       (each (ci-pack s (ci-cdr args)) (lambda ((clause node)) unit
         (when (ci-ok s) (push! ir (sn-restart-clause s env clause)))))
       ir)))
@@ -597,22 +793,44 @@
     (if (or (/= (tag options) "restart-options") (/= (size options) 3))
       (ci-error s "file-error" "invalid persisted restart options; recompile source")
       (sn-open-valid-restart s env clause options))))
+(defun sn-restart-function ((s node) (env node) (form node)) node
+  (cond ((= (tag form) "sym") (sn-function s env form))
+        ((ci-pair form) (ce-one s env form))
+        (else form)))
 (defun sn-open-valid-restart ((s node) (env node) (clause node) (options node)) node
   (let* ((test (at options (sn-restart-option-index "test")))
-         (predicate (if (found test) (ce-one s env test) (ci-nil)))
+         (predicate (if (found test) (sn-restart-function s env test) (ci-nil)))
+         (fn (sn-restart-function s env (at options 0)))
+         (interactive (sn-restart-function s env (at options 2)))
+         (runtime (add (two "restart-options" fn test) interactive))
          (r (two "restart" (at clause 0) (ci-nil))))
-    (add (add (add r (sn-closure (at clause 1) env)) predicate) options)))
+    (add (add (add r (sn-closure (at clause 1) env)) predicate) runtime)))
 (defun sn-restarted? ((s node) (active node)) bool
   (and (= (get s 5) "restart")
        (fold (i 0 (size active)) (hit false)
          (or hit (same-node? (at (at s 5) 0) (at active i))))))
+; Only the direct signaling form owns these restarts. A handler may
+; signal another condition while this same cluster is still active.
+(defun sn-restart-signal ((s node) (active node) (op str) (args node)) node
+  (let ((c (cond ((= op "cerror") (cs-cerror-condition s args))
+                 ((= op "warn") (cs-warning-condition s args))
+                 (else (cs-condition-designator s op (if (= op "signal") "simple-condition" "simple-error") args)))))
+    (if (not (ci-ok s)) (ci-nil)
+      (progn
+        (each active (lambda ((r node)) unit (set-at! r 1 c)))
+        (cond ((= op "signal") (cs-notify-condition s c))
+              ((= op "cerror") (cs-continue-error s c))
+              ((= op "warn") (cs-warn s (one "args" c)))
+              (else (cs-error s (one "args" c))))))))
 (defun sn-with-restarts ((s node) (env node) (record node)) node
   (let* ((saved (at s 35)) (active (node "args")))
     (fold (i 1 (size record)) (k 0)
       (when (ci-ok s) (push! active (sn-open-restart s env (at record i)))) 0)
     (set-at! s 35 (fold (i 0 (size active)) (stack saved)
                      (dl-pair (at active (- (- (size active) 1) i)) stack)))
-    (let ((v (sn-enter s (at record 0) env (missing) (at s 4))))
+    (let* ((body (at record 0)) (direct (= (tag body) "restart-signal"))
+           (packet (sn-enter s (if direct (at body 1) body) env (missing) (at s 4)))
+           (v (if (and direct (ci-ok s)) (sn-restart-signal s active (get (at body 0) 0) (dl-values packet)) packet)))
       (set-at! s 35 saved)
       (if (sn-restarted? s active)
         (let* ((restart (at (at s 5) 0)) (args (ci-take s)))

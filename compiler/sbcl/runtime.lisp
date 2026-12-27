@@ -6,6 +6,10 @@
 (defun sp-arity ((s node) (args node) (op str) (lo i64) (hi i64)) bool
   (if (and (>= (size args) lo) (or (< hi 0) (<= (size args) hi))) (ci-ok s)
     (progn (ci-bad s op) false)))
+(defun sp-integer-args? ((s node) (op str) (args node)) bool
+  (fold (i 0 (size args)) (ok true)
+    (if (and ok (not (dl-number? (at args i))))
+      (progn (ci-wrong s op (at args i) "integer") false) ok)))
 (defun sp-valid ((s node) (args node) (op str) (lo i64) (hi i64) (key str)) bool
   (let ((n (size args)))
     (cond
@@ -26,9 +30,8 @@
       ((and (or (= op "make-list") (= op "%make-list"))
             (or (not (integer? (tag (at args 0)))) (> (pos (at args 0)) 1000000)))
        (ci-unsupported s "list size") false)
-      ((and (or (= op "gcd") (= op "lcm"))
-            (fold (i 0 n) (bad false) (or bad (not (dl-number? (at args i))))))
-       (ci-type-error s op) false)
+      ((or (= op "gcd") (= op "lcm"))
+       (sp-integer-args? s op args))
       (else true))))
 (defun sp-part ((s node) (x node) (index i64)) node
   (cond ((ci-pair x) (at x index)) ((ci-null x) x) (else (ci-wrong s "list accessor" x "list"))))
@@ -78,7 +81,7 @@
   (cond ((not (ci-ok s)) (ci-nil))
         ((not (dl-numeric? x)) (ci-wrong s op x "number"))
         ((not (dl-numeric? y)) (ci-wrong s op y "number"))
-        ((and (= op "/") (not (dl-float? x)) (not (dl-float? y)) (cn-number-equal y (iv-num 0))) (ci-error s "division-by-zero" op))
+        ((and (= op "/") (not (dl-float? x)) (not (dl-float? y)) (cn-number-equal y (iv-num 0))) (ci-division-error s op x y))
         ((and (dl-number? x) (dl-number? y)) (dl-exact-op x y op))
         (else (cn-op s x y op))))
 (defun sp-unary ((s node) (op str) (x node)) node
@@ -92,12 +95,19 @@
          (spec (at args (if new 1 0))) (width (if construct spec (ci-car spec)))
          (start (if construct (at args 1) (ci-cdr spec))) (x (at args (- (size args) 1))))
     (cond
-      ((not (and (dl-number? width) (dl-number? start) (not (dl-neg? (tag width))) (not (dl-neg? (tag start)))))
-       (ci-type-error s "expected unsigned byte size and position"))
+      ((or (not (dl-number? width)) (dl-neg? (tag width)))
+       (ci-wrong s op width "unsigned-byte"))
+      ((or (not (dl-number? start)) (dl-neg? (tag start)))
+       (ci-wrong s op start "unsigned-byte"))
       (construct (dl-pair width start))
       ((= op "byte-size") width)
       ((= op "byte-position") start)
-      ((not (and (dl-number? x) (or (not new) (dl-number? (at args 0))))) (ci-type-error s "byte operand"))
+      ((and new (not (dl-number? (at args 0)))) (ci-wrong s op (at args 0) "integer"))
+      ((not (dl-number? x)) (ci-wrong s op x "integer"))
+      ((and (or (= op "ldb") (= op "ldb-test")) (integer? (tag width)) (<= (pos width) 62)
+            (or (not (integer? (tag start))) (> (pos start) (* 4 (bytes (tag x))))))
+       (let ((value (if (dl-neg? (tag x)) (- (shl 1 (pos width)) 1) 0)))
+         (if (= op "ldb-test") (dl-bool (/= value 0)) (iv-num value))))
       ((or (not (integer? (tag width))) (not (integer? (tag start))) (> (pos width) 8192) (> (pos start) 65535))
        (ci-unsupported s "byte field outside image limits"))
       ((and (integer? (tag x)) (or (not new) (integer? (get args 0)))
@@ -109,14 +119,16 @@
                (else (let* ((input (pos (at args 0)))
                             (source (if (= op "dpb") (shl (logand input mask) p) input)))
                        (iv-num (logior (logand source region) (logand raw (logxor -1 region)))))))))
+      ((or (= op "ldb") (= op "ldb-test"))
+       (let ((v (sp-load-field s width start x)))
+         (if (= op "ldb-test") (dl-bool (/= (tag v) "0")) v)))
       (else
         (let* ((values (if new (one "args" (at args 0)) (node "args")))
-               (params (add (add (add values width) start) x))
-               (v (sp-field s op params)))
-          (if (= op "ldb-test") (dl-bool (/= (tag v) "0")) v))))))
+               (params (add (add (add values width) start) x)))
+          (sp-field s op params))))))
 (defun sp-load-field ((s node) (w node) (p node) (x node)) node
   (if (and (dl-number? x) (integer? (tag w)) (integer? (tag p)))
-    (at (dl-quotient (dl-shift x (dl-neg p)) (dl-pow 2 (pos w)) "floor") 1) (ci-type-error s "ldb")))
+    (bn-ldb (sp-words x) (pos p) (pos w)) (ci-type-error s "ldb")))
 
 
 ; Logical operations work on sign-extended base-2^29 digits. The product
@@ -156,7 +168,9 @@
   (let ((n (size args)))
     (cond
       ((not (ci-ok s)) (ci-nil))
-      ((not (fold (i 0 n) (ok true) (and ok (dl-number? (at args i))))) (ci-type-error s op))
+      ((and (not (ci-has " logand logior logxor logeqv " op))
+            (/= n (cond ((= op "boole") 3) ((= op "lognot") 1) (else 2)))) (ci-bad s op))
+      ((not (sp-integer-args? s op args)) (ci-nil))
       ((= op "lognot") (if (= n 1) (dl-neg (sp-inc-int (at args 0))) (ci-bad s op)))
       ((or (= op "logand") (= op "logior") (= op "logxor") (= op "logeqv"))
        (if (= n 0) (iv-num (if (or (= op "logand") (= op "logeqv")) -1 0))
@@ -166,9 +180,9 @@
       ((= op "logtest") (dl-bool (/= (tag (sp-op2 "logand" (at args 0) (at args 1))) "0")))
       ((= op "logbitp")
        (let ((idx (at args 0)) (x (at args 1)))
-         (cond ((dl-neg? (tag idx)) (ci-type-error s op))
+         (cond ((dl-neg? (tag idx)) (ci-wrong s op idx "unsigned-byte"))
                ((or (not (integer? (tag idx))) (> (pos idx) (* 4 (bytes (tag x))))) (dl-bool (dl-neg? (tag x))))
-               (else (dl-bool (/= (logand (sp-bits-at (sp-words x) (/ (pos idx) 29)) (shl 1 (rem (pos idx) 29))) 0))))))
+               (else (dl-bool (sb-logbit-raw (sx-integer x) (pos idx)))))))
       (else (sp-op2 op (at args 0) (at args 1))))))
 
 
@@ -177,7 +191,16 @@
     (push! (at pkg 2) (ci-package s "cl"))
     (set-at! s 4 (ci-env saved "*package*" pkg))
     (ci-global s "lispect-sb::*fasl-file-type*" (dl-text "lpc"))
-    (cp-forms s "SBCL library" (cat (sp-library) "") false (missing))
+    (cp-forms s "SBCL library" (sp-library) false (missing))
+    (when (ci-ok s) (cp-forms s "SBCL printer" (sp-printer-library) false (missing)) (progn0))
+    (when (and (ci-ok s) (not (found (ci-get (at s 21) "sbcl-source-host"))))
+      (cp-forms s "SBCL time" (sp-time-library) false (missing)) (progn0))
+    (when (and (ci-ok s) (not (found (ci-get (at s 21) "sbcl-source-host"))))
+      (cn-libm-install s)
+      (set-at! s 4 (ci-env (at s 4) "*features*"
+                    (dl-pair (ci-keyword s "sb-xc-host") (ci-var s "*features*"))))
+      (cp-forms s "SBCL number dispatch" (sp-number-library) false (missing))
+      (when (ci-ok s) (cp-forms s "SBCL environment" (sp-environment-library) false (missing)) (progn0)))
     (set-at! s 4 saved)
     (unless (ci-ok s) (error (cat "invalid SBCL library: " (ci-show (at (at s 5) 1) true 0))))))
 (defun sp-designator ((s node) (fn node)) node
@@ -208,8 +231,8 @@
           ((and (< bits 0) (integer? (tag v))) (iv-num (shr (pos v) (dt-max 0 (- (dt-max -63 bits))))))
           ((and (< bits 63) (>= bits 0) (integer? (tag v)))
            (let* ((n (pos v)) (y (shl n bits)))
-             (if (= n (shr y bits)) (iv-num y) (dl-shift v count))))
-          (else (dl-shift v count)))))
+             (if (= n (shr y bits)) (iv-num y) (bn-shift v bits))))
+          (else (bn-shift v bits)))))
 
 
 (defun sp-loop-bound ((s node) (bound node)) i64

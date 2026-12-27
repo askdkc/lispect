@@ -1,0 +1,2 @@
+tg-uses fn-enclosing bw-nodes ve-block ve-bits vp-nils
+ct-add tr-edge bw-blocks lt-lvar

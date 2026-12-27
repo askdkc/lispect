@@ -1,0 +1,13 @@
+(src/code/defstruct.lisp common-lisp-user dsd-rsd-index dsd-raw-slot-data dsd-raw-type)
+(src/compiler/generic/genesis.lisp common-lisp-user (defvar *cold-layout-by-addr*) (flet infer-metadata))
+(src/code/primordial-extensions.lisp common-lisp-user (macrolet def-it))
+(src/code/package.lisp sb-impl (defconstant +initial-package-bits+))
+(src/code/cross-type.lisp common-lisp-user (defmacro system-package-p))
+(src/compiler/generic/genesis.lisp common-lisp-user
+ cold-car cold-cdr cold-rplacd cold-null list-to-core cold-list cold-list-length
+ (defvar *cold-symbols*) (defvar *cold-package-symbols*) (defvar *package-graph*)
+ read-structure-definitions canonical-home-package initialize-cold-package cold-find-package-info
+ record-accessibility cold-intern cold-symbol-value)
+(src/compiler/generic/genesis.lisp common-lisp-user warm-symbol (defvar *tls-index-to-symbol*) (:conditional sb-thread -))
+(src/compiler/generic/genesis.lisp common-lisp-user (defvar *cold-fdefn-objects*)
+ warm-fun-name cold-fdefn-fun ensure-cold-fdefn cold-fun-entry-addr cold-symbol-function cold-fset)

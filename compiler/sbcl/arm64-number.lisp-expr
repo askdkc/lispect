@@ -1,0 +1,11 @@
+(src/code/number-dispatch.lisp lispect-xc-print
+ parse-number-dispatch (defconstant-eqx +type-test-ordering+) type-test-order
+ generate-number-dispatch (defmacro number-dispatch)
+ float-contagion bignum-cross-fixnum (defmacro dispatch-ratio)
+ (defmacro dispatch-two-ratios) (defmacro cond-dispatch))
+(src/code/early-extensions.lisp lispect-xc-print (defmacro aver) %failed-aver bug)
+(src/code/irrat.lisp lispect-xc-print
+ (defun handle-reals) (defun handle-complex) square coerce-to-complex-type complex-log
+ (:target-arithmetic complex-atanh) complex-atan complex-tanh complex-asin complex-acos complex-asinh complex-acosh
+ phase cis exp sin cos tan sinh cosh tanh (:target-arithmetic atan) asinh
+ (defun asin :libm) (defun acos :libm) (defun acosh :libm) (defun atanh :libm))

@@ -154,7 +154,9 @@
       (if (= (tag bottom) "1") top (dl-append (dl-append (node "ratio") top) bottom)))))
 (defun dl-qcmp ((x node) (y node)) i64
   (if (and (dl-number? x) (dl-number? y)) (dl-cmp x y)
-    (dl-cmp (dl-mul (dl-num x) (dl-den y)) (dl-mul (dl-num y) (dl-den x)))))
+    (let ((a (dl-num x)) (b (dl-den x)) (c (dl-num y)) (d (dl-den y)))
+      (if (= (tag b) (tag d)) (dl-cmp a c)
+        (dl-cmp (dl-mul a d) (dl-mul c b))))))
 (defun dl-exact-op ((x node) (y node) (op str)) node
   (cond
     ((= op "min") (if (<= (dl-qcmp x y) 0) x y))

@@ -1,0 +1,12 @@
+; Retain the final LET* / UNLESS tail position and the read order.
+(defun visit-forms (visitor source)
+  (declare (function visitor))
+  (let* ((item (pop (car source))))
+    (unless (null item)
+      (funcall visitor item)
+      (visit-forms visitor source))))
+(defun check-visit ()
+  (let ((total 0) (input (list (loop for i from 1 to 175 collect i))))
+    (visit-forms (lambda (v) (incf total v)) input)
+    (assert (= total 15400)) (assert (equal input '(nil)))))
+(check-visit)

@@ -1,0 +1,17 @@
+; A macro place expanding into another macro that has an explicit
+; SETF expander. See SBCL src/compiler/{node,macros}.lisp DEFATTR.
+(defmacro hot-bit (place) `(logtest 1 ,place))
+(defmacro enabled (place) `(hot-bit ,place))
+(define-setf-expander hot-bit (place &environment env)
+  (multiple-value-bind (temps forms stores writer reader) (get-setf-expansion place env)
+    (let ((new (gensym)))
+      (values temps forms (list new)
+        `(let ((,(first stores) (if ,new (logior 1 ,reader) (logandc2 ,reader 1))))
+            ,writer ,new)
+        `(logtest 1 ,reader)))))
+(let ((x 8))
+  (assert (equal (list (setf (enabled x) t) x (setf (enabled x) nil) x)
+                 '(t 9 nil 8))))
+(let ((v (vector 8 2)) (i -1))
+  (assert (setf (enabled (aref v (incf i))) t))
+  (assert (and (zerop i) (= (aref v 0) 9))))

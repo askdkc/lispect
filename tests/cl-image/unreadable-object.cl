@@ -1,0 +1,13 @@
+(let ((str (with-output-to-string (s) (print-unreadable-object ('symbol s :type t) (write-string "case" s))))) (format t "GOT ~s~%" str) (assert (equal str "#<SYMBOL case>")))
+(let* ((key (list 3)) (prefix (with-output-to-string (s) (print-unreadable-object (key s :identity t) (write-string "tag" s)))) (again (with-output-to-string (s) (print-unreadable-object (key s :identity t) (write-string "tag" s)))))
+  (assert (equal prefix again))
+  (assert (eql 0 (search "#<tag {" prefix)))
+  (assert (handler-case (let ((*print-readably* t)) (print-unreadable-object (key *standard-output*) (princ "wrong")) nil) (print-not-readable () t)))
+  (format t "PRINTER-OK~%"))
+(let ((*print-pretty* t))
+  (let ((text (with-output-to-string (out)
+                (pprint-logical-block (out nil)
+                  (print-unreadable-object ('sample out :type t) (princ "ok" out))))))
+    (assert (string= text "#<SYMBOL ok>"))
+    (print text)))
+t

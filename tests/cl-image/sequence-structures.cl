@@ -1,0 +1,16 @@
+(defstruct (prefix-record (:type list) :named (:initial-offset 1)) left)
+(defstruct (child-record (:type list) (:include prefix-record) :named
+                         (:initial-offset 2)) right)
+(let* ((x (make-child-record :left 1 :right 2)) (y (copy-child-record x)))
+  (assert (and (prefix-record-p x) (child-record-p x)))
+  (assert (not (child-record-p (make-prefix-record))))
+  (assert (eq (second x) 'prefix-record))
+  (assert (eq (sixth x) 'child-record))
+  (setf (prefix-record-left x) 7 (child-record-right x) 8)
+  (assert (equal (list (third x) (seventh x) (third y) (seventh y)) '(7 8 1 2))))
+(defstruct (bit-pair (:type (vector bit))) (a 0 :type bit) (b 1 :type bit))
+(let ((x (make-bit-pair)))
+  (assert (equal x #*01))
+  (setf (bit-pair-a x) 1)
+  (assert (equal x #*11)))
+t

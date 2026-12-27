@@ -6,6 +6,39 @@ links reachable helpers into each program. The hosted backend uses Emacs
 objects, GC and primitives. These paths exercise different code. Passing
 hosted tests does not establish standalone Emacs Lisp compatibility.
 
+## Focused Common Lisp checks
+
+Use a private checkout of ansi-test at revision
+`941290a6151b1c0e5ede819739fe5f46d4b3d6b6` for each implementation.
+The upstream helpers compile files and stream tests write local files.
+The following runs just the reader, FORMAT slash, stream, pathname, file condition, symbol search and calendar
+groups with an existing native Lispect image.
+
+```sh
+image="$PWD/target/arm64/lispect-cl"
+suite=$(mktemp -d "$PWD/target/compat/io.XXXXXXXX")
+git -C target/compat/ansi-test archive 941290a6151b1c0e5ede819739fe5f46d4b3d6b6 | tar -xf - -C "$suite"
+cp bench/compat/reader-group.lsp bench/compat/stream-group.lsp bench/compat/path-group.lsp bench/compat/logical-group.lsp bench/compat/symbol-group.lsp bench/compat/calendar-group.lsp "$suite/"
+(
+  cd "$suite" || exit 1
+  "$image" --build-root="$suite" --require-true reader-group.lsp &&
+  "$image" --build-root="$suite" --require-true stream-group.lsp &&
+  "$image" --build-root="$suite" --require-true path-group.lsp &&
+  "$image" --build-root="$suite" --require-true logical-group.lsp &&
+  "$image" --build-root="$suite" --require-true calendar-group.lsp &&
+  "$image" --build-root="$suite" --require-true symbol-group.lsp
+)
+```
+
+The six summaries count the upstream RT results for these groups only.
+A duplicate NEWLINE name warning also occurs on SBCL. Check the registered
+totals (155, 73, 108, 64, 30 and 34). The final group checks the ANSI
+arity of APROPOS and APROPOS-LIST. SBCL accepts a third argument for both
+and fails those two cases, as does Lispect. The runner reports both failures. Additional standalone regressions are
+`tests/cl-image/reader-streams.cl`, `tests/cl-image/path-components.cl`,
+`tests/cl-image/condition-fields.cl`, `tests/cl-image/logical-paths.cl` and
+`tests/cl-image/symbol-search.cl`.
+
 ## Common Lisp
 
 The results below are the pre-port baseline. See the [SBCL port

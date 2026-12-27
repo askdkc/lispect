@@ -30,6 +30,6 @@
            (n (dl-scale signed-bits 2 (pos (at fields 1)))))
       (if multiple (two "values" n (one (tag x) (iv-num 0))) n))))
 (defun cn-truncate-bignum-div ((s node) (quot node) (x node) (y node)) node
-  (if (cn-number-equal y (iv-num 0)) (ci-error s "division-by-zero" "truncate")
+  (if (cn-number-equal y (iv-num 0)) (ci-division-error s "truncate" x y)
     (let ((n (cn-truncate-bignum s quot false)))
       (if (ci-ok s) (two "values" n (cn-op s x (cn-op s quot y "*") "-")) (ci-nil)))))

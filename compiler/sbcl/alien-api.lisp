@@ -1,0 +1,66 @@
+; SBCL 2.6.11 src/code/alieneval.lisp and src/compiler/globaldb.lisp.
+; CMUCL, Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun ax-layout ((s node) (class str) (parent str) (extra str)) unit
+  (let* ((pkg (ci-package s (ax-home class))) (name (ax-type-name class))
+         (key (ax-type-key class)) (base (if (= parent "") "" (ax-type-key parent)))
+         (slots (if (= extra "") "hash bits alignment" (cat "hash bits alignment " extra)))
+         (predicate (ci-export-name pkg (cat name "-p"))))
+    (vp-describe s pkg name (cat name "-") slots (cat3 " " slots " ") base)
+    (ci-put (at s 18) (ci-key predicate) (one "alien-predicate" (node key))) (progn0)))
+; Cold package setup owns SB-ALIEN-INTERNALS. Publishing it eagerly
+; would make MAKE-PACKAGE signal a package collision.
+(defun ax-api-install ((s node)) unit
+  (let ((alien (ci-package s "sb-alien")))
+    (each (read-all "signed unsigned short int long long-long unsigned-char unsigned-short unsigned-int
+                     unsigned-long unsigned-long-long void double struct c-string utf8-string")
+          (lambda ((name node)) unit (ci-export-name alien (tag name)) (progn0)))
+    (xm-private s "sb-alien" "alien-type" "guess-alignment alien-type-class-id alien-type-class-name->id
+      alien-type-cache-entry-eq load-alien-fun-type load-alien-c-string-type hash-alien-type-list
+      alien-type-hash alien-fun-type-varargs")
+    (when (found (ci-package s "sb-alien-internals")) (ax-layouts s))))
+(defun ax-layouts ((s node)) unit
+  (let* ((home "sb-alien-internals") (pkg (ci-package s home)))
+    (ax-layout s "root" "" "")
+    (ax-layout s "integer" "root" "signed")
+    (ax-layout s "boolean" "integer" "signed")
+    (ax-layout s "float" "root" "type")
+    (ax-layout s "single-float" "float" "type")
+    (ax-layout s "double-float" "float" "type")
+    (ax-layout s "system-area-pointer" "root" "")
+    (ax-layout s "alien-value" "system-area-pointer" "")
+    (ax-layout s "pointer" "alien-value" "to")
+    (ax-layout s "c-string" "pointer" "to external-format element-type not-null")
+    (ax-layout s "mem-block" "alien-value" "")
+    (ax-layout s "array" "mem-block" "element-type dimensions")
+    (ax-layout s "record" "mem-block" "kind name fields")
+    (ax-layout s "fun" "mem-block" "result-type arg-types varargs stub into-stub convention")
+    (ax-layout s "values" "root" "values")
+    (vp-describe s pkg "alien-record-field" "alien-record-field-" "name type offset" " name type offset " "")
+    (pe-functions s home "alien-type" "parse-alien-type unparse-alien-type")))
+(defun ax-lookup ((s node) (name node) (spec node) (env node)) node
+  (if (not (dl-kind name "symbolp")) (ci-type-error s "alien type name")
+    (let ((kind (gv-info s name 30 (ci-nil))) (translator (gv-info s name 29 (ci-nil))))
+      (cond ((and (not (ci-pair spec)) (= (ci-kw kind) "defined"))
+             (let ((entry (gd-find-meta s (ci-keyword s "alien-type") (ci-keyword s "definition"))))
+               (if (not (gd-entry? entry)) (ci-error s "error" "missing alien type definition")
+                 (let ((v (gv-info s name (pos (at entry 1)) (ci-nil))))
+                   (if (ci-null v) (ci-error s "error" "undefined alien type") v)))))
+            ((and (found translator) (not (ci-null translator)))
+             (dl-primary (ce-call s (missing) translator (two "args" (pe-ensure-list spec) env))))
+            (else (missing))))))
+(defun ax-call ((s node) (op str) (args node) (n i64) (x node) (y node) (z node)) node
+  (cond ((and (= op "parse-alien-type") (= n 2)) (let ((ok (ci-var s "sb-alien::*values-type-okay*"))) (ax-parse s x y (and (found ok) (dl-truth ok)))))
+        ((and (= op "unparse-alien-type") (or (= n 1) (= n 2))) (ax-unparse s x (dl-truth y) (node "seen")))
+        ((and (= op "guess-alignment") (= n 1) (or (ci-null x) (dl-number? x))) (ax-alignment x))
+        ((and (= op "alien-type-class-id") (= n 1) (ax-type? x)) (iv-num (ax-id x)))
+        ((and (= op "alien-type-class-name->id") (= n 1) (>= (ax-class-id (ci-name x)) 0)) (iv-num (ax-class-id (ci-name x))))
+        ((and (= op "alien-type-hash") (= n 1) (ax-type? x)) (at x 1))
+        ((and (= op "alien-fun-type-varargs") (= n 1) (ir-kind? x "sb-alien-internals::alien-fun-type")) (at x 6))
+        ((and (= op "alien-type-cache-entry-eq") (= n 2) (ax-type? x) (ax-type? y))
+         (dl-bool (ax-cache-equal? s x y)))
+        ((and (= op "hash-alien-type-list") (= n 1)) (iv-num (ax-hash-types s x)))
+        ((and (= op "load-alien-c-string-type") (= n 3)) (ax-c-string s x y z))
+        ((and (= op "load-alien-fun-type") (>= n 3) (ax-type? y)
+              (fold (i 3 n) (ok true) (and ok (ax-type? (at args i)))))
+         (ax-function s y (dl-suffix args 3) z x))
+        (else (ci-type-error s op))))

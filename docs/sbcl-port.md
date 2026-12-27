@@ -6,7 +6,507 @@ The [generated Lispect](../compiler/sbcl/generated.lisp) ships with the
 source tree. Building or running the image requires no installed SBCL.
 The reference comparisons do require SBCL.
 
-## How to count progress
+See the [source migration checkpoint](sbcl-port-checkpoint.md) for current decisions and validation boundaries.
+
+## Darwin ARM64 direct-source workflow
+
+Use the [ARM64 order](sbcl-arm64-order.tsv) for this port. The configured
+Lispect CL host loads the pinned `loader.lisp` and `src/cold/shared.lisp`.
+[The order probe](../compiler/sbcl/arm64-order.cl) calls SB-COLD's own
+`GET-STEMS-AND-FLAGS`, `STEM-SOURCE-PATH` and `STEM-OBJECT-PATH` with the
+target feature reader. It applies `:NOT-HOST` and `:NOT-TARGET` just as
+the serial build does. Flags and architecture remapping come from that
+execution. No build phase runs to enumerate the files.
+
+```sh
+make sbcl-arm64-order SBCL_ARM64_TREE="$tree" SBCL_ARM64_IMAGE="$image"
+```
+
+Use the physical path of a configured ARM64 tree and an existing absolute
+image path. The output is `target/sbcl-port/arm64-order.tsv`. The
+[Lispect cross-reference](../compiler/sbcl/arm64-plan.lisp) records
+the prior module, compiler functions statically reachable from CP-MAIN,
+and the exact SC-UNITS function-to-dispatch mapping. The checkpoint
+column describes the e760595 host inputs. Set `SBCL_ARM64_HOST_INPUTS` to
+a whitespace-separated file list for a different host. These columns
+record inclusion and references only. The ordered roles are 208 host
+loads and 307 target compilations. Their union is 322 source paths.
+Group-start names are scheduling boundaries within the upstream order.
+
+For a group probe use a separate writable copy of the configured tree
+and the saved host files. The upstream math journal can be updated.
+PREFIX is the number of host entries to replay from the saved FASLs.
+END is the last host ordinal to process. The following case processes
+entries 19 through 43.
+
+```sh
+make sbcl-arm64-group SBCL_ARM64_TREE="$copy" SBCL_ARM64_IMAGE="$image" \
+  SBCL_ARM64_PREFIX=18 SBCL_ARM64_END=43
+```
+
+The order command tracks the configured input paths, file identities
+and timestamps, and both output files. On macOS the two input records
+live alongside the generated files under SBCL_WORK. Changing only the
+Lispect modules or the host input list reuses the upstream stem order.
+Replacing the configured host image, the cold reader or its feature
+files recomputes both steps. A hit does not execute the compiler or
+add a receipt. Select a new SBCL_WORK directory for a cold comparison.
+
+On a full workspace image that supports `--sbcl-source-host`, set
+`SBCL_ARM64_SOURCE_HOST=1` for this group command. This leaves the
+compiler packages to the upstream package definitions. It avoids
+pre-installing a second set of compiler metadata, VM descriptors and
+VOPs before SB-COLD sets the import relationships. The default image
+without this switch keeps the built-in target facilities. The older
+59-module host does not accept the switch.
+
+The default runs LOAD inside IN-HOST-COMPILATION-MODE. To test a
+compile-time dependency use `SBCL_ARM64_MODE=compile`. This uses
+HOST-CLOAD-STEM and writes only to `obj/lispect/host/`. A single ordinal
+in the prefix can be checked from source with `SBCL_ARM64_RECHECK=N`.
+[The adapter list](../compiler/sbcl/arm64-compat.lisp-expr) contains
+the earlier definitions used by older images. The extractor takes
+exact source spans. The original cold readtable uses the standard
+dispatch handler when it is present. See [retrying a source read](sbcl-retry.md)
+for process state and disk writes. Count a direct adoption only after
+DIRECT-OK or successful native target output. A replay of a cached FASL
+is separate evidence.
+
+For early printer, stream and logical pathname dependencies, `make sbcl-arm64-printer` extracts the
+[listed forms](../compiler/sbcl/arm64-print.lisp-expr) into
+`compiler/sbcl/direct-printer.lisp`. The selected SB-XC:DEFMACRO forms use
+the host DEFMACRO operator. WITH-OPEN-STREAM uses the existing PARSE-BODY
+implementation and expands into LET and UNWIND-PROTECT. LOGICAL-NAMESTRING-P
+and its DEFTYPE are extracted unchanged, as are APROPOS and
+BRIEFLY-DESCRIBE-SYMBOL. Symbol searches use the image's package tables. The image keeps logical host rules
+and their parsed patterns together, with physical file access still subject
+to the build root checks. During an existing retry the same functions can be
+loaded from `obj/lispect/print.cl`, followed by `print-users.cl` for
+the two previously compiled PRINT-OBJECT methods. Identity output is a
+host-local diagnostic identifier, never an address for target code.
+
+### Calendar and deadline source group
+
+`make sbcl-arm64-calendar` extracts the [calendar and sleep definitions](../compiler/sbcl/arm64-time.lisp-expr)
+from the pinned tree. The ordinary CL image loads the result after the
+printer library so TRULY-THE and PARSE-BODY are available. The encoder
+must precede the read-time March constants. The XC host establishes its own
+packages and skips this group. [Host bindings](../compiler/sbcl/direct-time-prefix.cl)
+connect the SBCL symbols and synchronous deadline restarts to Lispect.
+Darwin ARM64 localtime_r supplies seconds west and the daylight flag in
+one call. Nanosleep resumes with the remaining interval after EINTR.
+The native driver and the CL runtime must agree on both service entries.
+A running older image cannot load this group by itself.
+
+For the focused comparison, run `tests/cl-image/calendar.cl` under both
+implementations with the same TZ. UTC, Asia/Tokyo, America/New_York and
+Asia/Kathmandu cover DST, non-hour offsets and historical zone changes.
+Use `tests/cl-image/sleep.cl` for duration and type checks and
+`tests/cl-image/deadline.cl` for Lispect's deadline bindings.
+Thread interrupt masks and the SBCL timing profiler are still incomplete.
+
+### Number dispatch and Darwin libm
+
+`make sbcl-arm64-numeric` extracts the [numeric definitions](../compiler/sbcl/arm64-number.lisp-expr)
+from SBCL. The CL image loads these after the calendar group, which supplies
+COLLECT, NAMED-LET and DEFCONSTANT-EQX. The SB-XC-HOST feature is dynamically
+scoped to loading these forms so NUMBER-DISPATCH emits CL type errors.
+The CL image uses its private package because SB-KERNEL already has bindings
+that conflict with USE-PACKAGE of COMMON-LISP. XC loading keeps the original
+SB-KERNEL package and source file.
+
+The `:libm` rule redirects the float self-call normally replaced by SBCL
+compiler transforms. The `:target-arithmetic` rule binds SB-XC division and
+square root to their CL equivalents within the selected definitions.
+The driver emits the ARM64 service and image function table from a single
+list. The Darwin configuration follows SBCL's #-LIBMF path, widening single
+arguments and rounding once on return. The numeric driver and image must
+use the same service list.
+
+Run `tests/cl-image/number-dispatch.cl` in Lispect. Compare stdout from
+`tests/cl-image/irrat.cl` and `tests/cl-image/irrat-complex.cl` against SBCL
+for IEEE payloads. These checks cover representative inputs. Exceptional
+values, branch cuts and the complete type matrix remain open.
+
+### Query and module source group
+
+`make sbcl-arm64-environment` extracts the [environment definitions](../compiler/sbcl/arm64-environment.lisp-expr)
+from SBCL. The ordinary CL image loads them after the numeric definitions
+with the same dynamic host feature. The XC host retains its own packages.
+The module loader accepts explicit pathnames or user-supplied providers.
+When `sb-sys::*sbcl-homedir-pathname*` is bound to a local directory,
+the upstream contrib provider looks for Lispect compiled files, unadorned
+files and Lisp source under its contrib directory. Home discovery remains
+unimplemented. Use `tests/cl-image/environment.cl` to check provider order,
+circular requests and query prompts with two-way streams.
+
+The group also extracts WITH-SLOTS and WITH-ACCESSORS in their shared
+lexical scope from PCL boot, plus %STREAM-OPCODE and STREAM-MISC-CASE.
+Use `tests/cl-image/slot-macros.cl` for single evaluation and assignment
+checks. `make test-sbcl-unit-synonym-stream` exercises dynamic stream routing
+with the image's shared handle rules. `tests/cl-image/standard-bindings.cl`
+checks callable bindings, restart transfers and stream aliases in an image
+that includes these changes.
+
+### Class constants in private FASLs
+
+The environment group also loads the upstream MAKE-LOAD-FORM generic,
+named class method and rejection methods from `src/pcl/env.lisp`.
+A named class record preserves the home package, spelling and symbol key
+when the method returns a canonical FIND-CLASS form. The loader resolves
+the name before its first use so an earlier component can define the class.
+It never evaluates a creation form from the record. Anonymous classes and
+arbitrary initialization code remain unsupported by this record type.
+
+`tests/cl-image/class-load-form.cl` covers generic dispatch and class identity.
+`make test-sbcl-unit-fop-class test-sbcl-unit-fop-roundtrip` checks the private
+record codec under the CL image's shared handle rules. Fresh-process loading
+of a compiled class constant remains an integration check.
+
+### Using the full upstream Genesis source
+
+For the full compiler definitions, use an isolated source host with the saved
+host objects. The following probe follows the direct ARM64 order through
+host 133 (generic VM utilities). It loads the full code/load.lisp from source at 99 and the
+remaining dependencies from the cached host objects. Use absolute paths
+and run the shell command from the repository root.
+
+```sh
+SBCL_ARM64_SESSION=1 SBCL_ARM64_SOURCE_HOST=1 \
+  sh tools/sbcl-direct.sh "$tree" "$image" "$lispect" 98 99 load
+```
+
+Enter each Lisp line once at SESSION-READY. Replace REPO with the absolute
+repository directory and OBJECT with the path of a completed target
+early-constantp.lisp-obj. Run each prefix advance once. Wait for SESSION-COMMIT
+before issuing the next line.
+
+```lisp
+(let ((entries (remove-if (lambda (row) (member :not-host (cdr row))) (get-stems-and-flags 1))) (start (get-internal-real-time))) (assert (string= (stem-source-path (car (nth 98 entries))) "src/code/load.lisp")) (with-math-journal (dolist (entry (subseq entries 99 127)) (host-load-stem (car entry) (cdr entry)))) (list :host-through-127 (- (get-internal-real-time) start)))
+(let ((entries (remove-if (lambda (row) (member :not-host (cdr row))) (get-stems-and-flags 1))) (start (get-internal-real-time))) (assert (string= (stem-source-path (car (nth 126 entries))) "src/compiler/dfo.lisp")) (with-math-journal (dolist (entry (subseq entries 127 133)) (host-load-stem (car entry) (cdr entry)))) (list :host-through-133 (- (get-internal-real-time) start)))
+(load "REPO/compiler/sbcl/arm64-genesis-direct.cl")
+(lispect-load-genesis :source)
+(lispect-load-genesis :compile)
+(lispect-load-genesis :reload)
+(load "REPO/tests/sbcl-cold-literal.cl")
+(lispect-check-target-source "src/compiler/early-constantp" "OBJECT")
+```
+
+For the ARM64 assembler object, advance to host entry 135 to load
+SB-VM:FIXUP-CODE-OBJECT from arm64/insts. Replace MASTER with the absolute
+path of the completed src/assembly/master.assem-obj. This test calls
+GENESIS with that object and checks the routine addresses after fixups.
+
+```lisp
+(let ((entries (remove-if (lambda (row) (member :not-host (cdr row))) (get-stems-and-flags 1))) (start (get-internal-real-time))) (assert (string= (stem-source-path (car (nth 132 entries))) "src/compiler/generic/utils.lisp")) (with-math-journal (dolist (entry (subseq entries 133 135)) (host-load-stem (car entry) (cdr entry)))) (list :host-through-135 (- (get-internal-real-time) start)))
+(load "REPO/tests/sbcl-cold-master.cl")
+(sb-fasl::lispect-check-master "MASTER")
+```
+
+Load the native host FORMAT bridge for the structure writer, then
+compare each slot and its inheritance metadata with the host definitions.
+ROOT is the isolated tree containing completed target objects.
+
+```lisp
+(load "obj/lispect/arm64-host-functions.cl")
+(load "REPO/compiler/sbcl/arm64-host-format.cl")
+(load "REPO/tests/sbcl-cold-dd.cl")
+(sb-kernel::lispect-check-dd-roundtrip)
+(load "REPO/compiler/sbcl/arm64-genesis-bvref.cl")
+(load "REPO/tests/sbcl-genesis-bvref.cl")
+(cl-user::lispect-check-bvrefs "SB-FASL")
+(cl-user::lispect-install-bvrefs "SB-FASL")
+(load "REPO/compiler/sbcl/arm64-genesis-session.cl")
+(load "REPO/compiler/sbcl/arm64-genesis-tls.cl")
+(load "REPO/tests/sbcl-cold-tls.cl")
+(load "REPO/tests/sbcl-cold-entries.cl")
+(lispect-start-cold-group "ROOT/obj/from-xc/" "obj/lispect/probe-dd.lisp-expr" (lispect-check-tls-source))
+(lispect-check-cold-tls)
+(lispect-advance-cold-group 3)
+(lispect-check-early-entries)
+(lispect-check-loaded-code)
+```
+
+The probe uses core-mode initialization because header-only Genesis
+leaves FDEFN-FUN uninitialized. The first request saves the memory
+spaces and dynamic bindings after MASTER and SHOW. Each advance runs
+the DOLIST from the loaded SB-COLD:GENESIS on the additional objects
+in order. Submit each advance as a separate work-session request. An
+uncaught error rolls back the entire request. Resume with the same
+count after correcting the cause. A changed object in the saved prefix,
+changed TLS or layout data, or a new host requires a new cold group.
+Use the original stage-4 structure and TLS files for the full build.
+This private diagnostic uses only GLOBALS declarations for TLS and
+returns before core finalization. It cannot write a bootable core.
+
+For a private session spanning later declarations, extract TLS forms in
+the order of the existing ARM64 stem manifest. Run from the repository
+root with the private host tree in `$tree` and the manifest in `$stems`.
+
+```sh
+sh tools/sbcl-direct.sh "$tree" "$image" "$lispect" tls-plan "$stems" > "$tree/obj/lispect/tls-ordered.cl"
+```
+
+The generated file is reader input. It preserves source locations,
+package forms and target feature tests. Do not LOAD it into the host.
+Before starting the cold group, run
+`(lispect-check-tls-plan "obj/lispect/tls-ordered.cl")` and pass
+`(lispect-check-tls-source "obj/lispect/tls-ordered.cl")` as the TLS
+argument. Check the same file with `lispect-check-cold-tls` afterward.
+The final build still uses the data emitted by late-globaldb.
+
+After loading the group, check the ARM64 GENCGC runtime page decoder
+against the live Genesis page table in that same session.
+
+```lisp
+(load "REPO/compiler/sbcl/arm64-core-pages.cl")
+(load "REPO/tests/sbcl-cold-pages.cl")
+(sb-fasl::lispect-check-pte-boundary)
+(lispect-check-cold-pages)
+```
+
+The result lists data pages, dynamic pages, file bytes and allocated
+dynamic bytes. The test compiles the original WRITE-INITIAL-CORE-FILE
+forms through OUTPUT-PAGE-TABLE and checks the build ID, directory and
+packed records in `obj/lispect/genesis-pages.bin`. It stops before
+the initial-function record. The port of gc_load_corefile_ptes covers
+decoding and generation accounting.
+
+To test relocation, load a separate copy of the file-backed spaces.
+The direct host extracts READ-CORE-HEADER, DO-CORE-HEADER-ENTRY and
+DO-DIRECTORY-ENTRY from tools-for-build/editcore.lisp. The reader uses
+the pinned Darwin ARM64 configuration and uncompressed Genesis spaces.
+
+```lisp
+(load "REPO/compiler/sbcl/arm64-core-reader.cl")
+(load "REPO/compiler/sbcl/arm64-core-relocate.cl")
+(load "REPO/tests/sbcl-core-relocate.cl")
+(lispect-core::check-core-sections "obj/lispect/genesis-pages.bin" #x1000000)
+(lispect-core::check-core-conses "obj/lispect/genesis-pages.bin" (- #x1000000))
+(load "REPO/compiler/sbcl/arm64-core-mixed.cl")
+(load "REPO/tests/sbcl-core-mixed.cl")
+(lispect-core::check-hash-relocation)
+(lispect-core::check-mixed-sections "obj/lispect/genesis-pages.bin" #x1000000)
+(lispect-core::check-restored-spaces "obj/lispect/genesis-pages.bin" #x1000000)
+```
+
+The test moves references by 16 MiB in the copy, then compares entry
+addresses and FDEFN slots with the live Genesis state. Results count
+code components, functions, symbols and FDEFNs. The second test moves
+list-page pointers downward and returns the number of conses and
+the number of changed words. CHECK-MIXED-SECTIONS uses the layout
+bitmaps recorded by Genesis as an independent reference for the tags
+in the first 23 objects. CHECK-RESTORED-SPACES verifies the relocated
+addresses in the combined copy. This is still a model of target memory.
+Executable mapping, live GC and independent startup remain outstanding.
+
+For the startup checks, use the same private host with its source metadata
+and the original disk sections. Load these after the relocation helpers.
+
+```lisp
+(load "REPO/compiler/sbcl/arm64-core-start.cl")
+(load "REPO/compiler/sbcl/arm64-core-linkage.cl")
+(load "REPO/tests/sbcl-core-start.cl")
+(lispect-core::check-start-sections "obj/lispect/genesis-pages.bin")
+```
+
+The test compares the runtime TLS map with the matching subset of Genesis
+assignments starting at the `*PACKAGE*` offset. It checks the linkage
+vector, data slots and branch instructions in private storage and verifies
+that the loader rejects this incomplete file. READ-INITIAL-CORE expects
+real INITIAL-FUN and END records from the completed build. Resolving and
+publishing native runtime addresses and entering Lisp are still pending.
+
+The target allocation checks use separate copies of the disk spaces.
+The arena field offsets come from the loaded SB-VM structure descriptions.
+
+```lisp
+(load "REPO/compiler/sbcl/arm64-core-alloc.cl")
+(load "REPO/compiler/sbcl/arm64-core-arena.cl")
+(load "REPO/tests/sbcl-core-alloc.cl")
+(lispect-core::check-rest-paths "obj/lispect/genesis-pages.bin")
+(lispect-core::check-region-reuse "obj/lispect/genesis-pages.bin")
+(lispect-core::check-arena-switch "obj/lispect/genesis-pages.bin")
+(lispect-core::check-arena-growth)
+(lispect-core::check-arena-rewind "obj/lispect/genesis-pages.bin")
+```
+
+These cover system and user allocation regions, a rest list split across
+nonadjacent pages, region reuse, large-object accounting, arena switches,
+extension blocks and size limits. The target allocator uses NEW-ARENA’s
+threshold and size-limit expressions from src/code/arena.lisp. The
+same source provides ARENA-BYTES-USED and REWIND-ARENA. The adapter
+maps their foreign calls and slot access to private storage. The model
+operates on one thread.
+
+For target GC, load the allocator first. Run each check with the disk
+sections corresponding to the active Genesis state.
+
+```lisp
+(load "REPO/compiler/sbcl/arm64-core-gc.cl")
+(load "REPO/tests/sbcl-core-gc.cl")
+(lispect-core::check-trigger-paths "obj/lispect/genesis-pages.bin")
+(lispect-core::check-cons-transport "obj/lispect/genesis-pages.bin")
+(lispect-core::check-vector-transport "obj/lispect/genesis-pages.bin")
+(lispect-core::check-tls-transport "obj/lispect/genesis-pages.bin")
+```
+
+The allocation slow path records a pending GC on the target thread.
+FINISH-TARGET-ALLOCATION dispatches it after the pseudo-atomic sequence.
+The nursery collector follows explicit roots and TLS, updates references
+in promoted objects, and handles cycles and shared tails. The tests
+use fresh allocation states with an immutable loaded core. They cover
+conses, ordinary simple vectors and unboxed vectors. Active arenas,
+weak tables, pinned objects and native stack scanning require more work.
+Discard a test allocation state if transport signals an error.
+
+To diagnose a separately published suffix without committing a mixed
+heap, use a dedicated work-session request after loading the source
+record and entry tests. For example, with a committed prefix of 24 and
+a verified archive containing the next four targets, run these lines
+separately.
+
+```lisp
+(load "REPO/tests/sbcl-cold-trial.cl")
+(lispect-trial-suffix "ARCHIVE/obj/from-xc/" 25 28)
+(length (second *lispect-cold-continuation*))
+```
+
+Check for four TRIAL-COLD-LOAD lines and the TRIAL-ENTRIES result.
+The probe then signals `Discard trial heap after checks` to trigger
+SESSION-ROLLBACK. The next request must still return 24. Any earlier
+failure invalidates the trial. Never add trial inputs to serial receipts.
+
+The host cache for this probe is under obj/lispect/host. The original
+make-genesis-2.lisp requires the full cross compiler, complete target
+object list and generated layout and TLS descriptions before it can emit
+a bootable core. This probe checks the real source name, table reference
+and creation date at the start of the object. It also runs LOAD-FASL-GROUP
+up to the original FOP-NOTE-PARTIAL-SOURCE-INFO handler and verifies
+the resulting DEBUG-SOURCE against the source path and modification date.
+The observer temporarily replaces a dispatch table entry in the private
+single-threaded host and restores it on exit. Assembler objects have
+a different prefix and are rejected before dispatch. This check does
+not execute target code or count a complete FASL load.
+
+### Native Genesis groups
+
+Use an absolute path to a private configured tree and a current CL
+image with the packed stream services. This probe reads the upstream
+files and writes to a temporary directory. No image build is involved.
+
+```sh
+sh tests/sbcl-host-walks.sh "$tree" "$image" "$lispect"
+sh tests/sbcl-genesis-bigvec.sh "$tree" "$image" "$lispect"
+```
+
+Set `SBCL_ARM64_TARGET_OBJECT` to a completed target object to exercise
+the original FASL header checks against the configured version and
+target features. Set `SBCL_ARM64_SESSION=1` for interactive edits.
+The session loads the group once. At SESSION-READY run, for example,
+`(assert (load "intern-check.cl"))`. The default command tests
+COMPILE-FILE and persistent loading across processes.
+
+The selectors in `compiler/sbcl/arm64-genesis-*.lisp-expr` are read by
+the Lispect extractor. Each selected form retains the original text.
+The host package setup is private to this probe. The cross reader gets
+the target features from the upstream loader and shared.lisp.
+
+| Selector | Sources and scope |
+|---|---|
+| reader, vm | shebang.lisp, ARM64 and generic parms, early-vm, disassem and cross-float. Host and target features, page sizes, sign extension |
+| host, packages, package-ids | Early macros, declarations and package IDs. The EVAL-WHEN around shared reader labels stays intact |
+| bigvec, space | generic/genesis.lisp, early-objdef and utils. Word access, page allocation, descriptors, vectors, number and symbol data, page tables |
+| hash | Package IDs and symbol hashes using the full upstream string-hash.lisp |
+| dsd, slots, wired | Slot metadata, tagged and raw fields, keyword interning, TLS assignment and function cells. Slot names come from the actual package structure for an isolated fixture |
+| header | load.lisp, cross-io, cross-misc and misc. FASL metadata only |
+
+These tests also load the complete tools-for-build/corefile.lisp.
+They do not qualify as a full Genesis pass. Use the real structure
+descriptions, target FASLs and runtime symbols for the complete build.
+
+### Measuring ARM64 host object reads
+
+Run `make benchmark-sbcl-arm64-read SBCL_ARM64_TREE="$copy"` against
+the configured tree with its original host objects. The benchmark reads
+`main.lpc`, `debug.lpc` and `arm64/arith.lpc`. It reports the record count
+and nanoseconds spent reading bytes, checking the seal and package header,
+and decoding the graph. It stops before package installation, native linking
+or execution. Use the group's `PREFIX-TIME` to measure actual host replay.
+
+Rebuild the driver and CL image together when changing private services.
+The Darwin ARM64 host reads blocks directly, uses the system file timestamp
+and calls CommonCrypto on the original lowercase hex representation of
+the LPCF2 payload. The package and graph readers share one verified buffer.
+Existing saved objects keep the same wire format. The standalone inspector
+still runs outside this image and checks the same seals independently.
+
+### Refreshing cached definitions
+
+Older host objects also have ordinary CALLs for PPRINT-LOGICAL-BLOCK.
+After generating the order, inspect the saved compiler pools with
+`make sbcl-arm64-refresh SBCL_ARM64_TREE="$tree"`. This validates the
+checksums of candidate objects and reads their graphs without linking.
+Only calls owned by named functions produce an entry. The check stops
+on an unresolved site. The [saved selection](../compiler/sbcl/arm64-checkpoint-refresh.lisp-expr)
+lists the original package and function, with object record IDs in comments.
+
+Repeated `sbcl-arm64-refresh` runs reuse the selection in `SBCL_WORK`.
+The Lispect reader lists every host object in stem order, including those
+without matches. The `.objects` and `.inputs` files beside the selection
+record the paths and local filesystem metadata. A change to the order,
+scanner, executable, objects or selection triggers a new scan. This cache
+assumes a local filesystem with nanosecond change times. For an unconditional
+scan, run `sh tools/sbcl-call-sites.sh "$tree" "$work/arm64-stems.lisp-expr" "$PWD/target/arm64/lispect" pprint-logical-block`
+with `work` set to the same build directory. Run `sh tests/sbcl-refresh.sh`
+to check reuse, output repair and invalidation after object replacement.
+The current 208-object checkpoint requires eight definitions in three files.
+
+For a different checkpoint, use the generated selection when preparing
+the private retry adapter. The source spans are extracted at preparation
+time. This writes only under `obj/lispect/` and leaves cached FASLs intact.
+
+```sh
+SBCL_ARM64_REFRESH=target/sbcl-port/arm64-checkpoint-refresh.lisp-expr \
+  sh tools/sbcl-direct.sh "$tree" "$image" "$PWD/target/arm64/lispect" prepare 0
+```
+
+The saved SB-C definitions can still expand a SETF place at run time.
+The [host macro adapter](../compiler/sbcl/arm64-host-macros.cl) resolves
+the four DEFATTR macros in their original package and compiles both
+operations from upstream GET-SETF-EXPANSION. Newly compiled functions
+use SX-SETF directly. For the older host only, defining
+`cl-user::*lispect-legacy-host*` as true in the adapter also restores
+the inherited NODE readers and prepares the original compound types in
+the SBCL cross-compiler cache. Neither operation changes the target input.
+
+The [IR1 call groups](../compiler/sbcl/arm64-ir1-inline.cl) are
+compiled from the function bodies retained by the host image. The
+adapter accepts fixed arity and the selected literal keyword shape.
+It keeps recursive entries as calls. The [LOOP adapter](../compiler/sbcl/arm64-host-loop.cl)
+uses the LOOP-STANDARD-EXPANSION already loaded at host entry 205.
+The six selected host functions use closed conditional LOOP clauses.
+Helper expanders come from the cross-compiler's function information.
+The MIT and Symbolics notices and permissions are in
+[COPYING](../compiler/sbcl/COPYING). The [early dependencies](../compiler/sbcl/arm64-prereqs.lisp-expr)
+include two functions that the LOOP expansion emits before seq.lisp's
+target turn. Only those source spans are included in the host refresh.
+
+[Direct source receipts](sbcl-arm64-receipts.tsv) list the entry used
+and the exact host image digest. Host LOAD and target compilation are
+separate roles. Count distinct paths in column two for source coverage.
+Target receipts require the serial ordinal, the final object output path
+and the elapsed-time line after TARGET-COMPILE-STEM returned. An OPEN
+of a temporary file alone is insufficient. To regenerate them after the order
+target, supply one image SHA-256 and log path per run in chronological
+order. A successful recheck supersedes any previous route for the same
+file. Retries and prefix cache hits do not add to this count.
+
+```sh
+make sbcl-arm64-receipts SBCL_ARM64_LOGS="$digest1 $log1 $digest2 $log2"
+```
+
+## Historical repository-wide inventory
 
 The [source map](sbcl-port-map.tsv) records one module per tracked source
 file in the repository root, `src/`, `tools-for-build/` and `contrib/`.
@@ -26,10 +526,10 @@ Lisp source on the image does not establish a source port.
 
 | File classification | Count |
 |---|---:|
-| 移植済み | 8 |
-| 部分移植 | 59 |
-| Lispect固有実装 | 8 |
-| 未移植 | 1,167 |
+| 移植済み | 30 |
+| 部分移植 | 191 |
+| Lispect固有実装 | 6 |
+| 未移植 | 1,015 |
 
 Use `make check-sbcl-map` to compare the published map and license
 notices with the pinned checkout. It checks file coverage and references.
@@ -48,6 +548,55 @@ focused command covering the changed function and its immediate caller.
 | Reader and math journal | `make test-sbcl-unit-reader`, `make test-sbcl-unit-journal` or `make test-sbcl-unit-memo` |
 | Early list and type helpers | `make test-sbcl-unit-list`, `make test-sbcl-unit-type-fold` or `make test-sbcl-unit-type-macros` |
 | Function names and cyclic trees | `make test-sbcl-unit-names` or `make test-sbcl-unit-tree` |
+| Body parsing and target type forms | `make test-sbcl-unit-parse-body` or `make test-sbcl-unit-defbangtype` |
+| Compiler information storage | `make test-sbcl-unit-packed-info`, `make test-sbcl-unit-globaldb`, `make test-sbcl-unit-info-store` or `make test-sbcl-unit-globaldb-forms` |
+| Backquote template expansion | `make test-sbcl-unit-backq` |
+| Constant form queries and macro expansion hooks | `make test-sbcl-unit-constantp` or `make test-sbcl-unit-macroexpand` |
+| Early list checks, symbols and package mapping | `make test-sbcl-unit-primordial` or `make test-sbcl-unit-uncross` |
+| Cold forms, diagnostics and saved slots | `make test-sbcl-unit-cold-init`, `make test-sbcl-unit-show` or `make test-sbcl-unit-load-form` |
+| Cross-host conditions and helper functions | `make test-sbcl-unit-cross-condition` or `make test-sbcl-unit-cross-misc` |
+| ARM64 register masks, primitive types and instruction constants | `make test-sbcl-unit-arm64-vm`, `make test-sbcl-unit-primitive-type` or `make test-sbcl-unit-arm64-immediate` |
+| Compiler policies and VOP operand declarations | `make test-sbcl-unit-policy` or `make test-sbcl-unit-vop-operands` |
+| VOP lifetimes, options and register plans | `make test-sbcl-unit-ref-ordering`, `make test-sbcl-unit-operand-parse`, `make test-sbcl-unit-meta-vmdef`, `make test-sbcl-unit-vop-records` or `make test-sbcl-unit-arm64-vop` |
+| Sparse sets, templates and load restrictions | `make test-sbcl-unit-sset`, `make test-sbcl-unit-fun-info` or `make test-sbcl-unit-load-costs` |
+| IR1 value and control edges, block splitting, deletion, constant branches | `make test-sbcl-unit-ir1-flow` or `make test-sbcl-unit-ir1-node` |
+| IR2 split blocks, loop priority, label resolution and delayed constants | `make test-sbcl-unit-ir2-flow` |
+| Static symbols, IR1 namespace cleanup, constant TN pool | `make test-sbcl-unit-static-syms`, `make test-sbcl-unit-ir1-namespace` or `make test-sbcl-unit-constant-tn` |
+| ARM64 call locations, overflow and SC+OFFSET debug fields | `make test-sbcl-unit-arg-location` |
+| Packed debug metadata and executable toplevel FASL encoding | `make test-sbcl-unit-debug-dump`, `make test-sbcl-unit-dump-code` and `make test-sbcl-unit-component` |
+| SBCL FASL compatibility header and data-only object groups | `make test-sbcl-unit-fasl-header`, `make test-sbcl-unit-fop-stack` and `make test-sbcl-unit-literal-group` |
+| FOP 17, cold entries, boxed header, serial and trailer resizing | `make test-sbcl-unit-code-fop`, `make test-sbcl-unit-code-stack` or `make test-sbcl-unit-component` |
+| Jump table prefix, label relocation, fixup payloads and card table positions | `make test-sbcl-unit-code-fixups` and `make test-sbcl-unit-entry-segment` |
+| Character representation, instruction selection, MOVE insertion | `make test-sbcl-unit-char-vop`, `make test-sbcl-unit-backend` or `make test-sbcl-unit-coerce-operands` |
+| Literal pool loads and multiple return words | `make test-sbcl-unit-arm64-constant` and `make test-sbcl-unit-arm64-return` |
+| Unknown values across edges, stack cleanup and ARM64 stack instructions | `make test-sbcl-unit-stack` and `make test-sbcl-unit-arm64-values` |
+| Global variable kinds, inline policy bits and function lookup | `make test-sbcl-unit-global-var` and `make test-sbcl-unit-ir1-convert` |
+| Toplevel form, lexical binding graph, QUOTE, PROGN, IF and joins | `make test-sbcl-unit-ir1-lambda` and `make test-sbcl-unit-ir1-convert` |
+| One fixnum literal from IR1 conversion to ARM64 assembly using isolated host dependencies | `make test-sbcl-unit-component` |
+| Copy propagation across writes, dead blocks, no-op moves, branch chains | `make test-sbcl-unit-copyprop` and `make test-sbcl-unit-ir2-opt` |
+| Greedy register placement, stack overflow locations and SUB code generation | `make test-sbcl-unit-pack` and `make test-sbcl-unit-pack-vop` |
+| Lifetime propagation, live-through conflicts, splitting and alias merging | `make test-sbcl-unit-life` |
+| TN costs, alias liveness and constant ordering | `make test-sbcl-unit-represent` and `make test-sbcl-unit-constant-tn` |
+| Inherited IR1 accessors, specialized vector printing and #A input | `make test-sbcl-unit-ir1-accessors` or `make test-sbcl-unit-print-vector` |
+| Entry metadata, frame, header patching and final assembly trailer | `make test-sbcl-unit-entry`, `make test-sbcl-unit-arm64-entry` or `make test-sbcl-unit-entry-segment` |
+| ARM64 IF targets, compare instructions and return words | `make test-sbcl-unit-ir2-branch` |
+| LTN first pass, receiver list, block labels and IR2 numbering | `make test-sbcl-unit-block-walk` |
+| Fixed, standard and unboxed return conventions | `make test-sbcl-unit-return-info` |
+| Tagged VOP selection, residual graph and GTN captures | `make test-sbcl-unit-select-tagging`, `make test-sbcl-unit-tag-net` or `make test-sbcl-unit-gtn` |
+| Lexical environments, entry reachability, DFO, dominators and loops | `make test-sbcl-unit-ir1-functional` and `make test-sbcl-unit-dfo` |
+| LTN policies, optional results and tagged alternatives | `make test-sbcl-unit-ltn-select` |
+| Allocated NEG template from IR1 combination to ARM64 bytes | `make test-sbcl-unit-ir2-call` |
+| IR2 result movement, template arguments, ARM64 MOVE instructions | `make test-sbcl-unit-ir2tran`, `make test-sbcl-unit-ir2-template` or `make test-sbcl-unit-arm64-move` |
+| Label use, section splicing and IR2 block emission | `make test-sbcl-unit-section`, `make test-sbcl-unit-label-branch` or `make test-sbcl-unit-codegen` |
+| Chooser shrinking, delayed patches and segment compaction | `make test-sbcl-unit-segment` or `make test-sbcl-unit-assembly-trailer` |
+| ARM64 register formats and segment emission | `make test-sbcl-unit-arm64-register`, `make test-sbcl-unit-assem` or `make test-sbcl-unit-arm64-format` |
+| TN references, temporary encoding, targeting and VOP list updates | `make test-sbcl-unit-tn` or `make test-sbcl-unit-ir2-block` |
+| VOP queries and backend table construction | `make test-sbcl-unit-vop-existsp` or `make test-sbcl-unit-backend` |
+| ARM64 widths and modular arithmetic | `make test-sbcl-unit-early-vm` or `make test-sbcl-unit-cross-modular` |
+| Signed limb shifts, cross-byte specifiers and bit vector operations | `make test-sbcl-unit-bignum-bits`, `make test-sbcl-unit-cross-byte` or `make test-sbcl-unit-bit-bash` |
+| Cross-host byte I/O | `make test-sbcl-unit-cross-io` |
+| MT19937 state initialization and structure layout | `make test-sbcl-unit-random-state` or `make test-sbcl-unit-random-layout` |
+| Random samples and chunk ordering | `make test-sbcl-unit-random-integer` or `make test-sbcl-unit-random-float` |
 | Numeric intervals, NaN and complex component types | `make test-sbcl-unit-numeric-type` |
 | ARM64 structure field offsets and signed layout bitmaps | `make test-sbcl-unit-raw-layout` |
 | Structure storage, inheritance, copying, #S arguments and circular references | `make test-sbcl-unit-raw-slots` |
@@ -156,6 +705,11 @@ constructor and compiler changes still need integration verification.
 | `cross-char.lisp`, `target-char.lisp` | [Host ASCII](../compiler/sbcl/cross-char.lisp) and [target case ordering](../compiler/sbcl/characters.lisp) have separate entry points. |
 | `string-hash.lisp`, `cross-sxhash.lisp`, `target-sxhash.lisp` | [Word and character-code hashes](../compiler/sbcl/sxhash.lisp) and [image entry points](../compiler/sbcl/hash-api.lisp). Public SXHASH uses four cons levels. The image's EQUAL table still uses eight for Unicode record keys. |
 | `reader.lisp`, `cross-float-reader.lisp`, `cross-float.lisp` | [Reader](../compiler/cl-reader.lisp), [target conversion](../compiler/sbcl/cross-float-reader.lisp), [exact host calculations](../compiler/sbcl/cross-float.lisp) and [in-memory memoization](../compiler/sbcl/cross-api.lisp). The math journal reader and package cleanup still need an image-level check. |
+| `generic/late-objdef.lisp`, `generic/pinned-objects.lisp`, `gencgc.c` | [GC dispatch tables](../compiler/sbcl/gc-tables.lisp) from `--gc-tables SRC`. [Explicit pins](../runtime/sbcl/pinning.lisp) keep a backing allocation while scanning only the pinned objects. A retained allocation can exceed the size of the pinned payload. The word-model test does not exercise a live collector. |
+| `type-class.lisp`, `generic/vm-type.lisp` | [Numeric aspects and union membership](../compiler/sbcl/type-class.lisp), [integer representation and array type grouping](../compiler/sbcl/vm-type.lisp). The cold type parser and type interning are still partial. |
+| `generic/{objdef,vm-macs,vm-ir2tran}.lisp` | [Primitive objects](../compiler/sbcl/primitive-object-port.lisp) from `--primitive-objects SRC` feed [IR2 slot access](../compiler/sbcl/vm-ir2tran.lisp) and [allocation](../compiler/sbcl/vm-allocation-api.lisp). [Vector operations](../compiler/sbcl/arm64-vector-api.lisp) use `--arm64-array SRC`. |
+| `generic/{interr,type-error,layout-ids}.lisp` | [Internal errors](../compiler/sbcl/arm64-error-port.lisp) from `--arm64-errors SRC` supply BRK operands. [Layout numbering](../compiler/sbcl/layout-ids.lisp) from `--layout-ids SRC` keeps signed popular IDs separate from the general and condition counters. |
+| `generic/type-vops.lisp`, `type-vop-macros.lisp`, `arm64/type-vops.lisp` | [Lispect converter](../compiler/sbcl/arm64-type-port.lisp) with `--arm64-types SRC` resolves 67 target predicates and the [SAETP table](../compiler/sbcl/vm-array.lisp). [ARM64 tests](../compiler/sbcl/arm64-types.lisp) distinguish immediate values, pointer families and guarded header loads. The [bit-branch chooser](../compiler/sbcl/arm64-test-branch.lisp) uses a short form when the label fits. |
 | `array.lisp`, `generic/vm-array.lisp` | [Bounds, shape comparison, row-major indexing and numeric element widths](../compiler/sbcl/array.lisp). The [array bridge](../compiler/sbcl/packed-array.lisp) roots a single numeric data vector. Displaced arrays use the original data and an element offset. |
 | `early-extensions.lisp`, `function-names.lisp` | [Early predicates and type combinators](../compiler/sbcl/early-extensions.lisp), [name checks](../compiler/sbcl/function-names.lisp) and [macro expansion](../compiler/sbcl/early-api.lisp). Custom names still need compiler linkage. |
 
@@ -210,6 +764,14 @@ checks for the Lispect backend. The converter also reads the early
 constants and the cardinal and ordinal tables from `target-format.lisp`.
 The backend implements the translations in Lispect. The full SBCL
 optimization pipeline and machine backends remain unported.
+
+The [ARM64 entry adapter](../compiler/sbcl/arm64-entry-abi.lisp) currently
+accepts closed functions with no parameters and one immediate fixnum
+result. The component probe starts with a literal, runs the ported
+compiler passes, writes a FASL group, verifies its complete executable leaf, calls it with a
+two-word control frame, then converts X10 to a Lispect value. Its type
+table and host callbacks are isolated test dependencies. The live image
+still needs a direct COMPILE and FUNCALL check after a future rebuild.
 
 The [native component layer](../compiler/sbcl/native.lisp) compiles source,
 `eval`, macro expansions and lambda bodies in the image. It partitions
@@ -576,3 +1138,46 @@ Full Unicode name dictionaries remain outstanding.
 The native image, GC, FASL reload, complete reader dispatch and macro
 registration have not been exercised with these changes. The bootstrap
 counts above describe the earlier checkpoint.
+
+### Integer, random and cross-host functions
+
+The Darwin ARM64 target has 63 signed fixnum bits and 62 positive
+fixnum bits. The converter and the checked-in %LDB definition use the
+latter for the fast extraction limit. The bignum routines read across
+Lispect's 29-bit limbs with sign extension. The bit-vector routines
+operate on bounded 64-bit words and handle overlapping REPLACE ranges.
+
+RANDOM-STATE has one read-only slot containing a mutable 627-element
+UB32 vector. MAKE-RANDOM-STATE copies the vector, while COPY-STRUCTURE
+shares it. The MT19937 port uses the first three words for the twist
+constants and cursor. The remaining 624 words hold the generator state.
+The focused references use SBCL 2.6.11, including the two samples across
+the first state update, integer bounds through 162 bits, and single and
+double float result bits. The tests use isolated vector operations.
+Fresh seeds use eight OS words via the existing Darwin entropy input.
+If that input fails, the current port signals an error. SBCL's time and
+process ID fallback remains unported.
+
+The cross-byte port includes the two compiler macros and both five-value
+SETF expansions. The modular operations use the ARM64 versions declared in
+arith.lisp. The cross-host stream unit checks lexical byte-reader expansion
+and little-endian byte output. Live package registration, compiler hooks,
+the image heap, FASL persistence and bootstrap stages have not been tested
+with this source revision. The module totals count source coverage only.
+
+### Cold forms and macro expansion
+
+The backquote port distinguishes ordinary, destructive and non-destructive
+commas. It preserves dotted tails, folds a literal suffix and translates
+the remaining template into forms for the native compiler. The image
+registers the two-slot COMMA layout. Its loader checks the saved field
+names and the comma kind. The existing FASL graph still carries references
+to the expression, including references shared with other constants.
+
+The constant probe uses a subset of SBCL's FOLDABLE attributes. For
+example, SBCL 2.6.11 recognizes `(+ 1 2)` as constant, rejects a call that
+signals division by zero and preserves both values of `(floor 7 3)`.
+The image fixture now checks both positive and negative cases.
+The macro hook and constant units use small test dispatchers. They do
+not exercise the whole compiler. The isolated /SHOW, saved-slot and
+cold-form checks do not reconfirm the stage 4 checkpoint.

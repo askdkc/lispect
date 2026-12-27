@@ -1,0 +1,20 @@
+(define-modify-macro add-scaled (n &optional (factor 2)) add-product)
+(defun add-product (old n factor) (+ old (* n factor)))
+(define-modify-macro add-many (&rest numbers) +)
+(let ((v (vector 3 10)) (events nil))
+  (assert (= 13 (add-scaled (aref v (progn (push :index events) 0))
+                            (progn (push :arg events) 5))))
+  (assert (equal events '(:arg :index)))
+  (assert (= 22 (add-scaled (aref v 1) 3 4)))
+  (assert (= 19 (add-many (aref v 0) 1 2 3)))
+  (assert (equalp v #(19 22))))
+(let ((n 0))
+  (assert (= (add-many n 1 2 3) 6))
+  (assert (= n 6)))
+(assert (handler-case
+            (progn (macroexpand-1 '(define-modify-macro bad (&key k) +)) nil)
+          (error () t)))
+(assert (handler-case
+            (progn (macroexpand-1 '(define-modify-macro 42 (x) +)) nil)
+          (error () t)))
+t

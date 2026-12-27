@@ -1,0 +1,118 @@
+; SBCL 2.6.11 src/compiler/assem.lisp segment relaxation and finalization.
+; CMUCL public domain, Carnegie Mellon University. See COPYING and CREDITS.
+; Filler consumes physical bytes only. Keep the original offsets until
+; all label positions and delayed patches have been resolved.
+(defun sg-adjust ((seg node) (note node)) unit
+  (let ((bits (pos (at note 4))) (posn (pos (at note 2))))
+    (when (< bits (pos (at seg 9)))
+      (let ((delta (logand (- posn (pos (at seg 11))) (- (shl 1 bits) 1))))
+        (set-at! seg 9 (iv-num bits)) (set-at! seg 11 (iv-num (- posn delta)))))))
+(defun sg-reserve ((s node) (seg node) (note node)) node
+  (as-note s seg note)
+  (as-bytes s seg (pos (at note 3)) 0 true)
+  (when (and (ci-ok s) (= (get note 0) "sb-assem::chooser")) (sg-adjust seg note))
+  (node "values"))
+(defun sg-filler ((s node) (seg node) (n i64)) unit
+  (when (> n 0)
+    (let ((last (ci-car (at seg 8))) (index (pos (at seg 5))))
+      (if (and (not (ci-null last)) (= (get last 0) "sb-assem::filler")
+               (= (+ (pos (at last 1)) (pos (at last 3))) index))
+        (set-at! last 3 (iv-num (+ (pos (at last 3)) n)))
+        (let ((f (tn-record "sb-assem::filler" 3)))
+          (set-at! f 3 (iv-num n)) (as-note s seg f) (progn0)))
+      (as-index s seg (+ index n)))))
+(defun sg-append ((seg node) (note node)) unit
+  (let ((last (at seg 8)) (cell (ci-one note)))
+    (if (ci-null last) (set-at! seg 6 cell) (set-at! last 1 cell))
+    (set-at! seg 8 cell)))
+(defun sg-detach ((s node) (seg node)) node
+  (let ((items (ci-pack s (at seg 6))))
+    (set-at! seg 6 (ci-nil)) (set-at! seg 8 (ci-nil)) items))
+(defun sg-seek ((seg node) (note node)) unit
+  (set-at! seg 4 (at note 2)) (set-at! seg 5 (at note 1)))
+(defun sg-shrink ((s node) (seg node) (note node) (delta i64)
+                  (choose (fn (node node i64) bool))) i64
+  (let* ((size0 (pos (at note 3))) (start (pos (at note 1)))
+         (ok (funcall choose seg note delta)) (written (- (pos (at seg 5)) start))
+         (slack (- size0 written)))
+    (cond ((not (ci-ok s)) 0)
+          ((not ok)
+           (if (/= written 0) (progn (ci-error s "error" "declined chooser emitted bytes") (progn0))
+             (progn (sg-append seg note) (sg-adjust seg note))) 0)
+          ((or (< written 0) (< slack 0) (/= (logand slack (- (shl 1 (pos (at note 4))) 1)) 0))
+           (ci-error s "error" "invalid chooser size or alignment") 0)
+          (else (sg-filler s seg slack) slack))))
+(defun sg-padding ((s node) (seg node) (note node) (final bool)) i64
+  (let ((old (pos (at note 4))) (bits (pos (at note 3))) (posn (pos (at note 2))))
+    (if final
+      (let ((keep (logand (- posn) (- (shl 1 bits) 1))))
+        (if (> keep old) (progn (ci-error s "error" "alignment grew during finalization") 0)
+          (progn (as-index s seg (+ (pos (at note 1)) keep))
+                 (set-at! seg 4 (iv-num (+ posn keep)))
+                 (sg-filler s seg (- old keep)) (- old keep))))
+      (if (= old 0) (progn (sg-append seg note) 0)
+        (let* ((start (pos (at note 1)))
+               (ignored (as-align s seg bits (pos (at note 5))))
+               (removed (- old (- (pos (at seg 5)) start))))
+          (if (< removed 0) (progn (ci-error s "error" "alignment requires additional space") 0)
+            (progn (sg-filler s seg removed) removed)))))))
+(defun sg-pass ((s node) (seg node) (final bool) (choose (fn (node node i64) bool))) i64
+  (let ((items (sg-detach s seg)) (position (at seg 4)) (index (at seg 5)) (delta (iv-num 0)))
+    (set-at! seg 9 (iv-num 5)) (set-at! seg 11 (iv-num 0))
+    (each items (lambda ((note node)) unit
+      (when (ci-ok s)
+        (set-at! note 2 (iv-num (- (pos (at note 2)) (pos delta))))
+        (sg-seek seg note)
+        (cond ((and (not final) (= (get note 0) "sb-assem::chooser"))
+               (move delta (+ (pos delta) (sg-shrink s seg note (pos delta) choose))))
+              ((= (get note 0) "sb-assem::alignment-note")
+               (move delta (+ (pos delta) (sg-padding s seg note final))))
+              (else (sg-append seg note))))))
+    (set-at! seg 4 position) (set-at! seg 5 index)
+    (set-at! seg 13 (iv-num (- (pos (at seg 13)) (pos delta))))
+    (pos delta)))
+(defun sg-patch ((s node) (seg node) (patch (fn (node node node) unit))) unit
+  (let ((notes (sg-detach s seg)) (position (at seg 4)) (index (at seg 5)))
+    (each notes (lambda ((note node)) unit
+      (when (ci-ok s)
+        (if (ci-has " sb-assem::back-patch sb-assem::chooser " (get note 0))
+          (let ((fn (at note (if (= (get note 0) "sb-assem::back-patch") 4 6))))
+            (sg-seek seg note)
+            (funcall patch seg fn (at note 2))
+            (when (/= (- (pos (at seg 5)) (pos (at note 1))) (pos (at note 3)))
+              (ci-error s "error" "incorrect assembly patch size") (progn0)))
+          (sg-append seg note)))))
+    (set-at! seg 4 position) (set-at! seg 5 index)))
+(defun sg-compact ((s node) (seg node)) node
+  (let* ((skew (pos (at seg 10))) (len (- (pos (at seg 13)) skew)) (end (pos (at seg 14)))
+         (src (sa-raw-data (at seg 1))) (from (iv-num skew)) (to (iv-num 0)))
+    (if (or (< len 0) (> len end) (> end (size src))) (ci-error s "error" "invalid segment length")
+      (let* ((v (as-buffer len)) (dst (sa-raw-data v))
+             (copy-until (lambda ((limit i64)) unit
+               (if (or (< limit (pos from)) (> limit end) (> (+ (pos to) (- limit (pos from))) len))
+                 (progn (ci-error s "error" "invalid segment filler") (progn0))
+                 (progn
+                   (fold (i (pos from) limit) (k 0)
+                     (sb-lane-set-raw dst (pos to) (sb-lane-get-raw src i))
+                     (move to (+ (pos to) 1)) 0) (progn0))))))
+        (each (ci-pack s (at seg 6)) (lambda ((note node)) unit
+          (cond ((= (get note 0) "sb-assem::filler")
+                 (funcall copy-until (pos (at note 1)))
+                 (move from (+ (pos (at note 1)) (pos (at note 3)))))
+                ((and (= (get note 0) "sb-assem::label") (> skew 0))
+                 (set-at! note 1 (iv-num (- (pos (at note 1)) skew)))
+                 (set-at! note 2 (iv-num (- (pos (at note 2)) skew))))
+                (else (progn0)))))
+        (when (ci-ok s) (funcall copy-until end))
+        (cond ((not (ci-ok s)) (ci-nil))
+              ((/= (pos to) len) (ci-error s "error" "incorrect compacted segment size"))
+              (else (set-at! seg 1 v) (set-at! seg 13 (iv-num len)) (set-at! seg 14 (iv-num len)) v))))))
+(defun sg-finalize ((s node) (seg node) (choose (fn (node node i64) bool)) (patch (fn (node node node) unit))) node
+  (set-at! seg 13 (at seg 4)) (set-at! seg 14 (at seg 5))
+  (let ((i (iv-num 0)) (changed (iv-num 1)))
+    (while (and (ci-ok s) (< (pos i) 5) (> (pos changed) 0))
+      (move changed (sg-pass s seg false choose)) (move i (+ (pos i) 1))))
+  (when (ci-ok s) (sg-pass s seg true choose) (progn0))
+  (when (ci-ok s) (sg-patch s seg patch))
+  (when (ci-ok s) (sg-compact s seg) (progn0))
+  (if (ci-ok s) seg (ci-nil)))

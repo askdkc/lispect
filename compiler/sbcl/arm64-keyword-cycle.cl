@@ -1,0 +1,33 @@
+; Flatten one edge of a recursive cycle by binding the supplied arguments
+; in source order. Only simple parameters with constant defaults qualify.
+; Used with SBCL src/compiler/ir1tran-lambda.lisp under the host package.
+(in-package "COMMON-LISP-USER")
+(defun lispect-keyword-inline-form (name fn actual)
+  (let* ((params (second fn)) (keys (position '&key params))
+         (names (subseq params 0 keys))
+         (slots (nthcdr (1+ keys) params))
+         (rest (nthcdr keys actual)) (bindings nil) (temps nil))
+    (assert (and (>= (length actual) keys) (evenp (length rest))
+                 (every #'symbolp names)))
+    (loop for p in names for a in actual do (push (list p a) bindings))
+    (loop for (k v) on rest by #'cddr do
+      (let ((p (find (symbol-name k) slots :key (lambda (spec) (symbol-name (if (consp spec) (car spec) spec))) :test #'string=)))
+        (assert (and p (keywordp k)))
+        (let ((var (if (consp p) (first p) p)))
+          (assert (not (assoc var bindings)))
+          (push (list var v) bindings))))
+    (dolist (spec slots)
+      (let ((var (if (consp spec) (first spec) spec)))
+        (unless (assoc var bindings)
+          (when (consp spec)
+            (assert (and (= (length spec) 2) (constantp (second spec)))))
+          (push (list var (if (consp spec) (second spec) nil)) bindings))))
+    (setq temps (nreverse bindings))
+    (lispect-inline-expansion name (mapcar #'first temps) (cddr fn) (mapcar #'second temps))))
+(defun lispect-inline-keyword-cycle (name)
+  (let ((fn (lispect-function-source name)))
+    (lispect-compile-host-function name
+      `(lambda ,(second fn)
+         (macrolet ((,name (&rest actual)
+                      (lispect-keyword-inline-form ',name ',fn actual)))
+           ,@(cddr fn))))))

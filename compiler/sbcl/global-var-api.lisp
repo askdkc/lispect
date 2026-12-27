@@ -1,0 +1,86 @@
+; SBCL 2.6.11 src/compiler/{node,ir1tran,globaldb}.lisp.
+; CMUCL, Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun gv-install ((s node)) unit
+  (ir-class s "global-var" "global-var-" "sb-c::basic-var" "" " ")
+  (ir-class s "defined-fun" "defined-fun-" "sb-c::global-var" "inline-expansion functional" " ")
+  (xm-private s "sb-c" "global-var" "global-var-p defined-fun-p global-var-kind make-global-var make-defined-fun
+    find-global-fun find-free-fun find-free-var find-lexically-apparent-fun fun-locally-defined-p"))
+; Read the pinned priority slots even before the ordinary DEFINE-INFO-TYPE
+; forms have run. Missing metadata and a stored NIL are distinct.
+(defun gv-info ((s node) (name node) (id i64) (fallback node)) node
+  (let* ((types (ci-var s "sb-impl::*info-types*")) (key (gd-key name)))
+    (if (and (= (tag types) "vector") (< id (size types)) (gd-entry? (at types id)))
+      (dl-primary (gd-read s name (iv-num id)))
+      (let ((v (gd-lookup s (gd-root s key) key (iv-num id))))
+        (if (found v) v fallback)))))
+(defun gv-function ((s node) (name node) (late bool) (inline0 bool)) node
+  (let* ((generic (ci-cl-symbol s "function"))
+         (where (gv-info s name 13 (ci-keyword s "assumed"))) (ty (gv-info s name 11 generic))
+         (mode (if inline0 (gv-info s name 10 (ci-nil)) (ci-nil)))
+         (data (if inline0 (gv-info s name 15 (ci-nil)) (ci-nil)))
+         (expansion (if (ir-kind? data "sb-c::inlining-data") (at data 2) (ci-nil)))
+         (kind (ci-keyword s "global-function")))
+    (if (or (dl-truth mode) (dl-truth expansion))
+      (let ((opts (add (two "args" name ty) where)))
+        (push! opts (ci-keyword s "inlinep")) (push! opts mode)
+        (push! opts (ci-keyword s "inline-expansion")) (push! opts expansion)
+        (gv-new s kind name where (if (and (= (ci-name mode) "notinline") (/= (ci-kw where) "declared")) generic ty)
+                (ci-yes) opts))
+      (gv-new s kind name where (if (or (= (ci-kw where) "declared") (not late)) ty generic)
+              (if late generic ty) (missing)))))
+(defun gv-free-fun ((s node) (name node) (errorp bool)) node
+  (let ((ns (in-current s)))
+    (if (not (ci-ok s)) (ci-nil)
+      (let* ((table (at ns 2)) (old (cf-hash-value s table name)))
+        (if (found old) old
+          (let ((kind (ci-kw (gv-info s name 5 (ci-nil)))))
+            (cond ((or (= kind "special-form") (sx-special? name)) (ci-bad s "special operator used as a function"))
+                  ((or (= kind "macro") (found (ce-function s (missing) name true)))
+                   (if errorp (ci-bad s "macro used as a function") (ci-keyword s "macro")))
+                  ((ci-null (dl-primary (se-valid-name s (missing) name))) (ci-type-error s "function name"))
+                  (else (cf-hash-set s table name (gv-function s name false true))))))))))
+(defun gv-apparent ((s node) (name node) (errorp bool)) node
+  (let ((v (gv-lexical s (ci-var s "sb-c::*lexenv*") name)))
+    (cond ((ci-null v) (gv-free-fun s name errorp))
+          ((and (cf-structure-instance? s v "sb-c::functional") (not (ci-null (at v 10)))) (at v 10))
+          ((cf-structure-instance? s v "sb-c::leaf") v)
+          (errorp (ci-bad s "lexical macro used as a function"))
+          (else (ci-keyword s "macro")))))
+(defun gv-free-var ((s node) (name node)) node
+  (let ((ns (in-current s)))
+    (cond ((not (ci-ok s)) (ci-nil))
+          ((not (dl-kind name "symbolp")) (ci-type-error s "variable name"))
+          (else
+           (let* ((table (at ns 1)) (old (cf-hash-value s table name)) (key (ci-key name)))
+             (if (and (found old) (/= (ci-kw old) "deprecated")) old
+               (let* ((constant (or (ci-keyword? name) (ci-null name) (= key "t")
+                                    (found (ci-get (at s 21) (cat "constant:" key)))))
+                      (default (ci-keyword s (if (found (ci-get (at s 12) key)) "special" "unknown")))
+                      (kind (if constant (ci-keyword s "constant") (gv-info s name 6 default)))
+                      (type (gv-info s name 26 (ci-yes)))
+                      (leaf
+                       (cond ((= (ci-kw kind) "constant")
+                              (let ((v (if (or (ci-keyword? name) (ci-null name) (= key "t")) name (ci-var s key))))
+                                (if (found v) (ir-constant v (cf-type-of s v) name) (ci-error s "unbound-variable" key))))
+                             ((= (ci-kw kind) "macro")
+                              (dl-pair (ci-intern (ci-package s "sb-c") "macro")
+                                (dl-pair (ci-cl-symbol s "the") (ci-two type (gv-info s name 24 (ci-nil))))))
+                             ((= (ci-kw kind) "alien") (ci-unsupported s "alien variable metadata"))
+                             (else (gv-new s kind name (gv-info s name 25 (ci-keyword s "assumed")) type (ci-yes) (missing))))))
+                 (if (ci-ok s) (cf-hash-set s table name leaf) (ci-nil)))))))))
+(defun gv-call ((s node) (op str) (args node) (n i64) (x node) (y node) (z node)) node
+  (cond ((and (= op "global-var-p") (= n 1)) (dl-bool (cf-structure-instance? s x "sb-c::global-var")))
+        ((and (= op "defined-fun-p") (= n 1)) (dl-bool (ir-kind? x "sb-c::defined-fun")))
+        ((and (= op "global-var-kind") (= n 1) (cf-structure-instance? s x "sb-c::global-var"))
+         (ci-keyword s (gv-kind (pos (at x 2)))))
+        ((and (= op "make-global-var") (>= n 2) (<= n 5))
+         (gv-new s x y (if (= n 2) (ci-keyword s "defined") z)
+                 (if (< n 4) (ci-yes) (at args 3)) (if (< n 5) (ci-yes) (at args 4)) (missing)))
+        ((and (= op "make-defined-fun") (sp-valid s args op 3 -1 "kind inline-expansion inlinep same-block-p functional"))
+         (gv-new s (ci-opt args 3 "kind" (ci-keyword s "global-function")) x z y (ci-yes) args))
+        ((and (= op "find-free-var") (= n 1)) (gv-free-var s x))
+        ((and (= op "find-global-fun") (= n 2)) (gv-function s x (dl-truth y) false))
+        ((and (= op "find-free-fun") (or (= n 2) (= n 3))) (gv-free-fun s x (or (= n 2) (dl-truth z))))
+        ((and (= op "find-lexically-apparent-fun") (or (= n 2) (= n 3))) (gv-apparent s x (or (= n 2) (dl-truth z))))
+        ((and (= op "fun-locally-defined-p") (= n 2)) (dl-bool (gv-local? s x y)))
+        (else (ci-bad s op))))

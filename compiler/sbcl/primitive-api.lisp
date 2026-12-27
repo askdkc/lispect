@@ -1,0 +1,63 @@
+; SBCL src/compiler/generic/primtype.lisp and meta-vmdef.lisp.
+; See COPYING and CREDITS. Register ARM64 primitive types by symbol.
+(defun vp-primitive-spec ((s node) (name str)) node
+  (let ((integers (ci-get (at s 21) "arm64-integer-primitives")))
+    (cond ((ci-has " catch-block unwind-block " name) (ci-nil))
+          ((begins name "simd-pack-") (ne-type s name))
+          ((ci-has " complex-single-float complex-double-float " name)
+           (ci-two (ci-cl-symbol s "complex") (ci-cl-symbol s (slice name 8 (bytes name)))))
+          (else
+           (fold (i 0 (size integers)) (v (vp-vm-name s name))
+             (let ((row (at integers i)))
+               (if (= name (get row 0))
+                 (dl-pair (ci-cl-symbol s "integer") (ci-two (sx-integer (at row 1)) (sx-integer (at row 2)))) v)))))))
+(defun vp-add-type ((s node) (table node) (row node)) unit
+  (let* ((name (get row 0)) (sym (vp-vm-name s name))
+         (ids (fold (i 1 (size row)) (xs (node "scs"))
+                (add xs (vp-ref s "sc-number-or-lose" (vp-vm-name s (get row i))))))
+         (value (two "struct" (node "sb-c::primitive-type") sym)))
+    (push! value (dl-suffix ids 0))
+    (push! value (vp-primitive-spec s name))
+    (cf-hash-set s table sym value) (progn0)))
+(defun vp-init-types ((s node)) unit
+  (let ((table (vp-hash s "*backend-primitive-type-names*")) (aliases (dl-box (ci-nil))))
+    (ci-put (at s 21) "arm64-integer-primitives" (vp-intervals))
+    (each (read-all "(t descriptor-reg) (positive-fixnum any-reg signed-reg unsigned-reg)
+      (unsigned-byte-63 signed-reg unsigned-reg descriptor-reg) (unsigned-byte-64 unsigned-reg descriptor-reg)
+      (fixnum any-reg signed-reg) (signed-byte-64 signed-reg descriptor-reg)
+      (signed-byte-128 descriptor-reg signed-128-reg) (character character-reg any-reg)
+      (function descriptor-reg) (list descriptor-reg) (instance descriptor-reg)
+      (funcallable-instance descriptor-reg) (integer descriptor-reg) (bignum descriptor-reg)
+      (ratio descriptor-reg) (complex descriptor-reg) (single-float single-reg descriptor-reg)
+      (double-float double-reg descriptor-reg) (complex-single-float complex-single-reg descriptor-reg)
+      (complex-double-float complex-double-reg descriptor-reg) (system-area-pointer sap-reg descriptor-reg)
+      (weak-pointer descriptor-reg) (catch-block catch-block) (unwind-block unwind-block)")
+      (lambda ((row node)) unit (vp-add-type s table row)))
+    (saetp-install s table)
+    (let ((pack (node "names")))
+      (each (s64-neon-types) (lambda ((row node)) unit
+        (vp-add-type s table row)
+        (push! pack (vp-vm-name s (get row 0)))))
+      (dl-store aliases (ci-one (dl-pair (vp-vm-name s "simd-pack") (dl-pair (ci-keyword s "or") (dl-suffix pack 0))))) (progn0))
+    (each (read-all "(tagged-num positive-fixnum fixnum)
+      (unsigned-num unsigned-byte-64 unsigned-byte-63 positive-fixnum)
+      (signed-num signed-byte-64 fixnum unsigned-byte-63 positive-fixnum)
+      (untagged-num signed-byte-64 unsigned-byte-64 unsigned-byte-63 fixnum positive-fixnum)")
+      (lambda ((row node)) unit
+        (let* ((args (fold (i 1 (size row)) (xs (node "names")) (add xs (vp-vm-name s (get row i)))))
+               (spec (dl-pair (ci-keyword s "or") (dl-suffix args 0))))
+          (dl-store aliases (dl-pair (dl-pair (vp-vm-name s (get row 0)) spec) (at aliases 0))) (progn0))))
+    (sv-special s (ci-intern (ci-package s "sb-c") "*backend-primitive-type-aliases*") (at aliases 0))))
+(defun vp-resolve ((s node) (spec node)) node
+  (let ((parser (ci-get (at s 1) "sb-kernel::specifier-type"))
+        (selector (ci-get (at s 1) "sb-c::primitive-type")))
+    (cond ((or (nt-union? spec) (wt-array? spec))
+           (vp-ref s "primitive-type-or-lose" (wt-primitive s spec)))
+          ((and (found parser) (found selector))
+      (let ((type (dl-primary (ce-call s (missing) parser (one "args" spec)))))
+        (dl-primary (ce-call s (missing) selector (one "args" type)))))
+          (else
+      (let* ((array-type (saetp-primitive s spec))
+             (name (if (found array-type) array-type
+                     (vp-vm-name s (get (vp-type (ci-get (at s 21) "arm64-integer-primitives") spec) 0)))))
+        (vp-ref s "primitive-type-or-lose" name))))))

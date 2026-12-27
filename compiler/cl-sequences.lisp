@@ -43,8 +43,16 @@
         (cq-reduce-range s e (ci-arg args 0) (cf-sequence s seq) (dx-tail args 2))
         (ci-wrong s "reduce" seq "sequence")))
     (ci-nil)))
+; The cold package loader searches lists of names with #'STRING=.
+; Only a resolved builtin can bypass dispatch. Symbol designators may
+; still refer to a local function, and key functions still run first.
 (defun cq-match ((s node) (e node) (test node) (a node) (b node) (inverse bool)) bool
-  (/= inverse (if (ci-null test) (ci-eql a b) (dl-truth (dl-primary (ce-call s e test (two "args" a b)))))))
+  (/= inverse
+      (cond ((ci-null test) (ci-eql a b))
+            ((and (= (tag test) "builtin") (= (get test 0) "string=")
+                  (= (tag a) "text") (= (tag b) "text"))
+             (and (ci-ok s) (= (get a 0) (get b 0))))
+            (else (dl-truth (dl-primary (ce-call s e test (two "args" a b))))))))
 (defun cq-output ((s node) (original node) (items node) (destructive bool)) node
   (cond
     ((ca-vector-view? original)
@@ -199,20 +207,37 @@
                       (fold (i 0 (size seq)) (unused 0)
                         (when (ci-null (at flags i)) (push! out (at seq i))) 0)
                       (cq-output s orig out false))))))))
+ ; SBCL src/code/seq.lisp MAP-INTO uses the destination's physical
+; capacity, but the active length of every source. Bind source lengths
+; before changing a fill pointer, including when the destination is a source.
+(defun cq-map-capacity ((s node) (target node)) i64
+  (cond ((ca-vector-view? target) (ca-total target))
+        ((sh-pointer? target) (size (at target 1)))
+        (else (size (cf-sequence s target)))))
 (defun cq-map ((s node) (env node) (op str) (args node)) node
-  (let* ((target (ci-arg args 0)) (kind (ci-name target)) (into (= op "map-into"))
-         (fn (ci-arg args 1)) (seqs (fold (i 2 (size args)) (v (node "")) (add v (cf-sequence s (at args i)))))
-         (n (fold (i 0 (size seqs)) (len (if into (size (cf-sequence s target)) 1000000)) (dt-min len (size (at seqs i)))))
-         (out (if into (copy (cf-sequence s target)) (node "vector"))))
-    (when (and (not into) (= (size seqs) 0)) (ci-bad s op) (progn0))
-    (let ((i (iv-num 0)))
-      (while (and (< (pos i) n) (ci-budget s))
-        (let* ((vs (fold (j 0 (size seqs)) (items (node "args")) (add items (at (at seqs j) (pos i)))))
-               (v (dl-primary (ce-call s env fn vs))))
-          (if into (set-at! out (pos i) v) (push! out v))
-          (move i (+ 1 (pos i))))))
-    (cond ((not (ci-ok s)) (ci-nil)) (into (cq-output s target out true))
-          ((ci-null target) (ci-nil)) (else (ca-convert s kind out)))))
+  (let* ((target (ci-arg args 0)) (into (= op "map-into")) (fn (ci-arg args 1)))
+    (cond ((< (size args) (if into 2 3)) (ci-bad s op))
+          ((and into (not (cf-type s target (node "sequence")))) (ci-wrong s op target "sequence"))
+          (else
+           (let* ((seqs (fold (i 2 (size args)) (v (node "inputs")) (add v (cf-sequence s (at args i)))))
+                  (limit (if into (cq-map-capacity s target) (size (at seqs 0))))
+                  (n (fold (i 0 (size seqs)) (len limit) (dt-min len (size (at seqs i)))))
+                  (discard (and (not into) (ci-null target)))
+                  (dest (if (or into discard) target (cq-make s target (iv-num n) (missing))))
+                  (listp (dl-kind dest "listp")) (tail (dl-box dest)) (index (iv-num 0)))
+             (while (and (< (pos index) n) (ci-budget s))
+               (let* ((i (pos index))
+                      (vs (fold (j 0 (size seqs)) (items (node "args")) (add items (at (at seqs j) i))))
+                      (v (dl-primary (ce-call s env fn vs))))
+                 (when (and (ci-ok s) (not discard))
+                   (if listp (progn (set-at! (at tail 0) 0 v) (ci-next tail))
+                     (progn (ca-linear-write s dest (iv-num i) v) (progn0))))
+                 (move index (+ 1 i))))
+             (when (and into (ci-ok s))
+               (cond ((ca-view-fill? dest) (ca-view-set-fill s dest (iv-num n)) (progn0))
+                     ((sh-pointer? dest) (sh-fill s dest (iv-num n)) (progn0))
+                     (else (progn0))))
+             dest)))))
 (defun cq-package ((s node) (op str) (x node) (y node)) node
   (let* ((pkg (if (= (tag x) "pkg") x (ci-package s (ci-name x)))) (out (node "args")) (target (if (ci-null y) (ci-var s "*package*") (ci-package s (ci-name y)))))
     (cond
@@ -303,6 +328,14 @@
   (let ((resolved (cf-resolve-defined-type s type "recursive type expansion limit")))
     (if (ci-ok s) (cq-make-expanded s resolved n initial) (ci-nil))))
 (defun cq-make-expanded ((s node) (type node) (n node) (initial node)) node
+  (cq-build-sequence s type n initial (missing)))
+; MERGE and CONCATENATE have already collected the elements. Share
+; MAKE-SEQUENCE's type expansion, length checks and storage selection.
+(defun cq-from-items ((s node) (type node) (items node)) node
+  (let ((resolved (cf-resolve-defined-type s type "recursive type expansion limit")))
+    (if (ci-ok s) (cq-build-sequence s resolved (iv-num (size items)) (missing) items)
+      (ci-nil))))
+(defun cq-build-sequence ((s node) (type node) (n node) (initial node) (items node)) node
   (let* ((name (cq-result-type-name type))
          (required (cq-fixed-length type name))
          (elem (if (and (ci-pair type) (ci-pair (ci-cdr type))) (ca-element-kind s (ci-first type 1)) "t"))
@@ -313,16 +346,16 @@
          (init (if (found initial) initial (cond ((sa-numeric-kind? kind) (sa-numeric-zero kind)) ((= kind "bit") (iv-num 0))
                   ((or (= kind "character") (= kind "base-char")) (one "char" (node " "))) (else (ci-nil))))))
     (cond ((not (cq-result-type? type)) (cq-invalid-result-type s type))
-          ((and (= (tag type) "class") (= name "string")) (ci-bad s "ambiguous sequence class"))
           ((or (not (integer? (tag n))) (< (pos n) 0) (>= (pos n) (ca-size-limit)))
            (cq-make-type-error s n (dl-pair (ci-cl-symbol s "integer") (ci-two (iv-num 0) (iv-num (- (ca-size-limit) 1))))))
           ((and (found required) (dl-number? required) (not (ci-eql required n))) (cq-length-condition s n required))
           ((and (= name "cons") (= (pos n) 0))
            (cq-make-type-error s n (ci-two (ci-cl-symbol s "integer") (iv-num 1))))
           ((and (= name "null") (/= (pos n) 0)) (cq-length-condition s n (iv-num 0)))
-          ((or (= name "list") (= name "cons") (= name "null")) (dl-make-list n init))
+          ((or (= name "list") (= name "cons") (= name "null"))
+           (if (found items) (dl-suffix items 0) (dl-make-list n init)))
           ((ci-has " array simple-array string base-string simple-string simple-base-string vector bit-vector simple-vector simple-bit-vector " name)
-           (let ((v (ca-convert s kind (dl-make-vector n init))))
+           (let ((v (ca-convert s kind (if (found items) items (dl-make-vector n init)))))
              (if (and (ci-ok s) (ci-pair type) (not (cf-type s v type))) (cq-make-type-error s v type) v)))
           (else (cq-invalid-result-type s type)))))
 (defun cq-merge ((s node) (env node) (args node)) node
@@ -337,10 +370,7 @@
                   (two "args" (cq-key s env key (at right (pos j))) (cq-key s env key (at left (pos i)))))))))
         (progn (push! out (at right (pos j))) (move j (+ 1 (pos j))))
         (progn (push! out (at left (pos i))) (move i (+ 1 (pos i))))))
-    (let* ((name (ci-name (if (ci-pair type) (ci-car type) type)))
-           (kind (if (and (= name "vector") (ci-pair type)) (ci-name (ci-first type 1)) name))
-           (v (ca-convert s kind out)))
-      (if (cf-type s v type) v (ci-type-error s "merge result type")))))
+    (cq-from-items s type out)))
 (defun cq-adjust-fill ((s node) (a node) (opts node)) node
   (let ((fill (ci-opt opts 0 "fill-pointer" (ci-nil))))
     (if (ci-null fill)

@@ -1,0 +1,2 @@
+(tools-for-build/editcore.lisp lispect-core read-core-header
+ (defmacro do-core-header-entry) (defmacro do-directory-entry))

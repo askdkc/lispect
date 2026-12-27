@@ -1,8 +1,8 @@
 ; Portable parts of SBCL 2.6.11 GENCGC (src/runtime/gc-common.c
 ; trans_list, scav_list_pointer and the boxed-vector transport path).
 ; See compiler/sbcl/COPYING. This backend has exact Lispect stack maps,
-; no ambiguous roots, and a nonmoving host heap. The nursery is a
-; contiguous region of 64 KiB pages. Survivors go straight to old space.
+; no ambiguous roots, and a nonmoving host heap. Separate mixed and
+; cons nursery regions promote survivors straight to old space.
 ;
 ; In a Lispect root, obj is either an aligned native Lispect pointer,
 ; a tagged cons (lowtag 7), or a headered object (lowtag 15). In a CL
@@ -15,30 +15,54 @@
   (when (or (< count 0) (> count 268435455)) (die (addr "invalid CL vector length")))
   (+ 16 (logand (+ (* count 8) 15) -16)))
 ; State 176 points to this runtime's region descriptors and worklists.
-; 0,8,16 nursery base,free,limit. 24,32,40 old base,free,limit.
+; 0,8,16 mixed backing, cons backing, region capacity. 24,32,40 old base,free,limit.
 ; 48,56,64 destination base,free,limit. 72 scan. 80 full collection.
 ; 88,96,104 dirty host object buffer, count, capacity.
 ; 112,120,128 dirty slot buffer, count, capacity.
 ; 136,144,152,160 minor count, full count, copies, forwarding hits.
+; 168 transport scratch. 176..319 six alloc_region entries in SBCL order.
+; 320..423 pinning state (see pinning.lisp).
+; 424 elapsed GC nanoseconds, 432 native link requests, 440 retry worker.
 (defun sb_get ((i i64)) i64 (field (global 176) i))
 (defun sb_put ((i i64) (v i64)) i64 (st (+ (global 176) i) v))
 (defun sb_space ((bytes i64)) i64
   (let* ((p (storage bytes)))
     (when (/= (logand p 15) 0) (die (addr "unaligned CL heap"))) p))
+(defun sb_region ((id i64)) i64
+  (+ (+ (global 176) 176) (sb_region_offset id)))
+(defun sb_region_empty ((r i64)) i64
+  (st r (sb_region_empty_word 0))
+  (st (+ r 8) (sb_region_empty_word 8))
+  (st (+ r 16) (sb_region_empty_word 16)))
+(defun sb_close_regions () i64
+  (fold (i 0 (sb_region_count)) (k 0) (sb_region_empty (sb_region i)) 0)
+  (fold (i 0 (sb_region_count)) (k 0)
+    (when (/= (field (sb_region i) 16) 0) (die (addr "open allocation region"))) 0))
+(defun sb_region_open ((r i64) (base i64) (bytes i64)) i64
+  (st r base) (st (+ r 8) (+ base bytes)) (st (+ r 16) base))
+(defun sb_regional_bytes ((r i64)) i64 (sb_region_used (field r 16) (ld r)))
+(defun sb_nursery_bytes () i64
+  (+ (sb_regional_bytes (sb_region 0)) (sb_regional_bytes (sb_region 5))))
+(defun sb_reset_nursery () i64
+  (sb_close_regions)
+  (sb_region_open (sb_region 0) (sb_get 0) (sb_get 16))
+  (when (/= (sb_get 8) 0)
+    (sb_region_open (sb_region 5) (sb_get 8) (sb_get 16))) 0)
 (defun sb_init () i64
   (when (= (global 176) 0)
-    ; Reserve 176..423 for the extended region layout. GC time, links and worker flag follow.
-    (save 176 (storage 448))
-    (let* ((size (if (= (sys_getenv (addr "LISPECT_CL_SMALL_HEAP")) 0) 4194304 65536))
-           (p (sb_space size)))
-      (sb_put 0 p) (sb_put 8 p) (sb_put 16 (+ p size)))) 0)
+    (save 176 (storage (+ 352 (sb_region_offset (sb_region_count)))))
+    (let* ((size (if (= (sys_getenv (addr "LISPECT_CL_SMALL_HEAP")) 0) 4194304 65536)))
+      (sb_put 0 (sb_space size)) (sb_put 16 size) (sb_reset_nursery))) 0)
 (defun sb_release () i64
   (unless (= (global 176) 0)
-    (sys_free (sb_get 0)) (sys_free (sb_get 24))
-    (sys_free (sb_get 88)) (sys_free (sb_get 112))
+    (sb_close_regions) (sb_pin_release)
+    (sys_free (sb_get 0)) (sys_free (sb_get 8)) (sys_free (sb_get 24))
+    (sys_free (sb_get 88)) (sys_free (sb_get 112)) (sys_free (sb_get 448))
     (sys_free (global 176)) (save 176 0)) 0)
 (defun sb_young ((word i64)) bool
-  (and (sb_managed word) (>= word (sb_get 0)) (< word (sb_get 8))))
+  (and (sb_managed word) (/= (global 176) 0)
+       (let* ((r (sb_region (sb_region_index (= (logand word 15) vm:list-pointer-lowtag)))))
+         (sb_region_contains (field r 16) (ld r) word))))
 (defun sb_old ((word i64)) bool
   (and (sb_managed word) (>= word (sb_get 24)) (< word (sb_get 32))))
 (defun sb_record ((buffer i64) (v i64)) i64
@@ -60,7 +84,9 @@
     (when (> size (- (sb_get 64) p)) (die (addr "CL transport overflow")))
     (sb_put 56 (+ p size)) (sb_put 152 (+ 1 (sb_get 152))) p))
 (defun sb_from_space ((word i64)) bool
-  (or (sb_young word) (and (/= (sb_get 80) 0) (sb_old word))))
+  (and (not (sb_pin_has 328 word))
+       (or (sb_young word)
+           (and (/= (sb_get 80) 0) (or (sb_old word) (sb_pin_has 352 word))))))
 ; Linearize the CDR chain. Save the next pointer before overwriting the
 ; source with FORWARDING_HEADER and destination. Encountering an existing
 ; forwarding pointer also terminates cycles.
@@ -117,9 +143,9 @@
         (when (> (sb_get 72) (sb_get 56)) (die (addr "invalid CL scan")))
         (fold (i 0 n) (k 0) (sb_scav_word (+ slots (* 8 i))) 0)))) 0)
 (defun sb_trace ((full bool) (request i64)) i64
-  (sb_init)
-  (let* ((old (- (sb_get 32) (sb_get 24))) (young (- (sb_get 8) (sb_get 0)))
-         (needed (+ old (+ young request)))
+  (sb_init) (sb_pin_prepare)
+  (let* ((old (- (sb_get 32) (sb_get 24))) (young (sb_nursery_bytes))
+         (needed (+ (+ old (sb_pin_bytes)) (+ young request)))
          (major (or full (> needed (- (sb_get 40) (sb_get 24)))))
          (capacity (if major (logand (+ (* 2 needed) 1048575) -65536) 0))
          (dest (if major (sb_space capacity) (sb_get 32))))
@@ -127,6 +153,7 @@
     (sb_put 48 dest) (sb_put 56 dest) (sb_put 72 dest)
     (sb_put 64 (if major (+ dest capacity) (sb_get 40)))
     (save 64 0)
+    (sb_pin_scan major)
     (sb_roots (global 0) (global 8))
     (unless major
       (fold (i 0 (sb_get 96)) (k 0)
@@ -135,10 +162,11 @@
       (fold (i 0 (sb_get 120)) (k 0)
         (sb_scav_word (field (sb_get 112) (* 8 i))) 0))
     (sb_drain)
-    (sb_put 8 (sb_get 0)) (sb_put 96 0) (sb_put 120 0)
+    (sb_id_after_trace major)
+    (sb_pin_finish major)
+    (sb_reset_nursery) (sb_put 96 0) (sb_put 120 0)
     (if major
       (progn
-        (sys_free (sb_get 24))
         (sb_put 24 dest) (sb_put 40 (sb_get 64))
         (sb_put 144 (+ (sb_get 144) 1)))
       (sb_put 136 (+ (sb_get 136) 1)))
@@ -152,6 +180,7 @@
           (progn (st (+ o 16) 0) (st link o))
           (progn (st (ld link) (ld o))
                  (save 40 (- (global 40) (field o 24))) (save 32 (- (global 32) 1))
+                 (when (= o (sb_get 320)) (sb_put 320 0))
                  (sb_code_free o) (free_object o)))))
     (save 56 (+ 262144 (* 2 (global 40)))) (save 48 (+ 1 (global 48)))))
 (defun sb_collect ((full bool) (request i64)) i64
@@ -165,16 +194,25 @@
 (defun sb_exit_collect () i64
   (unless (and (/= (global 176) 0) (/= (sb_get 440) 0)) (collect)) 0)
 (defun sb_minor ((request i64)) i64 (sb_collect false request))
-(defun sb_allocate ((size i64)) i64
+(defun sb_bump ((r i64) (size i64)) i64
+  (let* ((start (ld r)) (next (sb_region_request start (field r 8) size)))
+    (if (= next 0) 0 (progn (st r next) start))))
+(defun sb_alloc_region ((size i64) (cons0 bool)) i64
   (sb_init)
   (when (/= (global 120) 0) (collect))
-  (if (> size (- (sb_get 16) (sb_get 0)))
+  (if (> size (sb_get 16))
     (progn
       (when (> size (- (sb_get 40) (sb_get 32))) (sb_minor size))
       (let* ((p (sb_get 32))) (sb_put 32 (+ p size)) p))
-    (progn
-      (when (> size (- (sb_get 16) (sb_get 8))) (sb_minor 0))
-      (let* ((p (sb_get 8))) (sb_put 8 (+ p size)) p))))
+    (let* ((r (sb_region (sb_region_index cons0))))
+      (when (and cons0 (= (sb_get 8) 0))
+        (sb_put 8 (sb_space (sb_get 16)))
+        (sb_region_open r (sb_get 8) (sb_get 16)))
+      (let* ((p (sb_bump r size)))
+        (if (/= p 0) p
+          (progn (sb_minor 0) (check_ptr (sb_bump r size))))))))
+(defun sb_allocate ((size i64)) i64 (sb_alloc_region size false))
+(defun sb_alloc_list ((size i64)) i64 (sb_alloc_region size true))
 
 (defun sb_enter_args ((n i64)) i64
   (let* ((top (global 8)))
@@ -183,3 +221,63 @@
 (defun sb_leave_args ((n i64)) i64
   (when (< (global 8) n) (die (addr "argument root stack underflow")))
   (save 8 (- (global 8) n)))
+; SBCL 2.6.11 src/code/target-hash-table.lisp %EQ-HASH/MID and
+; src/runtime/gc-common.c. Keep the Lisp bucket key stable while the
+; moving collector changes addresses. This weak index stores no roots.
+; Its lookup addresses are private, and only a serial reaches Lisp.
+; See compiler/sbcl/COPYING and CREDITS.
+; 448 rows, 456 mask, 464 occupied, 472 last serial, 480 probe index,
+; 488 new nursery keys since the last collection.
+(defun sb_id_slot ((word i64)) i64
+  (let* ((mask (sb_get 456)) (table (sb_get 448))
+         (cursor (+ (global 176) 480))
+         (hash (+ (+ (logxor 60102311 (shr word 1)) (shr word 4))
+                  (+ (shr word 13) (shr word 21)))))
+    (st cursor (logand hash mask))
+    (while (and (/= (field table (* 16 (ld cursor))) 0)
+                (/= (field table (* 16 (ld cursor))) word))
+      (st cursor (logand (+ (ld cursor) 1) mask)))
+    (+ table (* 16 (ld cursor)))))
+(defun sb_id_insert ((slot i64) (word i64) (serial i64)) i64
+  (st slot word) (st (+ slot 8) serial)
+  (sb_put 464 (+ 1 (sb_get 464))) serial)
+; Read the forwarding pointer while both semispaces and the host mark
+; bits are still live. A dead key must disappear before address reuse.
+(defun sb_id_live ((word i64)) i64
+  (cond ((sb_managed word)
+         (if (sb_from_space word)
+           (if (= (ld (sb_base word)) 1) (field (sb_base word) 8) 0)
+           word))
+        ((or (= (sb_get 80) 0) (= (field word 16) 1)) word)
+        (else 0)))
+(defun sb_id_reindex ((capacity i64) (gc bool)) i64
+  (when (> capacity 1073741824) (die (addr "CL identity table overflow")))
+  (let* ((old (sb_get 448)) (count (+ 1 (sb_get 456))))
+    (sb_put 448 (storage (* 16 capacity)))
+    (sb_put 456 (- capacity 1)) (sb_put 464 0)
+    (when (/= old 0)
+      (fold (i 0 count) (k 0)
+        (let* ((slot (+ old (* 16 i))) (key (ld slot)))
+          (when (/= key 0)
+            (let* ((word (if gc (sb_id_live key) key)))
+              (when (/= word 0)
+                (sb_id_insert (sb_id_slot word) word (field slot 8)))))) 0)
+      (sys_free old))) 0)
+(defun sb_id_after_trace ((major bool)) i64
+  (when (and (/= (sb_get 448) 0) (or major (/= (sb_get 488) 0)))
+    (sb_id_reindex (+ (sb_get 456) 1) true)
+    (sb_put 488 0)) 0)
+(defun p_sb_identity ((d i64) (x i64)) i64
+  (sb_init)
+  (let* ((word (obj x)))
+    (when (= word 0) (die (addr "expected CL identity key")))
+    (when (= (sb_get 448) 0) (sb_id_reindex 256 false))
+    (let* ((slot (sb_id_slot word)))
+      (if (/= (ld slot) 0)
+        (number_out d (field slot 8))
+        (let* ((grow (> (* 2 (sb_get 464)) (sb_get 456)))
+               (serial (+ (sb_get 472) 1)))
+          (when grow (sb_id_reindex (* 2 (+ (sb_get 456) 1)) false))
+          (when (sb_young word) (sb_put 488 1))
+          (sb_put 472 serial)
+          (number_out d (sb_id_insert (if grow (sb_id_slot word) slot) word serial)))))))

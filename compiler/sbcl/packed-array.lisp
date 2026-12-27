@@ -46,3 +46,8 @@
     (if (nf-load-vector r info (lambda ((i i64) (v i64)) unit (sb-lane-set-raw raw i v)))
       (one (sa-storage-kind kind) raw)
       (ci-error s "file-error" "invalid numeric vector element"))))
+
+(defun sa-simple-packed? ((v node) (kind str)) bool
+  (and (= (tag v) "array") (= (size v) 2) (= (get v 0) "vector")
+       (= (size (at v 0)) 1) (= (get v 1) kind) (sa-packed-storage? (at v 1))
+       (= (get (at v 0) 0) (decimal (size (sa-raw-data v))))))

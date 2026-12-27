@@ -65,7 +65,17 @@
   (let* ((compound (ci-pair type))
          (name (ci-key (if compound (ci-car type) type)))
          (kinds (st-interval-kinds name)))
-    (cond ((= kinds 0) (missing))
+    (cond ((and (= name "bit") (not compound)) (two "1" (iv-num 0) (iv-num 1)))
+          ((ci-has " signed-byte unsigned-byte " name)
+           (let ((width (ci-first type 1)) (signed (= name "signed-byte")))
+             (cond ((or (not compound) (ci-null (ci-cdr type)) (= (ci-key width) "*"))
+                    (two "1" (if signed (ci-nil) (iv-num 0)) (ci-nil)))
+                   ((and (ci-null (ci-cdr (ci-cdr type))) (integer? (tag width))
+                         (>= (pos width) (if signed 1 0)) (< (pos width) (ca-size-limit)))
+                    (let ((bound (dl-pow 2 (- (pos width) (if signed 1 0)))))
+                      (two "1" (if signed (dl-neg bound) (iv-num 0)) (dl-sub bound (iv-num 1)))))
+                   (else (missing)))))
+          ((= kinds 0) (missing))
           ((= name "fixnum")
            (if compound (missing)
              (two "1" (ci-var s "most-negative-fixnum") (ci-var s "most-positive-fixnum"))))
@@ -91,13 +101,28 @@
         (cond ((st-past? lo hi) (cf-dual (ci-yes) true))
               ((= common 0) (cf-dual (ci-nil) true))
               ((and (= common kinds) subset) (cf-dual (ci-yes) true))
+              ; Rational and real intervals with distinct endpoints
+              ; contain rationals throughout their interior.
+              ((and (or (= kinds 3) (= kinds 15))
+                    (or (ci-null lo) (ci-null hi) (< (cn-order (st-end lo) (st-end hi)) 0))
+                    (or (not subset) (/= 3 (logand common 3)))) (cf-dual (ci-nil) true))
+              ; A concrete float interval has normalized, representable
+              ; endpoints. A failed containment check supplies a witness
+              ; against a broader float category with tighter bounds.
+              ((and (or (= kinds 4) (= kinds 8)) (= target 12) (not subset))
+               (cf-dual (ci-nil) true))
               ((or (= kinds target) (= kinds 1)
                    (and (ci-null lo) (ci-null hi) (/= common kinds))) (cf-dual (ci-nil) true))
               (else (missing)))))))
 ; UPGRADED-COMPLEX-PART-CTYPE discards bounds when both components
 ; have a known representation. (COMPLEX INTEGER) upgrades to RATIONAL.
+(defun st-complex-kind? ((v node) (kind str)) bool
+  (let* ((mask (cf-complex-kind-mask kind))
+         (part (at v 0)) (class (cond ((dl-rational? part) "rational")
+                                     ((= (tag part) "single") "single-float")
+                                     (else "double-float"))))
+    (and (/= 0 (logand mask (cf-complex-kind-mask class))) (st-class? (at v 1) class))))
 (defun st-complex? ((v node) (args node)) bool
   (and (= (tag v) "complex") (ci-null (ci-cdr args))
        (or (ci-null args) (= (ci-key (ci-car args)) "*")
-           (let ((kind (cf-complex-part-kind (ci-car args))))
-             (and (st-class? (at v 1) kind) (st-class? (at v 0) kind))))))
+           (st-complex-kind? v (cf-complex-part-kind (ci-car args))))))

@@ -1,32 +1,115 @@
 ; Host operations needed to load SBCL's cold-build tools. All reader
 ; callbacks operate on Lispect input streams with a shared byte cursor.
+; SBCL 2.6.11 src/code/reader.lisp COPY-READTABLE, SET-SYNTAX-FROM-CHAR,
+; ASSIGN-CHAR-SYNTAX and COPY-CMT-ENTRY. See compiler/sbcl/COPYING and CREDITS.
+; Syntax belongs to the table. Constituent traits belong to the character.
 (defun sh-readtable ((base node) (mode node)) node
   (let ((chars (ci-table 31)) (dispatch (ci-table 31)))
-    (when (and (= (tag base) "readtable") (= (size base) 3))
+    (when (= (tag base) "readtable")
       (fold (i 1 3) (n 0)
         (let ((dest (if (= i 1) chars dispatch)))
           (each (at base i) (lambda ((bucket node)) unit
             (each bucket (lambda ((b node)) unit (ci-put dest (tag b) (at b 0)) (progn0))))) 0)))
-    (add (two "readtable" mode chars) dispatch)))
+    (add (add (two "readtable" mode chars) dispatch)
+         (if (and (= (tag base) "readtable") (> (size base) 3)) (at base 3) (ci-nil)))))
+(defun sh-copy-readtable ((s node) (args node)) node
+  (let ((from (if (= (size args) 0) (ci-var s "*readtable*") (at args 0))) (to (ci-arg args 1)))
+    (cond ((> (size args) 2) (ci-bad s "copy-readtable"))
+          ((not (or (ci-null from) (= (tag from) "readtable"))) (ci-type-error s "source readtable"))
+          ((not (or (ci-null to) (= (tag to) "readtable"))) (ci-type-error s "destination readtable"))
+          (else
+           (let ((copy (sh-readtable from (if (ci-null from) (ci-keyword s "upcase") (at from 0)))))
+             (if (ci-null to) copy
+               (progn (fold (i 0 4) (n 0) (set-at! to i (at copy i)) 0) to)))))))
+(defun sh-standard-syntax ((key str)) node
+  (cond ((= key "\\") (node "single-escape"))
+        ((= key "|") (node "multiple-escape"))
+        ((and (= (bytes key) 1) (sh-int-space? (byte-at key 0))) (node "whitespace"))
+        ((repl-contains "()'\";#,`" key)
+         (two "reader-entry" (one "standard-reader" (node key)) (dl-bool (= key "#"))))
+        (else (node "constituent"))))
+(defun sh-syntax ((table node) (key str)) node
+  (let ((v (if (ci-null table) (missing) (ci-get (at table 1) key))))
+    (if (found v) v (sh-standard-syntax key))))
+(defun sh-dispatch-syntax? ((entry node)) bool
+  (and (= (tag entry) "reader-entry") (= (get entry 0) "standard-reader")
+       (= (get (at entry 0) 0) "#")))
+(defun sh-copy-dispatch ((to node) (dst str) (from node) (src str)) unit
+  (let ((items (node "")))
+    (unless (ci-null from)
+      (each (at from 2) (lambda ((bucket node)) unit
+        (each bucket (lambda ((entry node)) unit
+          (when (and (begins (tag entry) src) (found (at entry 0)))
+            (push! items (one (cat dst (slice (tag entry) (bytes src) (bytes (tag entry)))) (at entry 0)))))))))
+    (each (at to 2) (lambda ((bucket node)) unit
+      (each bucket (lambda ((entry node)) unit
+        (when (begins (tag entry) dst) (set-at! entry 0 (missing)))))))
+    (each items (lambda ((entry node)) unit (ci-put (at to 2) (tag entry) (at entry 0)) (progn0)))))
+(defun sh-assign-syntax ((s node) (to node) (key str) (entry node)) node
+  (set-at! s 32 (ci-yes))
+  ; Changing just the handler of an existing terminating character
+  ; need not slow down scanning every constituent in the XC sources.
+  (unless (and (= (tag entry) "reader-entry") (/= (get entry 0) "standard-reader")
+               (ci-null (at entry 1)) (repl-contains "()`,'" key))
+    (set-at! to 3 (ci-yes)))
+  (ci-put (at to 1) key entry)
+  (ci-yes))
+(defun sh-copy-syntax ((s node) (args node)) node
+  (let* ((x (ci-arg args 0)) (y (ci-arg args 1))
+         (to (if (> (size args) 2) (at args 2) (ci-var s "*readtable*"))) (from (ci-arg args 3)))
+    (cond ((or (< (size args) 2) (> (size args) 4)) (ci-bad s "set-syntax-from-char"))
+          ((or (/= (tag x) "char") (/= (tag y) "char") (/= (tag to) "readtable")
+               (not (or (= (tag from) "readtable") (ci-null from)))) (ci-type-error s "set-syntax-from-char"))
+          (else
+           (let* ((dst (cp-code x)) (src (cp-code y)) (entry (sh-syntax from src)))
+             (when (sh-dispatch-syntax? entry) (sh-copy-dispatch to dst from src))
+             (sh-assign-syntax s to dst entry))))))
+; MAKE-DISPATCH-MACRO-CHARACTER keeps a preexisting dispatch table.
+; A new one has no implicit sharp subcharacters.
+(defun sh-make-dispatch ((s node) (args node)) node
+  (let ((char (ci-arg args 0)) (nonterm (ci-arg args 1))
+        (table (if (> (size args) 2) (at args 2) (ci-var s "*readtable*"))))
+    (cond ((or (< (size args) 1) (> (size args) 3)) (ci-bad s "make-dispatch-macro-character"))
+          ((/= (tag char) "char") (ci-wrong s "make-dispatch-macro-character" char "character"))
+          ((/= (tag table) "readtable") (ci-wrong s "make-dispatch-macro-character" table "readtable"))
+          (else
+           (let* ((key (cp-code char)) (old (sh-syntax table key))
+                  (fn (if (sh-dispatch-syntax? old) (at old 0)
+                        (progn (sh-copy-dispatch table key (ci-nil) "")
+                               (two "standard-reader" (node "#") (node "empty"))))))
+             (sh-assign-syntax s table key (two "reader-entry" fn nonterm)))))))
 (defun sh-reader ((s node) (op str) (args node)) node
+  (cond ((= op "set-syntax-from-char") (sh-copy-syntax s args))
+        ((= op "make-dispatch-macro-character") (sh-make-dispatch s args))
+        (else (sh-macro-access s op args))))
+(defun sh-macro-access ((s node) (op str) (args node)) node
   (let* ((dispatch (repl-contains op "dispatch")) (set (begins op "set-"))
          (x (ci-arg args 0)) (y (ci-arg args 1)) (table-index (if set 3 (if dispatch 2 1)))
-         (table (if (> (size args) table-index) (ci-arg args table-index) (ci-var s "*readtable*")))
-         (key (if dispatch (cat (cp-code x) (lower (cp-code y))) (cp-code x))))
-    (cond ((or (/= (tag x) "char") (and dispatch (/= (tag y) "char"))) (ci-type-error s op))
-          ((or (< (size args) (if set (if dispatch 3 2) (if dispatch 2 1))) (> (size args) (+ 1 table-index)))
+         (table (if (> (size args) table-index) (ci-arg args table-index) (ci-var s "*readtable*"))))
+    (cond ((or (< (size args) (if set (if dispatch 3 2) (if dispatch 2 1))) (> (size args) (+ 1 table-index)))
            (ci-bad s op))
-          ((and dispatch (/= (cp-code x) "#")) (ci-error s "error" "not a dispatch character"))
-          ((and (or set (not (ci-null table))) (/= (tag table) "readtable")) (ci-type-error s op))
+          ((/= (tag x) "char") (ci-wrong s op x "character"))
+          ((and dispatch (/= (tag y) "char")) (ci-wrong s op y "character"))
+          ((and (or set (not (ci-null table))) (/= (tag table) "readtable")) (ci-wrong s op table "readtable"))
+          ((and set (not dispatch))
+           (sh-assign-syntax s table (cp-code x) (two "reader-entry" y (ci-arg args 2))))
           (else
-            (let* ((index (if dispatch 2 1)) (v (if (ci-null table) (missing) (ci-get (at table index) key))))
-              (cond
-                (set (set-at! s 32 (ci-yes)) (ci-put (at table index) key
-                       (if dispatch (at args 2) (two "reader-entry" y (ci-arg args 2)))) (ci-yes))
-                (dispatch (if (found v) v (ci-nil)))
-                ((found v) (two "values" (at v 0) (at v 1)))
-                ((repl-contains "()'\";#," key) (two "values" (one "standard-reader" (node key)) (dl-bool (= key "#"))))
-                (else (two "values" (ci-nil) (ci-nil)))))))))
+           (let ((entry (sh-syntax table (cp-code x))))
+             (cond
+               ((not dispatch)
+                (if (= (tag entry) "reader-entry") (two "values" (at entry 0) (at entry 1))
+                  (two "values" (ci-nil) (ci-nil))))
+               ((not (sh-dispatch-syntax? entry)) (ci-error s "error" "not a dispatch character"))
+               ((and set (>= (byte-at (cp-code y) 0) 48) (<= (byte-at (cp-code y) 0) 57))
+                (ci-error s "error" "dispatch subcharacter must not be a digit"))
+               (else
+                (let* ((key (cat (cp-code x) (lower (cp-code y))))
+                       (v (if (ci-null table) (missing) (ci-get (at table 2) key))))
+                  (cond (set (set-at! s 32 (ci-yes)) (ci-put (at table 2) key (at args 2)) (ci-yes))
+                        ((found v) v)
+                        ((and (= (size (at entry 0)) 1) (= (cp-code y) "|"))
+                         (one "standard-reader" (node "#|")))
+                        (else (ci-nil)))))))))))
 (defun cp-code ((char node)) str (if (= (tag char) "char") (get char 0) ""))
 (defun sh-lookup-reader ((s node) (key str) (dispatch bool)) node
   (let* ((table (ci-var s "*readtable*")) (index (if dispatch 2 1)))
@@ -34,21 +117,26 @@
 (defun sh-invoke-reader ((s node) (src str) (p node) (f node) (key str) (prefix str)) node
   (let* ((in (two "input-stream" (dl-text src) p)) (args (two "args" in (one "char" (node key))))
          (dispatch (/= (tag f) "reader-entry")))
-    (when dispatch (push! args (if (integer? prefix) (node prefix) (ci-nil))))
+    (when dispatch (push! args (if (> (bytes prefix) 0) (sx-integer (cr-int prefix)) (ci-nil))))
     (let ((v (ce-call s (missing) (if dispatch f (at f 0)) args)))
       (if (and (= (tag v) "values") (= (size v) 0)) (missing) (dl-primary v)))))
 (defun sh-standard-reader ((s node) (fn node) (args node)) node
   (let* ((stream (ci-arg args 0)) (k (get fn 0)))
     (cond
-      ((or (/= (tag stream) "input-stream") (/= (size args) 2)) (ci-type-error s "reader callback"))
+      ((/= (tag stream) "input-stream") (ci-type-error s "reader callback"))
+      ((and (= k "#|") (= (size args) 3))
+       (cr-block-comment s (cp-text (at stream 0)) (at stream 1)) (node "values"))
+      ((/= (size args) 2) (ci-type-error s "reader callback"))
       ((= k "\"") (dl-text (cr-token s (cp-text (at stream 0)) (at stream 1) true)))
       ((= k "(") (cr-list s (cp-text (at stream 0)) (at stream 1) 1 false false))
       ((= k ";")
        (let ((p (at stream 1))) (move p (scan (cp-text (at stream 0)) (pos p) true)) (node "values")))
       ((= k "#")
-       (let ((v (cr-dispatch s (cp-text (at stream 0)) (at stream 1) 1 (dl-truth (ci-var s "*read-suppress*")))))
+       (let ((v (cr-dispatch-key s (cp-text (at stream 0)) (at stream 1) 1 (dl-truth (ci-var s "*read-suppress*")) (cp-code (at args 1)))))
          (if (found v) v (node "values"))))
-      ((= k "'") (ci-two (ci-cl-symbol s "quote") (cr-required s (cp-text (at stream 0)) (at stream 1) 1 false)))
+      ((or (= k "'") (= k ",") (= k "`"))
+       (cr-read-prefix s (cp-text (at stream 0)) (at stream 1) 1
+                       (dl-truth (ci-var s "*read-suppress*")) (byte-at k 0)))
       ((= k ")") (ci-error s "reader-error" "unmatched closing parenthesis"))
       (else (ci-unsupported s (cat "standard reader callback " k))))))
  ; PARSE-INTEGER accepts active character vectors and returns character,
@@ -84,7 +172,7 @@
                                       (sh-int-char-index text (pos p) ascii)))))))))
 (defun sh-parse-int ((s node) (args node)) node
   (if (not (sp-valid s args "parse-integer" 1 -1 "start end radix junk-allowed")) (ci-nil)
-    (let ((x (ci-arg args 0)))
+    (let ((x (cf-text-view s (ci-arg args 0))))
       (if (not (cf-string-object? x)) (ci-wrong s "parse-integer" x "string")
         (let* ((str (cf-string-text s x)) (text (cp-text str)) (opts (dx-tail args 1))
                (n (pos (dl-length str))) (ascii (= n (bytes text)))
@@ -118,7 +206,7 @@
  ; Enumerate visible symbols by access status, not by their home package.
 (defun sh-iterator-status ((pkg node) (sym node)) str
   (let* ((raw (cs-spelling sym)) (table (at pkg 1))
-         (own (ci-get table (if (= raw (dialect-upper raw)) (cat "=" (lower raw)) (cat "exact:" raw)))))
+         (own (ci-get table (cs-present-key raw))))
     (cond ((found (cs-external pkg raw)) "external")
           ((found own) "internal")
           (else "inherited"))))
@@ -153,6 +241,11 @@
   (let ((rows (at iterator 0)) (index (at iterator 1)))
     (if (>= (pos index) (size rows)) (ci-nil)
       (let ((v (at rows (pos index)))) (move index (+ 1 (pos index))) v))))
+ ; A compiled iterator expansion can be reused on the next invocation.
+; Only its lexical key is constant. Each invocation binds a fresh cursor.
+(defun sh-iterator-key ((name node)) str (cat "%iterator:" (ci-key name)))
+(defun sh-iterator-scope ((env node) (name node) (iterator node)) node
+  (ci-env (ci-env env (sh-iterator-key name) iterator) (cat "m:" (ci-key name)) iterator))
 (defun sh-with-package-iterator ((s node) (env node) (spec node) (body node)) node
   (let* ((name (ci-car spec)) (types (ci-cdr (ci-cdr spec))) (type-vector (ci-pack s types)))
     (if (not (and (= (tag name) "sym") (ci-pair (ci-cdr spec)) (sh-iterator-types? type-vector)))
@@ -160,7 +253,7 @@
       (let* ((designators (ce-one s env (ci-first spec 1)))
              (rows (if (ci-ok s) (sh-iterator-rows s designators types) (node "args")))
              (iterator (two "package-iterator" rows (iv-num 0)))
-             (scope (ci-env env (cat "m:" (ci-key name)) iterator)))
+             (scope (sh-iterator-scope env name iterator)))
         (if (ci-ok s) (ce-body s scope body) (ci-nil))))))
 (defun sh-hash-iterator-entries ((s node) (table node)) node
   (let ((entries (node "args")))
@@ -186,7 +279,7 @@
               ((/= (tag table) "hash") (ci-wrong s "with-hash-table-iterator" table "hash-table"))
               (else (let* ((entries (sh-hash-iterator-entries s table))
                            (iterator (two "hash-iterator" entries (iv-num 0)))
-                           (scope (ci-env env (cat "m:" (ci-key name)) iterator)))
+                           (scope (sh-iterator-scope env name iterator)))
                       (if (ci-ok s) (ce-body s scope body) (ci-nil)))))))))
 (defun sh-do-symbols ((s node) (env node) (op str) (spec node) (body node)) node
   (let* ((all (= op "do-all-symbols"))
@@ -207,9 +300,12 @@
              (sh-symbols p true inherited)
              (each inherited (lambda ((sym node)) unit
                (when (ci-eql (cs-intern pkg (cs-spelling sym) false) sym) (push! v sym))))))))))
-    (let ((ir (sn-iteration s env (dl-pair (ci-car spec) (ci-two (ci-nil) ret))
-                            (sh-iteration-body s body) "dolist" 0)))
-      (if (ci-ok s) (sn-iterate s env (at ir 0) (dl-suffix v 0)) (ci-nil)))))
+    (let* ((scope (ce-block-scope env (ci-nil)))
+           (ir (sn-iteration s scope (dl-pair (ci-car spec) (ci-two (ci-nil) ret))
+                             (sh-iteration-body s body) "dolist" 0)))
+      (if (ci-ok s)
+        (ce-end-block s (at scope 0) (sn-iterate s scope (at ir 0) (dl-suffix v 0)))
+        (ci-nil)))))
 ; Resolve initial forward GO chains once, before entering the symbol loop.
 ; If there is a backward edge or any other executable form, keep TAGBODY
 ; intact to preserve local and nonlocal transfers.
@@ -294,8 +390,6 @@
   (let* ((saved (at s 23))
          (expanded (progn (set-at! s 23 env) (sx-run-whole s macro args form))))
     (set-at! s 23 saved) expanded))
-(defun sh-compiler-macro-key ((name node)) str
-  (cat "define-compiler-macro:" (sx-name name)))
 (defun sh-compiler-macro-arguments ((s node) (form node)) node
   (ci-cdr (if (ci-eql (ci-car form) (ci-cl-symbol s "funcall")) (ci-cdr form) form)))
 (defun sh-expand ((s node) (env node) (macro node) (form node)) node
@@ -303,13 +397,13 @@
          (if (ci-null (ci-cdr form))
            (let ((op (if (= (tag macro) "hash-iterator") "hash-iterator-next" "package-iterator-next")))
              (ci-two (ci-sym op (cat "%special:" op) "lispect")
-                     (ci-two (ci-cl-symbol s "quote") macro)))
+                     (ci-sym "iterator" (sh-iterator-key (ci-car form)) "lispect")))
            (ci-bad s "iterator arguments")))
         ((= (tag macro) "macro-hook")
          (ce-call s env (at macro 0) (two "args" form (ce-expansion-environment env))))
         (else (sh-expand-compiled s env macro (ci-pack s (ci-cdr form)) form))))
 (defun sh-standard-macro? ((op str)) bool
-  (ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-compilation-unit with-standard-io-syntax with-input-from-string with-output-to-string pprint-logical-block with-open-file restart-case restart-bind handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond check-type case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop loop-finish multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
+  (ci-has " do do* formatter in-package with-simple-restart lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-compilation-unit with-standard-io-syntax with-input-from-string with-output-to-string pprint-logical-block with-open-file restart-case restart-bind handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond check-type case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop loop-finish multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
 (defun sh-macro ((s node) (env node) (sym node)) node
   (let ((m (ce-function s env sym true)) (op (ci-key sym)))
     (cond ((= (tag m) "macro-hook") (at m 0))
@@ -335,24 +429,3 @@
            (co-loop s (missing) (ci-cdr form) false)
            (if (ci-ok s) (dl-pair (ci-sym key "%special:loop" "lispect") (ci-cdr form)) (ci-nil)))
           (else (dl-pair (ci-sym key (cat "%special:" key) "lispect") (ci-cdr form))))))
-(defun sh-macroexpand-step ((s node) (env node) (form node)) node
-  (cond ((= (tag form) "sym")
-         (let ((cell (ci-symbol-macro-cell s env (ci-key form))))
-           (if (found cell) (two "values" (at cell 0) (ci-yes))
-             (two "values" form (ci-nil)))))
-        ((ci-pair form)
-         (let ((f (sh-macro s env (ci-car form))))
-           (if (ci-null f) (two "values" form (ci-nil))
-             (two "values" (dl-primary (ce-call s env f (two "args" form (ce-expansion-environment env)))) (ci-yes)))))
-        (else (two "values" form (ci-nil)))))
-(defun sh-macroexpand ((s node) (env node) (x node) (once bool)) node
-  (let ((cur (dl-box x)) (expanded (node "nil")) (done (node "")) (depth (iv-num 0)))
-    (while (and (ci-ok s) (not (found done)))
-      (let ((step (sh-macroexpand-step s env (at cur 0))))
-        (if (not (dl-truth (at step 1))) (set-tag! done "t")
-          (progn
-            (move depth (+ (pos depth) 1))
-            (when (> (pos depth) 128) (ci-unsupported s "macro expansion depth") (progn0))
-            (dl-store cur (at step 0))
-            (set-tag! expanded "t") (when once (set-tag! done "t"))))))
-    (two "values" (at cur 0) expanded)))

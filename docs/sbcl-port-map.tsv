@@ -284,20 +284,20 @@ src/assembly/arm/array.lisp	未移植	-	未検証	-	-
 src/assembly/arm/assem-rtns.lisp	未移植	-	未検証	-	-
 src/assembly/arm/support.lisp	未移植	-	未検証	-	-
 src/assembly/arm/tramps.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/alloc.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/arith.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/array.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/assem-rtns.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/support.lisp	未移植	-	未検証	-	-
-src/assembly/arm64/tramps.lisp	未移植	-	未検証	-	-
-src/assembly/assemfile.lisp	未移植	-	未検証	-	-
+src/assembly/arm64/alloc.lisp	移植済み	compiler/sbcl/arm64-tls.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Threaded Darwin ALLOC-TLS-INDEX. All 24 words match SBCL including both lock releases and the error trap. Not invoked on a live thread.
+src/assembly/arm64/arith.lisp	移植済み	compiler/sbcl/arm64-emitter-port.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Package-only source. The converter validates the SB-VM package and end of source. No arithmetic routines are defined here.
+src/assembly/arm64/array.lisp	移植済み	compiler/sbcl/arm64-array-routines.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	All seven ARM64 routines including heap, system heap, stack, displacement, bound checks, pop and push. 138 target words compared with SBCL, including two allocation trampoline relocations.
+src/assembly/arm64/assem-rtns.lisp	部分移植	compiler/sbcl/arm64-return.lisp	動作検証済み	tests/sbcl-unit/arm64-return.lisp	Non-TLS RETURN-MULTIPLE transfer loop, default arguments and shared epilogue. Inlined in private components, word-level checks only. Seven non-TLS target routines ported in arm64-assem-rtns and arm64-unwind. All 221 words compared with SBCL, including four linked destinations. TLS-based MV variant not exercised.
+src/assembly/arm64/support.lisp	移植済み	compiler/sbcl/arm64-support.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	All six support routines. Movable literal loads, direct B/BL and ADRP relocation pairs, optional CFP and temporary LR generation, save notes and raw returns. Isolated assembly checks, no runtime execution.
+src/assembly/arm64/tramps.lisp	移植済み	compiler/sbcl/arm64-tramps.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Six allocation and rest-argument variants, switch-to-arena and four dispatch/error trampolines. 464 target instructions compared, including seven symbolic BL destinations. Debug-only CHECK-BARRIER untested.
+src/assembly/assemfile.lisp	部分移植	compiler/sbcl/arm64-assem-file.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Source-ordered ARM64 routine layout, per-routine alignment, secondary symbols, duplicate rejection, RESOLVE-EP-LABELS and internal branch addends. Generic register and macro expansion pending. assembly-registers and assembly-vop implement register parsing, temporaries, move targets and argument/result lifetimes on the 11 converted declarations.
 src/assembly/loongarch64/alloc.lisp	未移植	-	未検証	-	-
 src/assembly/loongarch64/arith.lisp	未移植	-	未検証	-	-
 src/assembly/loongarch64/array.lisp	未移植	-	未検証	-	-
 src/assembly/loongarch64/assem-rtns.lisp	未移植	-	未検証	-	-
 src/assembly/loongarch64/support.lisp	未移植	-	未検証	-	-
 src/assembly/loongarch64/tramps.lisp	未移植	-	未検証	-	-
-src/assembly/master.lisp	未移植	-	未検証	-	-
+src/assembly/master.lisp	移植済み	compiler/sbcl/arm64-emitter-port.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Lispect --arm64-routines follows the five pinned source stems in order to produce the target registry used by ma64-assemble. 26 routines and 11 VOP declarations. No master artifact built.
 src/assembly/mips/alloc.lisp	未移植	-	未検証	-	-
 src/assembly/mips/arith.lisp	未移植	-	未検証	-	-
 src/assembly/mips/array.lisp	未移植	-	未検証	-	-
@@ -342,62 +342,62 @@ src/assembly/x86/support.lisp	未移植	-	未検証	-	-
 src/assembly/x86/tramps.lisp	未移植	-	未検証	-	-
 src/code/alien-callback.lisp	未移植	-	未検証	-	-
 src/code/alien-type.lisp	未移植	-	未検証	-	-
-src/code/alieneval.lisp	未移植	-	未検証	-	-
+src/code/alieneval.lisp	部分移植	compiler/sbcl/alien-record.lisp	動作検証済み	tests/sbcl-unit/arm64-c-call.lisp	ALIEN-RECORD-FIELD positional constructor and ALIEN-RECORD-TYPE-EQUIV on inherited SB-ALIEN-INTERNALS layouts. alien-type, alien-parse, alien-unparse and alien-api implement class hashes, cache lookup, type parsing and recursive record layouts. Hash and round-trip fixtures. Lexical auxiliary environments and enum are pending.
 src/code/alloc.lisp	未移植	-	未検証	-	-
 src/code/android-os.lisp	未移植	-	未検証	-	-
-src/code/ansi-stream.lisp	未移植	-	未検証	-	-
+src/code/ansi-stream.lisp	部分移植	compiler/sbcl/streams.lisp	動作検証済み	tests/sbcl-unit/synonym-stream.lisp	Synonym cells and dynamic routing. Direct %STREAM-OPCODE and STREAM-MISC-CASE. Native stream layouts pending.
 src/code/aprof.lisp	未移植	-	未検証	-	-
-src/code/arena.lisp	未移植	-	未検証	-	-
+src/code/arena.lisp	部分移植	compiler/sbcl/arm64-core-arena.cl	動作検証済み	tests/sbcl-core-alloc.cl	NEW-ARENA threshold and size limit expressions, ARENA-BYTES-USED and REWIND-ARENA compiled from original forms with target slot and alien access adapted. No completed target ARENA layout or native mutex installation.
 src/code/arm-vm.lisp	未移植	-	未検証	-	-
 src/code/arm64-simd.lisp	未移植	-	未検証	-	-
-src/code/arm64-vm.lisp	未移植	-	未検証	-	-
-src/code/array.lisp	部分移植	compiler/sbcl/packed-array.lisp	動作検証済み	tests/cl-image/packed-arrays.cl	Rank, shape, row-major indexing and packed numeric data vectors. Displacement, GC and adjustment checked on representative types
+src/code/arm64-vm.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	Direct MACHINE-TYPE. Signal context access pending.
+src/code/array.lisp	部分移植	compiler/sbcl/packed-array.lisp	動作検証済み	tests/cl-image/packed-arrays.cl	Rank, shape, row-major indexing and packed numeric data vectors. Displacement, GC and adjustment checked on representative types Bit operators on simple vectors in bit-bash.lisp checked on isolated words.
 src/code/avltree.lisp	未移植	-	未検証	-	-
-src/code/backq.lisp	未移植	-	未検証	-	-
+src/code/backq.lisp	部分移植	compiler/sbcl/backq.lisp	動作検証済み	tests/sbcl-unit/backq.lisp	QQ-TEMPLATE-TO-SEXPR, suffix folding and list, vector, dotted, nested and destructive splices. COMMA reader, class and FASL integration in backq-api.lisp unverified
 src/code/barrier.lisp	未移植	-	未検証	-	-
-src/code/bignum-random.lisp	未移植	-	未検証	-	-
-src/code/bignum.lisp	部分移植	compiler/sbcl/bignum-float.lisp	動作検証済み	tests/sbcl-unit/bignum.lisp	BIGNUM-TO-SINGLE/DOUBLE-FLOAT and unary truncate, including quotient and remainder. Division in runtime/sbcl/division.lisp
-src/code/bit-bash.lisp	未移植	-	未検証	-	-
+src/code/bignum-random.lisp	移植済み	compiler/sbcl/bignum-random.lisp	動作検証済み	tests/sbcl-unit/random-integer.lisp	ARM64 full and partial digits, concatenation, normalization, power-of-two bounds and leading-chunk rejection. State progression compared to SBCL
+src/code/bignum.lisp	部分移植	compiler/sbcl/bignum-float.lisp	動作検証済み	tests/sbcl-unit/bignum.lisp	BIGNUM-TO-SINGLE/DOUBLE-FLOAT and unary truncate, including quotient and remainder. Division in runtime/sbcl/division.lisp Signed shifts, bit windows and low-bit tests in bignum-bits.lisp checked by the bignum-bits unit.
+src/code/bit-bash.lisp	部分移植	compiler/sbcl/bit-bash.lisp	動作検証済み	tests/sbcl-unit/bit-bash.lisp	ARM64 word masks, bounded forward and reverse bit position, constant fill and overlapping UB1 copy. Packed heap service integration and wider copiers pending
 src/code/brothertree.lisp	未移植	-	未検証	-	-
 src/code/bsd-os.lisp	未移植	-	未検証	-	-
-src/code/c-call.lisp	未移植	-	未検証	-	-
+src/code/c-call.lisp	部分移植	compiler/sbcl/alien-record.lisp	動作検証済み	tests/sbcl-unit/arm64-c-call.lisp	STRUCT-CLASSIFICATION and STRUCT-RETURN-INFO on ARM64, including memory returns. C-STRING type translation and unparse. External-format conversion pending.
 src/code/cas.lisp	未移植	-	未検証	-	-
-src/code/cl-specials.lisp	未移植	-	未検証	-	-
+src/code/cl-specials.lisp	部分移植	compiler/sbcl/cl-specials.lisp	動作検証済み	tests/sbcl-unit/macroexpand.lisp	All 50 CL special names from the early proclamation and two SB-EXT printer controls. TLS indexes and full declaration metadata not ported
 src/code/class.lisp	未移植	-	未検証	-	-
 src/code/cmacros.lisp	未移植	-	未検証	-	-
 src/code/coerce.lisp	未移植	-	未検証	-	-
 src/code/cold-error.lisp	未移植	-	未検証	-	-
-src/code/cold-init-helper-macros.lisp	未移植	-	未検証	-	-
+src/code/cold-init-helper-macros.lisp	部分移植	compiler/sbcl/cold-init.lisp	動作検証済み	tests/sbcl-unit/cold-init.lisp	Cold form collection, ordering, DEFUN and MAKE-LOAD-FORM method generation. Live host and target phase selection and deferred methods unverified
 src/code/cold-init.lisp	未移植	-	未検証	-	-
 src/code/common-os.lisp	未移植	-	未検証	-	-
-src/code/cross-byte.lisp	未移植	-	未検証	-	-
+src/code/cross-byte.lisp	移植済み	compiler/sbcl/cross-byte.lisp	動作検証済み	tests/sbcl-unit/cross-byte.lisp	Cons specifiers, accessors, UNCROSS-BYTE, all five field operations, both compiler macros and both SETF expanders. Core expressions checked. Native compiler wiring in cross-byte-api.lisp unverified
 src/code/cross-char.lisp	移植済み	compiler/sbcl/cross-char.lisp	動作検証済み	tests/sbcl-cross-char.lisp	SB-XC standard character CODE-CHAR and CHAR-CODE including newline
-src/code/cross-condition.lisp	未移植	-	未検証	-	-
+src/code/cross-condition.lisp	部分移植	compiler/sbcl/cross-condition.lisp	動作検証済み	tests/sbcl-unit/cross-condition.lisp	Eleven host condition specifications, STYLE-WARN initargs, reference defaults and slot readers. Reports and full condition integration pending
 src/code/cross-early.lisp	部分移植	compiler/sbcl/fasl-objects.lisp	動作検証済み	tests/cl-image/fasl-xc-float.sh	Interned target single/double float literals persisted by their explicit MAKE-LOAD-FORM constructors. Fresh-process bit and EQ identity, missing/changed method rejection verified in cloud diagnostic and stock SBCL positive fixture. Package-qualified DEFTYPE expansion in cl-functions.lisp tested in source and fresh FASL; cross-float actual rerun, complex target numbers and native host build still unverified
 src/code/cross-float-reader.lisp	部分移植	compiler/sbcl/cross-float-reader.lisp	動作検証済み	tests/sbcl-unit/cross-reader.lisp	Rational conversion and decimal reader. Journal records and memo expansion checked separately. Package and file integration pending
 src/code/cross-float.lisp	部分移植	compiler/sbcl/cross-float.lisp	動作検証済み	tests/sbcl-unit/cross-arithmetic.lisp	Format selection, coercion, comparisons, arithmetic, rounding and seven-step SQRT. Memo table integration is unverified
-src/code/cross-io.lisp	未移植	-	未検証	-	-
-src/code/cross-misc.lisp	未移植	-	未検証	-	-
-src/code/cross-modular.lisp	未移植	-	未検証	-	-
+src/code/cross-io.lisp	部分移植	compiler/sbcl/cross-io.lisp	動作検証済み	tests/sbcl-unit/cross-io.lisp	WITH-FAST-READ-BYTE lexical expansion and ARM64 BUFFER-OUTPUT including non-native widths. Cross-host tracking behavior in cross-io-api.lisp. Stream integration pending
+src/code/cross-misc.lisp	部分移植	compiler/sbcl/cross-misc.lisp	動作検証済み	tests/sbcl-unit/cross-misc.lisp	System hash options and alists, byte stores, range checks and host macro expansions. Global definitions, array helpers and lexical compilation in cross-misc-api.lisp. Host registration pending Direct TRULY-THE inside the host printer adapter.
+src/code/cross-modular.lisp	部分移植	compiler/sbcl/cross-modular.lisp	動作検証済み	tests/sbcl-unit/cross-modular.lisp	ARM64 signed and unsigned versions, ASH-LEFT-MOD64 and MODFX, masked directional shifts, immediate object representation. Static ARM64 table only. MASK-SIGNED-FIELD in bignum-bits.lisp
 src/code/cross-sxhash.lisp	部分移植	compiler/sbcl/sxhash.lisp	動作検証済み	tests/sbcl-unit/crosshash.lisp	Numeric and symbol transforms, host number hashes, descriptor hash, fixnum cast and modular addition. Cold package integration remains unverified
 src/code/cross-type.lisp	未移植	-	未検証	-	-
-src/code/deadline.lisp	未移植	-	未検証	-	-
-src/code/debug-info.lisp	未移植	-	未検証	-	-
+src/code/deadline.lisp	部分移植	compiler/sbcl/direct-time.lisp	動作検証済み	tests/cl-image/deadline.cl	Direct WITH-DEADLINE, DECODE-TIMEOUT, internal time arithmetic and restart requests. Synchronous signaling. Thread interrupt masks pending.
+src/code/debug-info.lisp	部分移植	compiler/sbcl/sc-offset.lisp	動作検証済み	tests/sbcl-unit/arg-location.lisp	MAKE-SC+OFFSET packing and ANY-REG normalization. Compiled debug function and component metadata layouts via debug-dump-api.
 src/code/debug-int.lisp	未移植	-	未検証	-	-
 src/code/debug-var-io.lisp	部分移植	compiler/sbcl/debug-var-io.lisp	動作検証済み	tests/sbcl-unit/fixup-locs.lisp	Varints, strings, packed bits, three delta-coded relocation streams and position updates. SAP access and image integration remain unverified
 src/code/debug.lisp	未移植	-	未検証	-	-
 src/code/defbangstruct.lisp	未移植	-	未検証	-	-
-src/code/defbangtype.lisp	未移植	-	未検証	-	-
+src/code/defbangtype.lisp	部分移植	compiler/sbcl/defbangtype.lisp	動作検証済み	tests/sbcl-unit/defbangtype.lisp	Delayed and immediate DEF!TYPE expansion for the cross-host and direct target DEFTYPE. SB-XC package binding and queue execution remain unverified
 src/code/defmacro.lisp	未移植	-	未検証	-	-
-src/code/defpackage.lisp	未移植	-	未検証	-	-
-src/code/defsetfs.lisp	部分移植	compiler/cl-control.lisp	動作検証済み	tests/cl-image/the-place.cl	THE generalized place forwards its underlying place without evaluating the type form. SETF/PSETF, INCF, SHIFTF/ROTATEF, multiple values, symbol macros and REMF tested under portable diagnostic and reference SBCL. Native target build unverified
-src/code/defstruct.lisp	部分移植	compiler/sbcl/structure-ctor.lisp	動作検証済み	tests/sbcl-unit/structure-ctor.lisp	BOA lambda lists, keyword constructor selection, included defaults and field validation in structure-fields.lisp, ARM64 DSD offsets and bitmaps in raw-slots.lisp. See raw-layout and raw-slots units. Full image integration pending
+src/code/defpackage.lisp	部分移植	compiler/cl-symbols.lisp	動作検証済み	tests/cl-image/symbol-search.cl	FIND-ALL-SYMBOLS and APROPOS-LIST use native package tables. Direct BRIEFLY-DESCRIBE-SYMBOL and APROPOS in direct-printer.lisp.
+src/code/defsetfs.lisp	部分移植	compiler/cl-control.lisp	動作検証済み	tests/cl-image/the-place.cl	THE generalized place forwards its underlying place without evaluating the type form. SETF/PSETF, INCF, SHIFTF/ROTATEF, multiple values, symbol macros and REMF tested under portable diagnostic and reference SBCL. Native target build unverified Single-store byte field expansion in cross-byte.lisp.
+src/code/defstruct.lisp	部分移植	compiler/sbcl/structure-ctor.lisp	動作検証済み	tests/sbcl-unit/structure-ctor.lisp	BOA lambda lists, keyword constructor selection, included defaults and field validation in structure-fields.lisp, ARM64 DSD offsets and bitmaps in raw-slots.lisp. See raw-layout and raw-slots units. Full image integration pending MAKE-LOAD-FORM-SAVING-SLOTS and DSD-PRIMITIVES in load-form.lisp, structure field selection and unbound-slot forms checked by load-form unit.
 src/code/deftype.lisp	未移植	-	未検証	-	-
 src/code/deftypes-for-target.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/ratio.lisp	Six target exponent and significand range predicates
 src/code/describe-policy.lisp	未移植	-	未検証	-	-
 src/code/describe.lisp	未移植	-	未検証	-	-
 src/code/dyncount.lisp	未移植	-	未検証	-	-
-src/code/early-classoid.lisp	未移植	-	未検証	-	-
+src/code/early-classoid.lisp	部分移植	compiler/sbcl/arm64-layout.lisp	動作検証済み	tests/sbcl-unit/type-predicates.lisp	Cross-layout slot access, three structure flags and fixed ID capacity for ARM64 tests. Classoid lifecycle and packed target layouts pending. PACK-LAYOUT-FLAGS and CALCULATE-EXTRA-ID-WORDS for 64-bit layouts.
 src/code/early-constants.lisp	移植済み	compiler/sbcl/convert.lisp	動作検証済み	tests/cl-image/early.cl	All 16 BOOLE selectors and lambda-list keyword identities
 src/code/early-defmethod.lisp	未移植	-	未検証	-	-
 src/code/early-extensions.lisp	部分移植	compiler/sbcl/early-extensions.lisp	動作検証済み	tests/sbcl-unit/type-fold.lisp	ANY/TYPE, EVERY/TYPE, NOT/TYPE, AND/TYPE, DELQ1, ADJUST-LIST, COALESCE-TREE-P, name checks, numeric predicates and alignment
@@ -424,9 +424,9 @@ src/code/external-formats/enc-ucs.lisp	未移植	-	未検証	-	-
 src/code/external-formats/enc-utf.lisp	未移植	-	未検証	-	-
 src/code/external-formats/enc-win.lisp	未移植	-	未検証	-	-
 src/code/external-formats/mb-util.lisp	未移植	-	未検証	-	-
-src/code/fd-stream.lisp	未移植	-	未検証	-	-
+src/code/fd-stream.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	Direct BEEP using BELL-CHAR-CODE and FINISH-OUTPUT. Native descriptor streams pending.
 src/code/fdefinition.lisp	未移植	-	未検証	-	-
-src/code/filesys.lisp	未移植	-	未検証	-	-
+src/code/filesys.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	Direct SBCL-HOMEDIR-PATHNAME from the image binding. Automatic home discovery pending.
 src/code/final.lisp	未移植	-	未検証	-	-
 src/code/float-from-bits.lisp	移植済み	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/constructors.lisp	Both ARM64 functions, including hidden-bit masking, signed zeros, infinities and NaN payloads. LONG-FROM-BITS is x86 only
 src/code/float-trap.lisp	部分移植	compiler/sbcl/float-trap.lisp	動作検証済み	tests/sbcl-unit/traps.lisp	Trap masks and restoration, per-image exceptions, round modes and flush-to-zero for selected operations. No SIGFPE handler
@@ -436,7 +436,7 @@ src/code/foreign-load.lisp	未移植	-	未検証	-	-
 src/code/foreign.lisp	未移植	-	未検証	-	-
 src/code/format-directive.lisp	未移植	-	未検証	-	-
 src/code/format-time.lisp	未移植	-	未検証	-	-
-src/code/format.lisp	未移植	-	未検証	-	-
+src/code/format.lisp	部分移植	compiler/cl-format.lisp	動作検証済み	bench/compat/reader-group.lsp	EXTRACT-USER-FUN-NAME and slash directive parsing in the native CL FORMAT and FORMATTER paths. Non-exported symbols and argument parameters covered.
 src/code/full-eval.lisp	未移植	-	未検証	-	-
 src/code/function-names.lisp	部分移植	compiler/sbcl/function-names.lisp	動作検証済み	tests/sbcl-unit/names.lisp	Symbol, SETF and CAS validation and implicit block names. Custom checker registration requires image verification. Permanent linkage rules remain unported
 src/code/funutils.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	IDENTITY, CONSTANTLY, COMPLEMENT
@@ -451,45 +451,45 @@ src/code/icf.lisp	未移植	-	未検証	-	-
 src/code/initial-method.lisp	未移植	-	未検証	-	-
 src/code/inspect.lisp	未移植	-	未検証	-	-
 src/code/interr.lisp	未移植	-	未検証	-	-
-src/code/irrat.lisp	部分移植	compiler/sbcl/irrat.lisp	動作検証済み	tests/sbcl-unit/irrat.lisp	Nonfinite real EXPT, SQRT, LOG and complex SQRT and LOG. Complex magnitude in cl-math.lisp
+src/code/irrat.lisp	部分移植	compiler/sbcl/irrat.lisp	動作検証済み	tests/sbcl-unit/irrat.lisp	Nonfinite real EXPT, SQRT, LOG and complex SQRT and LOG. Complex magnitude in cl-math.lisp. Direct circular and hyperbolic functions, inverses, EXP, PHASE and CIS in direct-number.lisp with ARM64 libm. See tests/cl-image/irrat.cl and irrat-complex.cl
 src/code/late-condition.lisp	未移植	-	未検証	-	-
 src/code/late-extensions.lisp	未移植	-	未検証	-	-
 src/code/late-globaldb.lisp	未移植	-	未検証	-	-
 src/code/linkage-space.lisp	未移植	-	未検証	-	-
 src/code/linux-os.lisp	未移植	-	未検証	-	-
 src/code/list.lisp	部分移植	compiler/sbcl/lists.lisp	動作検証済み	tests/sbcl-port.cl	Selected translated list functions, searches and set operations
-src/code/load.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-vector.lisp	Numeric and character FOP readers, specialized vectors and bounded exact arithmetic stack. Full SBCL file loader remains unported
+src/code/load.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-vector.lisp	Numeric and character FOP readers, specialized vectors and bounded exact arithmetic stack. Full SBCL file loader remains unported !UNPACK-FIXUP-INFO in code-fixups.lisp. code-fop parses LOAD-CODE records, entry headers and trailer sizes before advancing the cursor. FASL version checks, stack and table operations, literal FOPs, shared and cyclic references via fop-stack and fop-symbols. A data-only group loaded on SBCL 2.6.11. Verified one-function FOP-STRUCT, LOAD-CODE, FUN-ENTRY and toplevel calls via load-code and arm64-leaf. Other code shapes are rejected.
 src/code/lockfree-list.lisp	未移植	-	未検証	-	-
 src/code/loongarch64-vm.lisp	未移植	-	未検証	-	-
 src/code/loop.lisp	Lispect固有実装	compiler/cl-control.lisp	動作検証済み	tests/cl-image/native.cl	Loop drivers and actions. Arithmetic terminal binding differs from ANSI suite
-src/code/macroexpand.lisp	未移植	-	未検証	-	-
-src/code/macros.lisp	未移植	-	未検証	-	-
+src/code/macroexpand.lisp	部分移植	compiler/sbcl/macroexpand.lisp	動作検証済み	tests/sbcl-unit/macroexpand.lisp	Macro and symbol expansion, dynamic hook dispatch, internal special form guards and compiler macro lookup with local shadowing. Image and compiler macro setter integration pending
+src/code/macros.lisp	部分移植	compiler/sbcl/direct-printer.lisp	動作検証済み	tests/cl-image/unreadable-object.cl	Direct PRINT-UNREADABLE-OBJECT and WITH-OPEN-STREAM with host DEFMACRO. See also tests/cl-image/logical-paths.cl. Full file pending.
 src/code/maphash.lisp	未移植	-	未検証	-	-
 src/code/mips-vm.lisp	未移植	-	未検証	-	-
 src/code/mipsstrops.lisp	未移植	-	未検証	-	-
 src/code/misc-aliens.lisp	未移植	-	未検証	-	-
 src/code/misc.lisp	移植済み	compiler/sbcl/convert.lisp	動作検証済み	tests/cl-image/identity.cl	Implementation identity adapted for the host
-src/code/module.lisp	未移植	-	未検証	-	-
+src/code/module.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	PROVIDE, REQUIRE, provider lists, error wrapper and contrib search. Full startup and compiled contrib loading pending.
 src/code/ntrace.lisp	未移植	-	未検証	-	-
-src/code/number-dispatch.lisp	未移植	-	未検証	-	-
-src/code/numbers.lisp	部分移植	compiler/sbcl/complex.lisp	動作検証済み	tests/sbcl-unit/complex.lisp	Canonical complex arithmetic and Smith-style division. Selected integer and byte operations in generated.lisp. SIGNUM in compiler/cl-math.lisp checked with tests/cl-image/signum.cl against reference SBCL and diagnostic; actual cold-host float file loaded
+src/code/number-dispatch.lisp	部分移植	compiler/sbcl/direct-number.lisp	動作検証済み	tests/cl-image/number-dispatch.cl	All ten definitions extracted. Foreach, pair dispatch, error paths, ratio and contagion helpers checked. Full operator matrix pending.
+src/code/numbers.lisp	部分移植	compiler/sbcl/complex.lisp	動作検証済み	tests/sbcl-unit/complex.lisp	Canonical complex arithmetic and Smith-style division. Selected integer and byte operations in generated.lisp. SIGNUM in compiler/cl-math.lisp checked with tests/cl-image/signum.cl against reference SBCL and diagnostic; actual cold-host float file loaded ASH, ASH-RIGHT-TWO-WORDS and MASK-SIGNED-FIELD in bignum-bits.lisp. Corrected the positive fixnum width in the converter.
 src/code/octets.lisp	未移植	-	未検証	-	-
 src/code/package.lisp	未移植	-	未検証	-	-
-src/code/parse-body.lisp	未移植	-	未検証	-	-
+src/code/parse-body.lisp	移植済み	compiler/sbcl/parse-body.lisp	動作検証済み	tests/sbcl-unit/parse-body.lisp	PARSE-BODY handles doc strings between declarations, trailing strings, duplicate docs and DECLAIM diagnostics. Used by SX-LAMBDA and CE-FUNCTION-SCOPE
 src/code/parse-defmacro-errors.lisp	未移植	-	未検証	-	-
 src/code/pathname.lisp	未移植	-	未検証	-	-
 src/code/ppc-vm.lisp	未移植	-	未検証	-	-
-src/code/pprint.lisp	未移植	-	未検証	-	-
+src/code/pprint.lisp	部分移植	compiler/sbcl/direct-printer.lisp	動作検証済み	tests/cl-image/unreadable-object.cl	Direct PRINT-PRETTY-ON-STREAM-P. Native pretty stream recognition pending image verification.
 src/code/pred.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	NOT and STREAMP
-src/code/primordial-extensions.lisp	未移植	-	未検証	-	-
+src/code/primordial-extensions.lisp	部分移植	compiler/sbcl/primordial.lisp	動作検証済み	tests/sbcl-unit/primordial.lisp	Cycle and length checks, MEMQ, ASSQ, RECONS, DX bindings, NAMED-LET, DEFENUM, AWHEN and ACOND. Symbol constructors, EQX and HASH-CONS in primordial-api.lisp pending native verification Direct DX-FLET for the printer expansion.
 src/code/primordial-type.lisp	未移植	-	未検証	-	-
-src/code/print.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/cast.lisp	PRINT-OBJECT for nonfinite floats with an explicit SB-EXT prefix, default reader policy
+src/code/print.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/cast.lisp	PRINT-OBJECT for nonfinite floats with an explicit SB-EXT prefix, default reader policy ci-print-vector renders numeric arrays directly, with #A for readable output. tests/sbcl-unit/print-vector.lisp checks traversal and spelling. Direct %PRINT-UNREADABLE-OBJECT and PRINT-NOT-READABLE-ERROR, with a host stream and diagnostic identity adapter.
 src/code/profile.lisp	未移植	-	未検証	-	-
 src/code/purify.lisp	未移植	-	未検証	-	-
 src/code/quantifiers.lisp	未移植	-	未検証	-	-
-src/code/query.lisp	未移植	-	未検証	-	-
-src/code/random.lisp	未移植	-	未検証	-	-
-src/code/reader.lisp	部分移植	compiler/cl-reader.lisp	動作検証済み	tests/sbcl-unit/reader.lisp	TRUNCATE-EXPONENT and MAKE-FLOAT are in compiler/cl-reader.lisp. Decimal conversion is shared with the cross reader
+src/code/query.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	All six query definitions extracted. Two-way stream responses and prompts checked. Terminal integration pending.
+src/code/random.lisp	移植済み	compiler/sbcl/random-state.lisp	動作検証済み	tests/sbcl-unit/random-layout.lisp	Frozen RANDOM-STATE descriptor, read-only 627-word UB32 slot, positional and keyword construction in random-api.lisp. Registration, layout and copy ownership checked with isolated lanes
+src/code/reader.lisp	部分移植	compiler/cl-reader.lisp	動作検証済み	tests/sbcl-unit/reader.lisp	TRUNCATE-EXPONENT and MAKE-FLOAT are in compiler/cl-reader.lisp. Decimal conversion is shared with the cross reader. Readtable copying, syntax classes, dispatch and escapes in sbcl/host.lisp and cl-reader.lisp, verified by bench/compat/reader-group.lsp
 src/code/readtable.lisp	Lispect固有実装	compiler/sbcl/host.lisp	動作検証済み	tests/cl-image.lisp	Readtable customization subset
 src/code/redblack.lisp	未移植	-	未検証	-	-
 src/code/repack-xref.lisp	未移植	-	未検証	-	-
@@ -499,15 +499,15 @@ src/code/room.lisp	未移植	-	未検証	-	-
 src/code/run-program.lisp	未移植	-	未検証	-	-
 src/code/rwlock.lisp	未移植	-	未検証	-	-
 src/code/save.lisp	未移植	-	未検証	-	-
-src/code/sc-offset.lisp	未移植	-	未検証	-	-
+src/code/sc-offset.lisp	移植済み	compiler/sbcl/sc-offset.lisp	動作検証済み	tests/sbcl-unit/arg-location.lisp	27-bit SC+OFFSET layout, two SC fields, offset field, readers, byte specifiers and type registration in arg-location-api.
 src/code/seq.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	List reversal; REDUCE range, order, KEY, initial value and empty/singleton in compiler/cl-sequences.lisp, tests/cl-image/reduce-key.cl and reduce-timestamp.sh. Actual OUTPUTS-UP-TO-DATE tested against stock and diagnostic; native build unverified
 src/code/serve-event.lisp	未移植	-	未検証	-	-
 src/code/setf-funs.lisp	未移植	-	未検証	-	-
 src/code/setf.lisp	未移植	-	未検証	-	-
 src/code/shaketree.lisp	未移植	-	未検証	-	-
 src/code/share-vm.lisp	未移植	-	未検証	-	-
-src/code/sharpm.lisp	部分移植	compiler/sbcl/sharpm.lisp	動作検証済み	tests/sbcl-unit/sharp-reader.lisp	Vector and bit padding, rational radices, #C, #: and FEATUREP. See raw-slots for #S argument preparation and circular substitution. Full readtable dispatch unverified
-src/code/show.lisp	未移植	-	未検証	-	-
+src/code/sharpm.lisp	部分移植	compiler/sbcl/sharpm.lisp	動作検証済み	tests/sbcl-unit/sharp-reader.lisp	Vector and bit padding, rational radices, #C, #: and FEATUREP. See raw-slots for #S argument preparation and circular substitution. Full readtable dispatch unverified cf-literal-array reads unranked #A dimensions, element type and contents. Extract SHARP-VERTICAL-BAR and IGNORE-NUMARG for early cold reader use without modifying shebang.lisp.
+src/code/show.lisp	移植済み	compiler/sbcl/show.lisp	動作検証済み	tests/sbcl-unit/show.lisp	All four debugging macros and the dynamic flag. show-api uses SB-SYS:%PRIMITIVE PRINT on the target, with feature combinations checked using isolated printer and buffer adapters. Historical stage 4 not rerun.
 src/code/signal.lisp	未移植	-	未検証	-	-
 src/code/simd-fndb.lisp	未移植	-	未検証	-	-
 src/code/simple-fun.lisp	未移植	-	未検証	-	-
@@ -517,7 +517,7 @@ src/code/source-location.lisp	未移植	-	未検証	-	-
 src/code/sparc-vm.lisp	未移植	-	未検証	-	-
 src/code/specializable-array.lisp	部分移植	compiler/sbcl/specializable-array.lisp	動作検証済み	tests/sbcl-unit/xc-octets.lisp	Host element type and widetag selection, big-endian UBN conversion and registry pruning. File, package and reader integration unverified
 src/code/step.lisp	未移植	-	未検証	-	-
-src/code/stream.lisp	部分移植	compiler/cl-format.lisp	動作検証済み	tests/cl-image/views.cl	Buffered READ-LINE cursor and EOF secondary value
+src/code/stream.lisp	部分移植	compiler/cl-format.lisp	動作検証済み	tests/cl-image/views.cl	Buffered READ-LINE cursor and EOF secondary value. Concatenated and echo streams with reader, sequence and byte I/O in sbcl/streams.lisp, verified by bench/compat/stream-group.lsp
 src/code/string-hash.lisp	移植済み	compiler/sbcl/sxhash.lisp	動作検証済み	tests/sbcl-unit/string-hash.lisp	ARM64 string and substring hashes, alternating truncation, MIX, WORD-MIX, FMIX64, signed and positive hash wrappers and HASH-LAYOUT-NAME. See sxhash.lisp and crosshash.lisp tests
 src/code/string.lisp	部分移植	compiler/sbcl/generated.lisp	動作検証済み	tests/sbcl-port.cl	Selected comparisons and trimming
 src/code/stubs.lisp	未移植	-	未検証	-	-
@@ -525,22 +525,22 @@ src/code/sunos-os.lisp	未移植	-	未検証	-	-
 src/code/symbol.lisp	Lispect固有実装	compiler/cl-symbols.lisp	動作検証済み	tests/cl-image/native.cl	Symbol spelling, designators and property cells
 src/code/sysmacs.lisp	未移植	-	未検証	-	-
 src/code/target-alieneval.lisp	未移植	-	未検証	-	-
-src/code/target-c-call.lisp	未移植	-	未検証	-	-
+src/code/target-c-call.lisp	部分移植	compiler/sbcl/alien-parse.lisp	動作検証済み	tests/sbcl-unit/arm64-c-call.lisp	Darwin signed and unsigned widths, floating aliases, UTF8-STRING and VOID type expansion. String naturalization pending.
 src/code/target-char.lisp	部分移植	compiler/sbcl/characters.lisp	動作検証済み	tests/sbcl-char-order.lisp	EQUAL-CHAR-CODE, two-character comparisons and Unicode reversible case pairs. Converted predicates remain in generated.lisp
-src/code/target-defstruct.lisp	部分移植	compiler/sbcl/structure-storage.lisp	動作検証済み	tests/sbcl-unit/raw-slots.lisp	Mixed instance allocation, unboxed lane access and copy, physical DSD indexing in instance.lisp, flat #S output in structure-io.lisp. Unit uses a word vector in place of native heap primitives
-src/code/target-error.lisp	部分移植	compiler/cl-symbols.lisp	動作検証済み	tests/cl-image/host.cl	Restart lookup and invocation, incomplete condition association
+src/code/target-defstruct.lisp	部分移植	compiler/sbcl/structure-storage.lisp	動作検証済み	tests/sbcl-unit/raw-slots.lisp	Mixed instance allocation, unboxed lane access and copy, physical DSD indexing in instance.lisp, flat #S output in structure-io.lisp. Unit uses a word vector in place of native heap primitives Decode the signed 32-bit LAYOUT-ID at the depthoid in a packed target word vector.
+src/code/target-error.lisp	部分移植	compiler/cl-symbols.lisp	動作検証済み	tests/cl-image/condition-fields.cl	Restart lookup and invocation, READ-EVALUATED-FORM, stream/file and type condition fields. Incomplete condition association.
 src/code/target-exception.lisp	未移植	-	未検証	-	-
 src/code/target-extensions.lisp	未移植	-	未検証	-	-
 src/code/target-float.lisp	移植済み	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/constructors.lisp	Five ARM64 functions. RATIONALIZE also covered by tests/sbcl-float.lisp. Function tests only
-src/code/target-format.lisp	部分移植	compiler/cl-format.lisp	動作検証済み	tests/sbcl-port.cl	Integer fields, padding and cardinal and ordinal tables
+src/code/target-format.lisp	部分移植	compiler/cl-format.lisp	動作検証済み	tests/sbcl-port.cl	Integer fields, padding, cardinal and ordinal tables, user directives with colon, at-sign and parameters (bench/compat/reader-group.lsp)
 src/code/target-hash-table.lisp	部分移植	compiler/cl-functions.lisp	動作検証済み	tests/cl-image/hash-misc.cl	Structural EQUAL hashing of list keys and collision checks
 src/code/target-lfhash.lisp	未移植	-	未検証	-	-
 src/code/target-lflist.lisp	未移植	-	未検証	-	-
 src/code/target-load.lisp	未移植	-	未検証	-	-
-src/code/target-misc.lisp	未移植	-	未検証	-	-
+src/code/target-misc.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/environment.cl	Direct SHORT-SITE-NAME and LONG-SITE-NAME. Other host identity operations pending.
 src/code/target-package.lisp	Lispect固有実装	compiler/cl-functions.lisp	動作検証済み	tests/cl-image.lisp	Image package registry and symbol lookup
-src/code/target-pathname.lisp	部分移植	compiler/cl-files.lisp	動作検証済み	tests/cl-image/host.cl	Relative directory merging and upward components
-src/code/target-random.lisp	未移植	-	未検証	-	-
+src/code/target-pathname.lisp	部分移植	compiler/cl-files.lisp	動作検証済み	tests/cl-image/path-components.cl	Unix components, wildcard capture, logical hosts and translation chains. Direct LOGICAL-NAMESTRING-P and DEFTYPE in direct-printer.lisp. See tests/cl-image/logical-paths.cl. Partial parser.
+src/code/target-random.lisp	部分移植	compiler/sbcl/target-random.lisp	動作検証済み	tests/sbcl-unit/random-state.lisp	ARM64 MT19937 initialization, twist, temper, single-word and vector seeding, fixnum and float sampling. See random-float and random-integer. OS entropy uses Darwin od. Fallback seed and image I/O unverified
 src/code/target-signal-common.lisp	未移植	-	未検証	-	-
 src/code/target-signal.lisp	未移植	-	未検証	-	-
 src/code/target-stream.lisp	Lispect固有実装	compiler/sbcl/streams.lisp	動作検証済み	tests/cl-image/native.cl	Read-only host files and process-local writes
@@ -550,19 +550,19 @@ src/code/target-unicode.lisp	部分移植	compiler/sbcl/character-names.lisp	動
 src/code/text-space.lisp	未移植	-	未検証	-	-
 src/code/thread-structs.lisp	未移植	-	未検証	-	-
 src/code/thread.lisp	未移植	-	未検証	-	-
-src/code/time.lisp	未移植	-	未検証	-	-
+src/code/time.lisp	部分移植	compiler/sbcl/direct-time.lisp	動作検証済み	tests/cl-image/calendar.cl	Direct Gregorian encode, decode, range conversion, short-year selection and GET-DECODED-TIME. Timing instrumentation pending.
 src/code/timer.lisp	未移植	-	未検証	-	-
-src/code/toplevel.lisp	未移植	-	未検証	-	-
+src/code/toplevel.lisp	部分移植	compiler/sbcl/direct-time.lisp	動作検証済み	tests/cl-image/sleep.cl	Direct SPLIT-RATIO-FOR-SLEEP, %NANOSLEEP, Unix %SLEEP and SLEEP. Full toplevel pending.
 src/code/traceroot.lisp	未移植	-	未検証	-	-
-src/code/type-class.lisp	未移植	-	未検証	-	-
+src/code/type-class.lisp	部分移植	compiler/sbcl/type-class.lisp	動作検証済み	tests/sbcl-unit/numeric-type.lisp	Nine numeric aspects, range readers, numeric-union and single-range predicates. General CTYPE construction and interning pending.
 src/code/type-init.lisp	未移植	-	未検証	-	-
-src/code/type.lisp	部分移植	compiler/sbcl/numeric-type.lisp	動作検証済み	tests/sbcl-unit/numeric-type.lisp	Sorted rational and floating range tests, run masks, NaN and upgraded complex parts. General type algebra and subtype predicates still incomplete
+src/code/type.lisp	部分移植	compiler/sbcl/numeric-type.lisp	動作検証済み	tests/sbcl-unit/numeric-type.lisp	Sorted rational and floating range tests, run masks, NaN and upgraded complex parts. General type algebra and subtype predicates still incomplete VALUES-TYPES on normalized value signatures in return-info. Numeric-union membership for reals and both complex parts using type-class aspects.
 src/code/typep.lisp	未移植	-	未検証	-	-
-src/code/uncross.lisp	未移植	-	未検証	-	-
+src/code/uncross.lisp	部分移植	compiler/sbcl/uncross.lisp	動作検証済み	tests/sbcl-unit/uncross.lisp	Identity-based SB-XC and XC-STRICT-CL symbol mapping, iterative cons reconstruction preserving unchanged branches. Cold package bindings not yet verified
 src/code/unicode-norm.lisp	未移植	-	未検証	-	-
 src/code/unix-foreign-load.lisp	未移植	-	未検証	-	-
 src/code/unix-pathname.lisp	未移植	-	未検証	-	-
-src/code/unix.lisp	未移植	-	未検証	-	-
+src/code/unix.lisp	部分移植	compiler/cl-functions.lisp	動作検証済み	tests/cl-image/calendar.cl	Darwin timezone and nanosleep bindings, microsecond and nanosecond scales. Other Unix services pending.
 src/code/warm-error.lisp	未移植	-	未検証	-	-
 src/code/warm-lib.lisp	未移植	-	未検証	-	-
 src/code/warm-mswin.lisp	未移植	-	未検証	-	-
@@ -591,7 +591,7 @@ src/cold/snapshot.lisp	未移植	-	未検証	-	-
 src/cold/ucd-filespecs.lisp-expr	未移植	-	未検証	-	-
 src/cold/undefined-fun-allowlist.lisp-expr	未移植	-	未検証	-	-
 src/cold/warm.lisp	未移植	-	未検証	-	-
-src/compiler/aliencomp.lisp	未移植	-	未検証	-	-
+src/compiler/aliencomp.lisp	部分移植	compiler/sbcl/alien-args.lisp	動作検証済み	tests/sbcl-unit/arm64-c-call.lisp	ARG-TN-LOADER and EXTRACT-ARG-TNS. The call sequence itself is pending. alien-convert.lisp adds LTN annotation and IR2 conversion. A void named call inserted allocation, call and deallocation in the component fixture.
 src/compiler/arm/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/arm/arith.lisp	未移植	-	未検証	-	-
 src/compiler/arm/array.lisp	未移植	-	未検証	-	-
@@ -616,105 +616,105 @@ src/compiler/arm/target-insts.lisp	未移植	-	未検証	-	-
 src/compiler/arm/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/arm/values.lisp	未移植	-	未検証	-	-
 src/compiler/arm/vm.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/alloc.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/arith.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/array.lisp	部分移植	compiler/sbcl/array.lisp	動作検証済み	tests/sbcl-unit/packed-integers.lisp	DATA-VECTOR-REF/SET word layout for numeric lanes. Ordinary Lispect operations lower through runtime/sbcl/packed.lisp. VOP register allocation remains unported
-src/compiler/arm64/c-call.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/call.lisp	Lispect固有実装	compiler/sbcl/arm-args.lisp	動作検証済み	tests/cl-heap.lisp	Private rooted call ABI
-src/compiler/arm64/cell.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/char.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/debug.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/float.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/fields.lisp	Signed bit access and word assembly as Lispect functions. Native FP VOP selection remains unported
-src/compiler/arm64/insts.lisp	部分移植	compiler/sbcl/arm64-fixup.lisp	動作検証済み	tests/sbcl-unit/arm64-fields.lisp	FIXUP-CODE-OBJECT fields for local ARM64 words. Branch and move-wide sites use the Lispect image emitter. Foreign linkage remains open
-src/compiler/arm64/macros.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/memory.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/move.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/nlx.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/parms.lisp	部分移植	compiler/sbcl/float-trap.lisp	動作検証済み	tests/sbcl-unit/rounding.lisp	ARM64 rounding, FPSR exception and FPCR trap fields only
-src/compiler/arm64/pred.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/sap.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/show.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/simd-pack.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/subprim.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/system.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/target-insts.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/type-vops.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/values.lisp	未移植	-	未検証	-	-
-src/compiler/arm64/vm.lisp	未移植	-	未検証	-	-
+src/compiler/arm64/alloc.lisp	部分移植	compiler/sbcl/arm64-alloc-emit.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Fixed/variable allocation, value cell, closure, FDEFN and unbound marker templates. Stack closure and heap cell emission checked. List allocator and full runtime integration pending. LIST, LIST*, unaligned dynamic extent cons and MAYBE-LOAD implemented. Non-target immobile allocation pending.
+src/compiler/arm64/arith.lisp	部分移植	compiler/sbcl/arm64-vop.lisp	動作検証済み	tests/sbcl-unit/arm64-vop.lisp	Register-only INST plan lowering into a segment. NEGATE/FIXNUM checked for X1 and X2. See modarith.lisp and cross-modular unit for arithmetic on words and fixnums. Full VOP generation pending Arm64-emitter-port translates the 18 register forms of DEFINE-BINOP and the explicit LOGAND VOPs into arm64-binops. Mixed tagged/untagged emission and costs checked in backend. The Lispect converter expands 15 constant arithmetic and logical variants. Tests cover negative constants, most-negative-fixnum, logical masks, and wide constants. LOGANDC2 disables the constant form in source.
+src/compiler/arm64/array.lisp	部分移植	compiler/sbcl/array.lisp	動作検証済み	tests/sbcl-unit/packed-integers.lisp	DATA-VECTOR-REF/SET word layout for numeric lanes. Ordinary Lispect operations lower through runtime/sbcl/packed.lisp. VOP register allocation remains unported 63 generated VOPs for full, partial and packed data, bit tests, raw and weak words and header allocation. ARM64 vector test covers immediate and scaled access.
+src/compiler/arm64/c-call.lisp	部分移植	compiler/sbcl/arm64-c-call.lisp	動作検証済み	tests/sbcl-unit/arm64-c-call.lisp	Darwin scalar and record arguments, HFA, result slots, variadic boundary, MAKE-CALL-OUT-TNS, partial loads, sign extension and number-stack words. Unit substitutes allocation. Live foreign call pending. EMIT-C-CALL for threaded Darwin, fixed clobber TNs and ADR after label relaxation, checked with the named call probe.
+src/compiler/arm64/call.lisp	部分移植	compiler/sbcl/entry-api.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	External frame and stack setup, VERIFY-ARG-COUNT with ELSEWHERE trap, wired NARGS and call constants. Save locations in gtn-api, return generators in arm64-return and ir2-branch. Private rooted ABI remains in arm-args. More arguments and closure setup pending. Number-stack allocation, alignment and return restoration in arm64-frame, and CURRENT-FP. Regular, named and static fixed, multiple and tail calls. Frame and static LENGTH transfer checked at the word level. Non-static fixed ABI and variable call operands remain.
+src/compiler/arm64/cell.lisp	部分移植	compiler/sbcl/arm64-unwind.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	UNBIND-TO-HERE wired TLS restore and binding stack erasure checked inside both unwind paths. Generated slot, value cell, closure and instance access templates. Closure slot and conservative write barrier checks in component. All twelve raw instance reference and store register forms. Offset and index tests in type-predicates.
+src/compiler/arm64/char.lisp	移植済み	compiler/sbcl/arm64-character.lisp	動作検証済み	tests/sbcl-unit/char-vop.lisp	Character moves and argument passing, CHAR-CODE and CODE-CHAR, variable and constant comparisons and all three BASE-CHAR-P variants. Operand tests also in backend. Runtime registration not verified in the image.
+src/compiler/arm64/debug.lisp	移植済み	compiler/sbcl/arm64-intrinsic-words.lisp	動作検証済み	tests/sbcl-unit/char-vop.lisp	Current SP/FP, stack reference and write, code header from function and object address conversions, with generated VOP declarations. Checked offsets, conditional exit and operand target. No raw memory execution.
+src/compiler/arm64/float.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-unit/fields.lisp	Signed bit access and word assembly as Lispect functions. Native FP VOP selection remains unported ARM64 floating-point transfer costs in move-costs.lisp checked by backend unit. arm64-coerce also emits scalar FP register moves, boxed single conversions and double loads. MOVE-FROM-DOUBLE now emits a boxed allocation.
+src/compiler/arm64/insts.lisp	部分移植	compiler/sbcl/arm64-emitter-port.lisp	動作検証済み	tests/sbcl-unit/arm64-format.lisp	All 56 DEF-EMITTER layouts converted to arm64-emitters.lisp. Register encodings, logical masks, branches and fixups in arm64-register, arm64-immediate and arm64-fixup. Only sampled calls checked. Full instruction macros pending Forward B.cond and backward BL label fixups plus RET checked by label-branch. SIMPLE-FUN header relocation via arm64-entry, aligned at final segment positions. LOAD-CONSTANT ADR or LDR literal chooser and final-position fixups in arm64-constant. CBZ and CBNZ use signed 19-bit label fixups. arm64-inline canonicalizes scalar and complex constants, stable sorts and emits data. Label loads and ADR after relaxation have a focused entry-segment probe. Relocatable ADR and LDR expand to ADRP pairs for the file assembler, direct B/BL use unconditional branch fixups. Signed 9-bit and scaled unsigned 12-bit access offsets checked. LDR Q literal fixups, NEON modified-immediate, lane-copy and ZIP1 encodings. TBZ*/TBNZ* chooser and short/long patches in arm64-test-branch, checked by label-branch. System register table and ENCODE/DECODE-SYS-REG from +SYSTEM-REGISTERS+.
+src/compiler/arm64/macros.lisp	部分移植	compiler/sbcl/arm64-move.lisp	動作検証済み	tests/sbcl-unit/arm64-move.lisp	LOAD-STACK-OFFSET and STORE-STACK-OFFSET for descriptor TNs, including large offsets via TMP. Other assembler macros pending. GENERATE-ERROR-CODE+ and EMIT-ERROR-BREAK for the implicit NARGS invalid count trap in entry-api. ALLOCATION, ALLOCATION-TRAMP, WITH-FIXED-ALLOCATION and PSEUDO-ATOMIC in arm64-alloc-emit and arm64-alloc. EMIT-ERROR-BREAK packs the first argument and emits aligned varints. Debug location notes pending. Full and partial vector accessors use byte and register offsets. Pointer stores request a card barrier when required.
+src/compiler/arm64/memory.lisp	部分移植	compiler/sbcl/arm64-memory.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Cell accesses, card-marking relocation, word and pair CAS, atomic stable hash flag. Focused word checks and generated operand lifetime tests. Debug barrier diagnostics and allocator exemptions pending.
+src/compiler/arm64/move.lisp	部分移植	compiler/sbcl/arm64-move.lisp	動作検証済み	tests/sbcl-unit/arm64-move.lisp	MOVE register, stack, tagged integer and character cases, MOVZ/MOVN/MOVK fallback, plus move-costs. Unboxed float moves pending. Boxed LOAD-CONSTANT in MOVE uses the constant chooser. MOVE-TO-WORD/FIXNUM and MOVE-FROM-WORD/FIXNUM including same-register coercions in arm64-coerce. Number-frame loads and stores for raw and scalar floating register saves. MOVE-CONDITIONAL-RESULT joins NIL and T from the static symbol area.
+src/compiler/arm64/nlx.lisp	部分移植	compiler/sbcl/arm64-values.lisp	動作検証済み	tests/sbcl-unit/arm64-values.lisp	CURRENT-STACK-POINTER copies CSP into a register or a control-stack slot. Other non-local control operations pending. CURRENT-BINDING-POINTER, CURRENT-NSP and SET-NSP instruction words checked. Catch and unwind record layout, cleanup unlink, NLX landing sequences for fixed and multiple values, unwind-to-frame-and-call and VOP tables. No live unwinding.
+src/compiler/arm64/parms.lisp	部分移植	compiler/sbcl/float-trap.lisp	動作検証済み	tests/sbcl-unit/rounding.lisp	ARM64 rounding, FPSR exception and FPCR trap fields only Word sizes in early-vm.lisp. Threaded target static symbol and function ordering in static-syms. Nine trap indices generated from DEFENUM.
+src/compiler/arm64/pred.lisp	部分移植	compiler/sbcl/ir2-branch.lisp	動作検証済み	tests/sbcl-unit/ir2-branch.lisp	ARM64 branch and branch-if generators, IF-EQ and condition inversion. The unit covers CMP registers and fall-through direction. Other predicates pending. Six MOVE-IF variants with register inputs, CSEL and FCSEL. Immediate operands are materialized before selection.
+src/compiler/arm64/sap.lisp	部分移植	compiler/sbcl/arm64-sap.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Lispect converts all 12 DEF-SYSTEM-REF-AND-SET declarations. Register and immediate access, indexed loads, pointer arithmetic, CAS and LSE templates. Isolated table and word tests. SAP boxing and end-to-end access pending. MOVE-FROM-SAP and MOVE-TO-SAP now include allocation and pointer extraction. Heap integration pending.
+src/compiler/arm64/show.lisp	移植済み	compiler/sbcl/arm64-show.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	PRINT VOP registration, register targets, optional NFP save, debug_print and call_into_c references and returned object move. Isolated checks on metadata and emitted code, no runtime invocation.
+src/compiler/arm64/simd-pack.lisp	部分移植	compiler/sbcl/arm64-neon.lisp	動作検証済み	tests/sbcl-unit/neon.lisp	Generated all 25 move and computation VOPs, 10 element classes, pack constructors and lane access, NEON immediate patterns, stack and literal transfers. Raw execution, boxed constants and CL integration pending.
+src/compiler/arm64/subprim.lisp	移植済み	compiler/sbcl/arm64-intrinsic-words.lisp	動作検証済み	tests/sbcl-unit/char-vop.lisp	LENGTH/LIST, both policy branches. Register costs and timing derived from the pinned DEFINE-VOP form, checked against SBCL. Loop edges and OBJECT-NOT-LIST-ERROR word tested.
+src/compiler/arm64/system.lisp	部分移植	compiler/sbcl/arm64-system.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	Generated 29 system declarations with ARM64 tag, header, code, thread, interrupt, barrier, coverage and arena emitters. Word tests cover headers, thread offsets and barriers. End-to-end coverage instrumentation pending.
+src/compiler/arm64/target-insts.lisp	部分移植	compiler/sbcl/arm64-target-insts.lisp	動作検証済み	tests/sbcl-unit/target-insts.lisp	Immediate, FP, register, condition, writeback and Advanced SIMD field decoders and printers. Segment view uses Lispect vectors. DSTATE annotations, system registers and traps pending. SNARF-ERROR-JUNK on ARM64 byte vectors plus system register names.
+src/compiler/arm64/type-vops.lisp	部分移植	compiler/sbcl/arm64-types.lisp	動作検証済み	tests/sbcl-unit/type-predicates.lisp	Guarded header loads, flags, tagged/word/128-bit tests, integer comparisons, combined moves, structure flags and layout ID comparisons. TN narrowing and live layout references unverified.
+src/compiler/arm64/values.lisp	部分移植	compiler/sbcl/arm64-values.lisp	動作検証済み	tests/sbcl-unit/arm64-values.lisp	RESET-STACK-POINTER, %%NIP-VALUES and PUSH-VALUES register paths. Constant pool addressing, rest arguments and lists pending.
+src/compiler/arm64/vm.lisp	部分移植	compiler/sbcl/arm64-vm.lisp	動作検証済み	tests/sbcl-unit/arm64-vm.lisp	Threaded Darwin register names, integer pairs, storage bases and 36 storage classes including NEON. Register argument convention, TN generation and allocation incomplete IMMEDIATE-CONSTANT-SC scalar and static symbol cases. Lockless tail singleton pending.
 src/compiler/array-tran.lisp	未移植	-	未検証	-	-
-src/compiler/assem.lisp	未移植	-	未検証	-	-
-src/compiler/backend.lisp	未移植	-	未検証	-	-
+src/compiler/assem.lisp	部分移植	compiler/sbcl/assem.lisp	動作検証済み	tests/sbcl-unit/segment.lisp	ARM64 segments, labels, statement lists, section composition, chooser passes, label patches, padding and compaction. Trailer layout and symbolic branches checked separately. Whole-component assembly and scheduling not verified Little-endian .LISPWORDS and deferred label addresses in code-fixups.
+src/compiler/backend.lisp	部分移植	compiler/sbcl/vop-api.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Per-image ARM64 storage class tables, primitive indexes and byte order. Isolated initialization uses test symbols and hash containers
 src/compiler/bit-util.lisp	未移植	-	未検証	-	-
-src/compiler/bitops-derive-type.lisp	未移植	-	未検証	-	-
+src/compiler/bitops-derive-type.lisp	部分移植	compiler/sbcl/bitops-derive-type.lisp	動作検証済み	tests/sbcl-unit/ir1-convert.lisp	LOGAND, LOGIOR, LOGXOR unsigned bounds, signed cases, same-leaf and complement combinations through IR1. Disjoint union hull only. CMATCH intersections pending.
 src/compiler/callable-args.lisp	未移植	-	未検証	-	-
 src/compiler/checkgen.lisp	未移植	-	未検証	-	-
-src/compiler/codegen.lisp	未移植	-	未検証	-	-
+src/compiler/codegen.lisp	部分移植	compiler/sbcl/codegen.lisp	動作検証済み	tests/sbcl-unit/codegen.lisp	ARM64 boxed header alignment and VOP traversal of one allocated IR2 block. Block callbacks emit two sampled NEG instructions. No full component assembly or core linking yet Assembly record construction and reverse function offset trailer checked by assembly-trailer. Component generator and entry labels in entry-api. Single-entry section assembly probe with fixed frame and header sizes. EMIT-JUMP-TABLES, including the mandatory leading count even for no entries, and NOTE-FIXUP via code-fixups. REGISTER-INLINE-CONSTANT, post-jump-table data emission and movable foreign fixups.
 src/compiler/combination-match.lisp	未移植	-	未検証	-	-
 src/compiler/compiler-error.lisp	未移植	-	未検証	-	-
-src/compiler/constantp.lisp	未移植	-	未検証	-	-
+src/compiler/constantp.lisp	部分移植	compiler/sbcl/constantp.lisp	動作検証済み	tests/sbcl-unit/constantp.lisp	CONSTANTP and CONSTANT-FORM-VALUE for literal forms, selected foldable functions, IF, PROGN, BLOCK, THE, UNWIND-PROTECT, MULTIPLE-VALUE-PROG1, PROGV and quasiquote. Full CTYPEP and environment semantics pending
 src/compiler/constraint-back.lisp	未移植	-	未検証	-	-
 src/compiler/constraint.lisp	未移植	-	未検証	-	-
-src/compiler/control.lisp	未移植	-	未検証	-	-
-src/compiler/copyprop.lisp	未移植	-	未検証	-	-
+src/compiler/control.lisp	部分移植	compiler/sbcl/control.lisp	動作検証済み	tests/sbcl-unit/ir2-flow.lisp	Emission ordering, rotation, local tail transfer, NLX target and external entry order, unreachable block handling. Complex deleted-node cleanup remains partial in ir1util.
+src/compiler/copyprop.lisp	移植済み	compiler/sbcl/copyprop.lisp	動作検証済み	tests/sbcl-unit/copyprop.lisp	Source eligibility, reads-within-block, GEN/KILL initialization, predecessor intersection, original-chain validation and copy propagation with MOVE deletion. Cross-block overwrite unit.
 src/compiler/coverage.lisp	未移植	-	未検証	-	-
 src/compiler/ctype.lisp	未移植	-	未検証	-	-
-src/compiler/debug-dump.lisp	未移植	-	未検証	-	-
+src/compiler/debug-dump.lisp	部分移植	compiler/sbcl/debug-dump.lisp	動作検証済み	tests/sbcl-unit/debug-dump.lisp	ARM64 restart locations, compact element widths, four inline entry slots and packed debug function maps. Minimal variable data via debug-fun. Full debug locations pending.
 src/compiler/debug.lisp	未移植	-	未検証	-	-
-src/compiler/dfo.lisp	未移植	-	未検証	-	-
+src/compiler/dfo.lisp	部分移植	compiler/sbcl/dfo.lisp	動作検証済み	tests/sbcl-unit/dfo.lisp	Depth-first reordering, reverse numbering, joining components and a first entry reachability implementation in ir1-functional. Initial dependency scavenging pending.
 src/compiler/disassem.lisp	未移植	-	未検証	-	-
-src/compiler/dump.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-roundtrip.lisp	Numeric and character record writers including packed data vectors. See exact-fop.lisp and text-fop.lisp. Private LPCF2 object-table identity, bounded structure/package records, nested compiled units and runtime closure templates in fasl-objects.lisp. Source-absent tests/cl-image/fasl-closure.sh passes; actual UCD persistence compile passes, fresh full UCD load remains unverified; not SBCL FASL ABI
+src/compiler/dump.lisp	部分移植	compiler/sbcl/numeric-fop.lisp	動作検証済み	tests/sbcl-unit/fop-roundtrip.lisp	Numeric and character record writers including packed data vectors. See exact-fop.lisp and text-fop.lisp. Private LPCF2 object-table identity, bounded structure/package records, nested compiled units and runtime closure templates in fasl-objects.lisp. Source-absent tests/cl-image/fasl-closure.sh passes; actual UCD persistence compile passes, fresh full UCD load remains unverified; not SBCL FASL ABI ARM64 !PACK-FIXUP-INFO and reapplication positions. See code-fixups fixture. code-fop writes LOAD-CODE operands and code bytes separately from the operand stack. FASL header, literal-group output, EQ table handles, container patches and Unicode symbol names via fasl-header and dump-literal. dump-code and dump-component emit a toplevel code group. SBCL 2.6.11 loaded and invoked the 42 fixture from tests/sbcl-unit/component.lisp. DUMP-ASSEMBLER-ROUTINES and FOP 22 emission through assembler-code. Named class record codec in fasl-objects.lisp checked by fop-class. Cross-process class loading pending.
 src/compiler/dyncount.lisp	未移植	-	未検証	-	-
-src/compiler/early-assem.lisp	未移植	-	未検証	-	-
-src/compiler/early-c.lisp	未移植	-	未検証	-	-
-src/compiler/early-constantp.lisp	未移植	-	未検証	-	-
-src/compiler/early-globaldb.lisp	未移植	-	未検証	-	-
-src/compiler/entry.lisp	未移植	-	未検証	-	-
+src/compiler/early-assem.lisp	部分移植	compiler/sbcl/assem.lisp	動作検証済み	tests/sbcl-unit/assem.lisp	Annotation and label creation, linked placement and duplicate checks. Assembly routine compilation pending Target register declarations for DEFINE-ASSEMBLY-ROUTINE generated using --arm64-routines SRC.
+src/compiler/early-c.lisp	部分移植	compiler/sbcl/codegen.lisp	動作検証済み	tests/sbcl-unit/codegen.lisp	ARM64 code-boxed-words-align for component header length. Other early compiler constants pending ir1-namespace adds per-unit free variable, function and constant tables.
+src/compiler/early-constantp.lisp	部分移植	compiler/sbcl/constantp-api.lisp	動作検証済み	tests/sbcl-unit/constantp.lisp	Public and internal constant inquiry wrappers and ABSTRACT-LEXENV description. Optional environment expansion and live registration pending
+src/compiler/early-globaldb.lisp	部分移植	compiler/sbcl/early-globaldb.lisp	動作検証済み	tests/sbcl-unit/globaldb.lisp	Six-bit IDs, priority table, PACKED-INFO and META-INFO host representation. SFUNCTION in defbangtype.lisp and lazy updates in globaldb-forms.lisp
+src/compiler/entry.lisp	部分移植	compiler/sbcl/entry.lisp	動作検証済み	tests/sbcl-unit/entry.lisp	External entry information, per-component entry ordering and SFUNCTION debug metadata. XREF packing, source externalization and toplevel XEP replacement pending.
 src/compiler/envanal.lisp	未移植	-	未検証	-	-
 src/compiler/equality-constraints.lisp	未移植	-	未検証	-	-
 src/compiler/fixup-type.lisp	未移植	-	未検証	-	-
 src/compiler/float-tran.lisp	未移植	-	未検証	-	-
-src/compiler/fndb.lisp	未移植	-	未検証	-	-
-src/compiler/fun-info.lisp	未移植	-	未検証	-	-
-src/compiler/generic/core.lisp	未移植	-	未検証	-	-
-src/compiler/generic/early-objdef.lisp	部分移植	compiler/sbcl/arm64.tags	動作検証済み	tests/cl-heap.lisp	Darwin ARM64 lowtag and widetag enumerations
-src/compiler/generic/early-vm.lisp	未移植	-	未検証	-	-
-src/compiler/generic/generic-vops.lisp	未移植	-	未検証	-	-
-src/compiler/generic/genesis.lisp	未移植	-	未検証	-	-
-src/compiler/generic/interr.lisp	未移植	-	未検証	-	-
-src/compiler/generic/late-objdef.lisp	未移植	-	未検証	-	-
-src/compiler/generic/layout-ids.lisp	未移植	-	未検証	-	-
-src/compiler/generic/objdef.lisp	部分移植	runtime/sbcl/objects.lisp	動作検証済み	tests/cl-heap.lisp	Selected headers, symbols, value cells and boxed fields
-src/compiler/generic/parms.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-float.lisp	IEEE single and double precision widths, biases and exponent bounds only
-src/compiler/generic/pinned-objects.lisp	未移植	-	未検証	-	-
-src/compiler/generic/primtype.lisp	未移植	-	未検証	-	-
-src/compiler/generic/sanctify.lisp	未移植	-	未検証	-	-
-src/compiler/generic/static-syms.lisp	未移植	-	未検証	-	-
-src/compiler/generic/type-error.lisp	未移植	-	未検証	-	-
-src/compiler/generic/type-vops.lisp	未移植	-	未検証	-	-
-src/compiler/generic/utils.lisp	未移植	-	未検証	-	-
-src/compiler/generic/vm-array.lisp	部分移植	compiler/sbcl/array.lisp	動作検証済み	tests/sbcl-unit/fop-tags.lisp	ARM64 numeric vector widths and specialized widetags. Full SAETP metadata remains unported
+src/compiler/fndb.lisp	部分移植	compiler/sbcl/constantp.lisp	動作検証済み	tests/sbcl-unit/constantp.lisp	Subset of FOLDABLE function attributes used by the constant probe. The full function database is not yet ported
+src/compiler/fun-info.lisp	部分移植	compiler/sbcl/fun-info.lisp	動作検証済み	tests/sbcl-unit/fun-info.lisp	FUN-INFO constructor slot mapping and template attachment. Template ordering in fun-info unit. Inference and transformation metadata incomplete
+src/compiler/generic/core.lisp	部分移植	compiler/sbcl/core-code.lisp	動作検証済み	tests/sbcl-unit/code-fop.lisp	CODE-HEADER/TRAILER-ADJUST for exact allocation and one extra doubleword on ARM64, including serial number placement.
+src/compiler/generic/early-objdef.lisp	部分移植	compiler/sbcl/arm64.tags	動作検証済み	tests/cl-heap.lisp	Darwin ARM64 lowtag and widetag enumerations Use :sb-simd-pack on Darwin ARM64, including widetag 101.
+src/compiler/generic/early-vm.lisp	部分移植	compiler/sbcl/early-vm.lisp	動作検証済み	tests/sbcl-unit/early-vm.lisp	Darwin ARM64 word, byte, lowtag, widetag and fixnum widths, layout start and exact float integer limits. CL array and GC capacities retain Lispect-specific limits
+src/compiler/generic/generic-vops.lisp	移植済み	compiler/sbcl/generic-vops.lisp	動作検証済み	tests/sbcl-unit/type-predicates.lisp	Seven Darwin ARM64 definitions, including inherited mask moves, old NFP, both header reads, TOUCH-OBJECT and ALIEN-SAP. Registration checked by backend.
+src/compiler/generic/genesis.lisp	部分移植	compiler/sbcl/genesis-code.lisp	動作検証済み	tests/sbcl-unit/code-fop.lisp	Cold code header, word alignment, entry offsets and tagged addresses, self slot, FOP stack and absolute code object fixups in code-stack. Not a full cold loader. Cold assembler code header, entry table and branch relocation on target bytes. Miniature FOP 22 round trip checked. MAKE-COLD-LAYOUT fixed-capacity ID packing and inherited slots. Allocation and bitmap writing pending. GC header writer checks all 18654 bytes against the pinned host function.
+src/compiler/generic/interr.lisp	部分移植	compiler/sbcl/arm64-error-port.lisp	動作検証済み	tests/sbcl-unit/arm64-errors.lisp	All 164 error identifiers and arities for Darwin ARM64, lookup, description. The full normalized type vector for Genesis remains open.
+src/compiler/generic/late-objdef.lisp	部分移植	compiler/sbcl/gc-tables.lisp	動作検証済み	tests/sbcl-unit/gc-tables.lisp	All ARM64 GC dispatch, sizing and transport tables and masks match pinned WRITE-GC-TABLES. TLS slots, large-object size and arena records registered; live arena layout unverified.
+src/compiler/generic/layout-ids.lisp	移植済み	compiler/sbcl/layout-ids.lisp	動作検証済み	tests/sbcl-unit/layout-ids.lisp	Signed Darwin ARM64 assignment, five wired and 177 source-ordered popular names, separate general and condition counters. Deferred package binding checked by backend. Final core IDs not verified.
+src/compiler/generic/objdef.lisp	部分移植	runtime/sbcl/objects.lisp	動作検証済み	tests/cl-heap.lisp	Selected headers, symbols, value cells and boxed fields NIL and LFLIST tail offsets in static-syms. Code header size and serial number field packing via genesis-code and core-code. 24 primitive layouts from --primitive-objects, 118 slot/size constants and 43 IR2 accessors for the target configuration.
+src/compiler/generic/parms.lisp	部分移植	compiler/sbcl/float.lisp	動作検証済み	tests/sbcl-float.lisp	IEEE single and double precision widths, biases and exponent bounds only Threaded common static symbols and static fdefns in static-syms.
+src/compiler/generic/pinned-objects.lisp	部分移植	compiler/sbcl/pinned-objects.lisp	動作検証済み	tests/sbcl-unit/pinning.lisp	Precise ARM64 object and iterator macros, dynamic code-page pin mask. Native collector bridge checked on a word model only.
+src/compiler/generic/primtype.lisp	部分移植	compiler/sbcl/primitive-type.lisp	動作検証済み	tests/sbcl-unit/primitive-type.lisp	ARM64 integer interval ordering and exactness through signed-byte 128, real and complex float classes. Full CTYPE dispatch and SIMD classes pending ARM64 SIMD element types, primitive aliases and SCs using converted NEON declarations. SAETP descriptor-register types and simple rank-one array lookup. Numeric and array CTYPE dispatch in VP-RESOLVE.
+src/compiler/generic/sanctify.lisp	移植済み	runtime/sbcl/code.lisp	動作検証済み	tests/sbcl-unit/pin-transport.lisp	Instruction-cache invalidation by exact text length and component identity for private linked ARM64 code. RX execution remains unverified.
+src/compiler/generic/static-syms.lisp	移植済み	compiler/sbcl/static-syms.lisp	動作検証済み	tests/sbcl-unit/static-syms.lisp	Darwin ARM64 STATIC-SYMBOL-P, STATIC-FDEFN-P, STATIC-FDEFN-OFFSET and STATIC-FUN-OFFSET via constant-tn-api. Pinned non-linkage-space target.
+src/compiler/generic/type-error.lisp	部分移植	compiler/sbcl/arm64-array-routines.lisp	動作検証済み	tests/sbcl-unit/entry-segment.lisp	ENCODE-INTERNAL-ERROR-ARGS for register and packed SC locations. ARM64 stack overflow and bounds error payloads match the reference code. 17 error VOPs including macro family and continuable check-type, sign-magnitude immediate and TN location encoding.
+src/compiler/generic/type-vops.lisp	部分移植	compiler/sbcl/arm64-type-port.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	67 Darwin predicate declarations with explicit overrides. All 52 other-pointer type VOP entries and their ranges match stock. Late macro redefinition pending.
+src/compiler/generic/utils.lisp	部分移植	compiler/sbcl/arg-location.lisp	動作検証済み	tests/sbcl-unit/arg-location.lisp	Standard and fixed call TN locations for threaded Darwin ARM64, pointer TN construction, static symbol offsets, debug offsets and stack spill positions. ARM64 rank encoding, object header calculation and system TLAB declaration lookup are in arm64-alloc. REMOVE-MOVES, STACK-CONSED-P and non-pointer cases for REQUIRE-GENGC-BARRIER-P ported to store-barrier. STRUCT-TYPEP-BIT-TEST-P and ID offsets for the cross-layout predicate generator. ERROR-CALL and CERROR-CALL share the emitted ARM64 error break.
+src/compiler/generic/vm-array.lisp	部分移植	compiler/sbcl/vm-array.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	25 Darwin SAETP records, shifts, padding, initial elements, bit-bash eligibility, primitive registration and specialized-vector info. Cold CTYPE binding and target array storage remain partial.
 src/compiler/generic/vm-fndb.lisp	未移植	-	未検証	-	-
-src/compiler/generic/vm-ir2tran.lisp	未移植	-	未検証	-	-
-src/compiler/generic/vm-macs.lisp	未移植	-	未検証	-	-
+src/compiler/generic/vm-ir2tran.lisp	部分移植	compiler/sbcl/vm-ir2tran.lisp	動作検証済み	tests/sbcl-unit/ir2-call.lisp	IR2-CONVERT-REFFER, SETTER, SETFER, CASSER. Slot reads, reversed SETF, CAS operands and write barrier information. Fixed, variable and structure allocator hooks, tagged and raw stores, duplicate marker reuse, vector initialization, header construction, stack eligibility, vector template choice and fill elision. Live type integration pending.
+src/compiler/generic/vm-macs.lisp	部分移植	compiler/sbcl/arm64-vm.lisp	動作検証済み	tests/sbcl-unit/arm64-vm.lisp	Fixed and sequential SC number assignment, negative-immediate reservation, 62-entry limit. Other VM macros unported PAD-DATA-BLOCK for ARM64 in static-syms. Storage class offset limits and widths via arg-location-api. Primitive slot layout converter, DEF-REFFER, DEF-SETTER and DEF-CASSER connect via FUN-INFO.
 src/compiler/generic/vm-tran.lisp	未移植	-	未検証	-	-
-src/compiler/generic/vm-type.lisp	未移植	-	未検証	-	-
+src/compiler/generic/vm-type.lisp	部分移植	compiler/sbcl/vm-type.lisp	動作検証済み	tests/sbcl-unit/numeric-type.lisp	Containing integer types, exact widetag selection, array coverage masks, union simplification and specialized element dispatch. Cold CTYPE and unknown-type handling partial.
 src/compiler/generic/vm-typetran.lisp	未移植	-	未検証	-	-
-src/compiler/globaldb.lisp	未移植	-	未検証	-	-
-src/compiler/gtn.lisp	未移植	-	未検証	-	-
+src/compiler/globaldb.lisp	部分移植	compiler/sbcl/globaldb.lisp	動作検証済み	tests/sbcl-unit/info-store.lisp	Symbol and compound storage, registration, read, write and clear. Symbol route tested with absent and present NIL. DEFINE-INFO-TYPE and initializer forms in globaldb-forms.lisp. Complete metadata declarations and native compiler integration pending
+src/compiler/gtn.lisp	部分移植	compiler/sbcl/gtn.lisp	動作検証済み	tests/sbcl-unit/gtn.lisp	IR2 environment assignment, shared indirect variable frame pointers and environment-live TNs. GTN-ANALYZE and NLX allocation available via gtn-api, live image unverified. return-info covers fixed, standard, unboxed and specialized return conventions on canonical type specifiers.
 src/compiler/int-sset.lisp	未移植	-	未検証	-	-
 src/compiler/integer-tran.lisp	未移植	-	未検証	-	-
-src/compiler/ir1-translators.lisp	部分移植	compiler/sbcl/compiler.lisp	動作検証済み	tests/cl-image/native.cl	Form arities and selected control, binding and multiple-value translations
+src/compiler/ir1-translators.lisp	部分移植	compiler/sbcl/compiler.lisp	動作検証済み	tests/cl-image/native.cl	Form arities and selected control, binding and multiple-value translations IR1 graph construction for PROGN, QUOTE and IF via ir1-lambda and ir1-convert. ir1-primitive checks %PRIMITIVE arity, conditional expansion and constant templates. Sequential lexical SETQ, declaration compatibility checks and binding of CSET input/output edges in ir1-set.
 src/compiler/ir1final.lisp	未移植	-	未検証	-	-
-src/compiler/ir1opt.lisp	未移植	-	未検証	-	-
+src/compiler/ir1opt.lisp	部分移植	compiler/sbcl/ir1-opt.lisp	動作検証済み	tests/sbcl-unit/ir1-node.lisp	LVAR invalidation, literal reference classification, IF branch removal and the native expression-tree literal IF path.
 src/compiler/ir1report.lisp	未移植	-	未検証	-	-
-src/compiler/ir1tran-lambda.lisp	未移植	-	未検証	-	-
-src/compiler/ir1tran.lisp	部分移植	compiler/sbcl/compiler.lisp	動作検証済み	tests/cl-image/native.cl	Sequences and combinations in the Lispect IR
-src/compiler/ir1util.lisp	未移植	-	未検証	-	-
-src/compiler/ir2opt.lisp	未移植	-	未検証	-	-
-src/compiler/ir2tran.lisp	部分移植	compiler/sbcl/convert.lisp	動作検証済み	tests/cl-image/native.cl	PROGV operand signature only. IR2 conversion missing
+src/compiler/ir1tran-lambda.lisp	部分移植	compiler/sbcl/ir1-lambda.lisp	動作検証済み	tests/sbcl-unit/ir1-lambda.lisp	CLAMBDA variable binding, BIND and RETURN control edges, lexical scope and top-level entry. Special and dynamic-extent bindings pending. IR1-CONVERT-LAMBDA required branch including TYPE declarations, doc string and argument references. Typed (+ x 1) checked.
+src/compiler/ir1tran.lisp	部分移植	compiler/sbcl/compiler.lisp	動作検証済み	tests/cl-image/native.cl	Sequences and combinations in the Lispect IR ir1-flow and ir1-node add CTRAN, LVAR, REF, insertion and continuation links. REFERENCE-CONSTANT for in-memory literal references via ir1-namespace-api. ir1-convert builds toplevel CLAMBDA and direct lexical references and calls. tests/sbcl-unit/ir1-convert.lisp exercises PROGN and QUOTE. Free function and variable lookup via global-var-api and provisional IR1 namespace caching. Information defaults and inlining still partial.
+src/compiler/ir1util.lisp	部分移植	compiler/sbcl/ir1-flow.lisp	動作検証済み	tests/sbcl-unit/ir1-flow.lisp	DFO sentinel links, block splitting, LVAR use lists, immediate use and backward deletion. Cleanup and annotation processing remain open. IR1 namespace EQL constant interning in ir1-namespace. Includes node dominance, lexical cleanup and home lambda traversal. Block deletion handles a subset of node kinds. CTRAN-STARTS-BLOCK and linear block joins in ir1-lambda.
+src/compiler/ir2opt.lisp	部分移植	compiler/sbcl/ir2-flow.lisp	動作検証済み	tests/sbcl-unit/ir2-flow.lisp	IR2 predecessor and successor initialization through split blocks and label-based edge updates. Test substitutes identity table for CL hash callbacks. ir2-opt adds reachability, redundant MOVE and fall-through jump removal, and staged optimizer hooks. More jump optimizations remain.
+src/compiler/ir2tran.lisp	部分移植	compiler/sbcl/ir2tran.lisp	動作検証済み	tests/sbcl-unit/ir2tran.lisp	IR2 moves, fixed result TN reuse, padding, constant references, argument chains, and ordinary template emission via ir2-template and ir2tran-api. Conditional templates and variable results remain open. tests/sbcl-unit/ir2-call.lisp follows an allocated NEG combination through template emission to ARM64 bytes. gt-find resolves captured and local TNs. ir2-block and ir2-branch-api add emission order, IF target swapping and a first RETURN path. Variable result counts use PUSH-VALUES and cleanup uses RESET-STACK-POINTER or %%NIP-VALUES. VALUES can reuse its TN list for a fixed, single-use RETURN. XEP count policy and required argument routing, including unused fixed arguments, in entry-api and entry. SAVE-BSP emits a thread-pointer load and a component-live control-stack home. %%PRIMITIVE result derivation and exclusion of the template LVAR from machine operands checked by ir1-convert and ir2-call. LIST IR2 conversion and explicit value cell creation for XEP arguments. Entry nodes now pass through EMIT-NLX-START. The component fixture checks a lexical block's saved stack, label and home TN. FUN-LVAR-TN, PASS-NARGS-P, argument/result preparation and full call selection including static and tail transfer. CSET and captured lexical access through direct TNs, ancestor frames and explicit cells. XEP now unpacks closure slots. IR2-CONVERT-CONDITIONAL-RESULT shares one true label or mutable flags cell with the result VOP.
 src/compiler/knownfun.lisp	未移植	-	未検証	-	-
-src/compiler/life.lisp	未移植	-	未検証	-	-
-src/compiler/locall.lisp	未移植	-	未検証	-	-
+src/compiler/life.lisp	部分移植	compiler/sbcl/life.lisp	動作検証済み	tests/sbcl-unit/life.lisp	Local numbering, block splitting, liveness flow, conflict sets, environment and alias handling. Large single-VOP coalescing and forced stack saves pending. DO-LIVE-TNS snapshot and CONFLICTIZE-SAVE-P-VOP stack forcing, preserving component TNs and excluding result locations.
+src/compiler/locall.lisp	部分移植	compiler/sbcl/ir1-required.lisp	動作検証済み	tests/sbcl-unit/ir1-convert.lisp	Required-only MAKE-XEP-LAMBDA-EXPRESSION, hidden supplied-count argument, fused single local entry with linked internal metadata. Optional dispatch and local-call analysis remain.
 src/compiler/loongarch64/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/loongarch64/arith.lisp	未移植	-	未検証	-	-
 src/compiler/loongarch64/array.lisp	未移植	-	未検証	-	-
@@ -739,12 +739,12 @@ src/compiler/loongarch64/target-insts.lisp	未移植	-	未検証	-	-
 src/compiler/loongarch64/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/loongarch64/values.lisp	未移植	-	未検証	-	-
 src/compiler/loongarch64/vm.lisp	未移植	-	未検証	-	-
-src/compiler/loop.lisp	未移植	-	未検証	-	-
-src/compiler/ltn.lisp	未移植	-	未検証	-	-
+src/compiler/loop.lisp	移植済み	compiler/sbcl/loop.lisp	動作検証済み	tests/sbcl-unit/dfo.lisp	Dominator intersection and fixed point in dominators.lisp, natural and irreducible loops, nesting, predecessor walks, exits and depth.
+src/compiler/ltn.lisp	部分移植	compiler/sbcl/ltn.lisp	動作検証済み	tests/sbcl-unit/ir2-flow.lisp	IR2 block creation and split bookkeeping, LTN policy, single value TN annotation including delayed constants. Cast and debugger annotations pending. ltn-select checks template restrictions, optional results, policy safety and tagged alternatives. See tests/sbcl-unit/ltn-select.lisp. Fixed and unknown result annotations are in return-info. Full type union and cast annotation processing remain open. block-walk and ltn-block perform block annotation and final return transfer handling. The test exercises traversal and receiver collection. DYNAMIC-EXTENT annotation in dynamic-extent.lisp.
 src/compiler/ltv.lisp	部分移植	compiler/sbcl/convert.lisp	未検証	tests/cl-image/native.cl	LOAD-TIME-VALUE signature only
-src/compiler/macros.lisp	未移植	-	未検証	-	-
-src/compiler/main.lisp	部分移植	compiler/sbcl/native.lisp	動作検証済み	tests/cl-image/fasl-top-level-scope.sh	COMPILE, COMPILE-FILE-PATHNAME and selected top-level phases, including lexical MACROLET/SYMBOL-MACROLET/LOCALLY body processing. Portable diagnostic fixture plus reference SBCL; native host build unverified
-src/compiler/meta-vmdef.lisp	未移植	-	未検証	-	-
+src/compiler/macros.lisp	部分移植	compiler/sbcl/block-walk.lisp	動作検証済み	tests/sbcl-unit/block-walk.lisp	DO-BLOCKS and DO-NODES as Lispect visitors for LTN and IR2 conversion. CL source macro expanders pending.
+src/compiler/main.lisp	部分移植	compiler/sbcl/native.lisp	動作検証済み	tests/cl-image/fasl-top-level-scope.sh	COMPILE, COMPILE-FILE-PATHNAME and selected top-level phases, including lexical MACROLET/SYMBOL-MACROLET/LOCALLY body processing. Portable diagnostic fixture plus reference SBCL; native host build unverified Dynamic :policy handling integrated in cu-run. Policy fields checked by the policy unit only. Component-specific reference removal and constant metadata reset in ir1-namespace. component.lisp connects an initial %COMPILE-COMPONENT route through ARM64 assembly. No FASL or core output on that route yet. Closed fixnum leaves enter TR-ASSEMBLE and arm64-entry-abi from SX-FUNCTION-UNIT. Standalone probe, not live COMPILE.
+src/compiler/meta-vmdef.lisp	部分移植	compiler/sbcl/meta-vmdef.lisp	動作検証済み	tests/sbcl-unit/meta-vmdef.lisp	SC setup, inherited operands and aliases, lifetimes and load costs, reference ordering, parse records and register-only generator path. Also see backend, vop-records, ref-ordering, operand-parse, load-costs and arm64-vop probes. DO-IR2-BLOCKS traversal in block-walk. FILL-TEMPLATE-TAGGING uses register costs and explicit tags.
 src/compiler/mips/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/mips/arith.lisp	未移植	-	未検証	-	-
 src/compiler/mips/array.lisp	未移植	-	未検証	-	-
@@ -769,15 +769,15 @@ src/compiler/mips/target-insts.lisp	未移植	-	未検証	-	-
 src/compiler/mips/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/mips/values.lisp	未移植	-	未検証	-	-
 src/compiler/mips/vm.lisp	未移植	-	未検証	-	-
-src/compiler/modarith.lisp	未移植	-	未検証	-	-
-src/compiler/node.lisp	未移植	-	未検証	-	-
+src/compiler/modarith.lisp	部分移植	compiler/sbcl/modarith.lisp	動作検証済み	tests/sbcl-unit/cross-modular.lisp	Modular version and reverse indexes, width selection and BEST-MODULAR-VERSION on ARM64. No general IR1 modular optimizer
+src/compiler/node.lisp	部分移植	compiler/sbcl/ir1-node.lisp	動作検証済み	tests/sbcl-unit/ir1-node.lisp	IR1 CTRAN, LVAR, CBLOCK, COMPONENT, CLOOP and the initial node hierarchy in ir1-flow, ir1-node and ir1-api. Type slots use Lispect type specifiers. ir1-functional and ir1-functional-api add lexical environments, functional records and CLAMBDA constructors. Inherited SB-C reader prefixes in ir1-api. The ir1-accessors test checks BLOCK-NUMBER and REF-LVAR. GLOBAL-VAR and DEFINED-FUN flags and constructors via global-var. CSET layout, constructor and predicate.
 src/compiler/pack-iterative.lisp	未移植	-	未検証	-	-
-src/compiler/pack.lisp	未移植	-	未検証	-	-
-src/compiler/packed-info.lisp	未移植	-	未検証	-	-
+src/compiler/pack.lisp	部分移植	compiler/sbcl/pack.lisp	動作検証済み	tests/sbcl-unit/pack-vop.lisp	Greedy placement with live conflicts, wired and target preferences, stable cost order and aligned stack growth. Target pairing also in tn.lisp. Spill code, iterative allocation and load TNs pending. SAVE-COMPLEX-WRITER-TN stack assignment, save and reload insertion, and precolored copy-only leaf specialization.
+src/compiler/packed-info.lisp	部分移植	compiler/sbcl/packed-info.lisp	動作検証済み	tests/sbcl-unit/packed-info.lisp	Word packing, unpacking, auxiliary groups, direct indexing, sorted insertion and removal on ARM64. PCL accessor keys and concurrent updates remain outstanding
 src/compiler/parse-lambda-list.lisp	未移植	-	未検証	-	-
 src/compiler/perfect-hash.lisp	未移植	-	未検証	-	-
-src/compiler/policies.lisp	未移植	-	未検証	-	-
-src/compiler/policy.lisp	未移植	-	未検証	-	-
+src/compiler/policies.lisp	部分移植	compiler/sbcl/policy.lisp	動作検証済み	tests/sbcl-unit/policy.lisp	Twenty dependent quality expressions for Darwin ARM64 with unwind-to-frame support and without safepoints, UBSAN or debug-stack-stores. Metadata registration incomplete
+src/compiler/policy.lisp	部分移植	compiler/sbcl/policy.lisp	動作検証済み	tests/sbcl-unit/policy.lisp	Packed primary and dependent qualities, alteration, raw and limited query, declarations, restriction and policy expansion. Native compilation-unit binding still unverified
 src/compiler/ppc/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/ppc/arith.lisp	未移植	-	未検証	-	-
 src/compiler/ppc/array.lisp	未移植	-	未検証	-	-
@@ -825,8 +825,8 @@ src/compiler/ppc64/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/ppc64/values.lisp	未移植	-	未検証	-	-
 src/compiler/ppc64/vm.lisp	未移植	-	未検証	-	-
 src/compiler/proclaim.lisp	未移植	-	未検証	-	-
-src/compiler/pseudo-vops.lisp	未移植	-	未検証	-	-
-src/compiler/represent.lisp	未移植	-	未検証	-	-
+src/compiler/pseudo-vops.lisp	部分移植	compiler/sbcl/arm64-alloc-api.lisp	動作検証済み	tests/sbcl-unit/ir2-call.lisp	Darwin FIXED-ALLOC-TO-STACK inherits FIXED-ALLOC. KEEP-LIVE and environment-start labels present. Debug notes and remaining pseudo VOPs pending.
+src/compiler/represent.lisp	部分移植	compiler/sbcl/represent.lisp	動作検証済み	tests/sbcl-unit/represent.lisp	TN cost aggregation and candidate passes, alias class propagation, boxed constants and dead MOVE removal. Coercion insertion and spill support pending. Coercion before or after an operand via coerce-operands and IR2 MOVE. Conditional loads and spills pending.
 src/compiler/riscv/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/riscv/arith.lisp	未移植	-	未検証	-	-
 src/compiler/riscv/array.lisp	未移植	-	未検証	-	-
@@ -851,8 +851,8 @@ src/compiler/riscv/target-insts.lisp	未移植	-	未検証	-	-
 src/compiler/riscv/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/riscv/values.lisp	未移植	-	未検証	-	-
 src/compiler/riscv/vm.lisp	未移植	-	未検証	-	-
-src/compiler/saptran.lisp	未移植	-	未検証	-	-
-src/compiler/select-tagging.lisp	未移植	-	未検証	-	-
+src/compiler/saptran.lisp	部分移植	compiler/sbcl/saptran.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	ARM64 access and pointer signatures, CAS eligibility and indexed forms. Global metadata writes substituted by a test table.
+src/compiler/select-tagging.lisp	部分移植	compiler/sbcl/select-tagging.lisp	動作検証済み	tests/sbcl-unit/select-tagging.lisp	Residual min-cut network in tag-net, tagged/untagged pairs, LVAR and variable costs. Direct cases checked. Jump tables and specialized templates remain open.
 src/compiler/seqtran.lisp	未移植	-	未検証	-	-
 src/compiler/sparc/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/sparc/arith.lisp	未移植	-	未検証	-	-
@@ -878,20 +878,20 @@ src/compiler/sparc/target-insts.lisp	未移植	-	未検証	-	-
 src/compiler/sparc/type-vops.lisp	未移植	-	未検証	-	-
 src/compiler/sparc/values.lisp	未移植	-	未検証	-	-
 src/compiler/sparc/vm.lisp	未移植	-	未検証	-	-
-src/compiler/srctran.lisp	未移植	-	未検証	-	-
-src/compiler/sset.lisp	未移植	-	未検証	-	-
-src/compiler/stack.lisp	未移植	-	未検証	-	-
+src/compiler/srctran.lisp	部分移植	compiler/sbcl/values-tran.lisp	動作検証済み	tests/sbcl-unit/ir1-convert.lisp	VALUES result type derivation, preserving the required sequence and optional terminator on the Lispect ABI. integer-interval.lisp adds inclusive integer bounds, sign splitting, products, squares and binary IR1 arithmetic inference. ASH, %NEGATE, ABS and LOGNOT bounds use the same integer path. CONS to LIST* source transform after lexical operator lookup.
+src/compiler/sset.lisp	部分移植	compiler/sbcl/sset.lisp	動作検証済み	tests/sbcl-unit/sset.lisp	Hash, growth, collision repair, identity membership, equality, copy and all destructive set operations. DO-SSET-ELEMENTS and class bindings in sset-api.lisp. Isolated set operations checked, live macro pending
+src/compiler/stack.lisp	部分移植	compiler/sbcl/stack.lisp	動作検証済み	tests/sbcl-unit/stack.lisp	Live value propagation, ordered simulation, POP/NIP edge cleanup, dynamic-extent stack saves and nested walks. Complex NLX interactions unverified.
 src/compiler/struct-flags.lisp	未移植	-	未検証	-	-
 src/compiler/sxhash.lisp	未移植	-	未検証	-	-
 src/compiler/target-disassem.lisp	未移植	-	未検証	-	-
 src/compiler/target-dstate.lisp	未移植	-	未検証	-	-
 src/compiler/target-main.lisp	未移植	-	未検証	-	-
-src/compiler/tn.lisp	未移植	-	未検証	-	-
-src/compiler/type-vop-macros.lisp	未移植	-	未検証	-	-
+src/compiler/tn.lisp	部分移植	compiler/sbcl/tn.lisp	動作検証済み	tests/sbcl-unit/tn.lisp	TN reference read/write chains, cloning, deletion, change of TN and IR2 block insertion and deletion. Also see ir2-block unit. Allocation and emission adapters in ir2-api.lisp pending integration constant-tn adds pool sharing, alias TNs, wired NIL and deferred floating-point SCs. Isolated constant-tn fixture. GTN adds representation and environment-live TNs. Block labels, trampolines and fall-through bookkeeping via block-walk. tn-prune removes unreferenced TNs without losing live alias sources. TEMPLATE-TAGGING via template-tagging and the backend unit. FORCE-TN-TO-STACK is used by the landing-site save pass.
+src/compiler/type-vop-macros.lisp	部分移植	compiler/sbcl/arm64-types.lisp	動作検証済み	tests/sbcl-unit/type-predicates.lisp	Tag partition, real number bridge, contiguous ranges, generic type predicate template and computed subtype tests. TN-specific narrowing pending. Two-range exceptions and other-pointer eligibility.
 src/compiler/typetran.lisp	未移植	-	未検証	-	-
-src/compiler/vmdef.lisp	未移植	-	未検証	-	-
-src/compiler/vop-existsp.lisp	未移植	-	未検証	-	-
-src/compiler/vop.lisp	未移植	-	未検証	-	-
+src/compiler/vmdef.lisp	部分移植	compiler/sbcl/vmdef.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Primitive and SC lookup, direct and composed move costs, template type forms and ADJOIN-TEMPLATE. EMIT-VOP in emit-vop.lisp. Further probes in tn, ir2-block, vop-operands and fun-info.
+src/compiler/vop-existsp.lisp	部分移植	compiler/sbcl/vop-existsp.lisp	動作検証済み	tests/sbcl-unit/vop-existsp.lisp	Typed translation matching, named and translation queries, late-definition check and conditional macro forms. Live FUN-INFO and VOP tables pending
+src/compiler/vop.lisp	部分移植	compiler/sbcl/vmdef.lisp	動作検証済み	tests/sbcl-unit/backend.lisp	Storage base, class and primitive records, masks and SC costs. Full TN and VOP data structures outstanding TN, TN-REF, VOP, IR2-BLOCK and IR2-COMPONENT record constructors in ir2-api.lisp and tn.lisp. See tn and ir2-block units.
 src/compiler/x86-64/alloc.lisp	未移植	-	未検証	-	-
 src/compiler/x86-64/arith.lisp	未移植	-	未検証	-	-
 src/compiler/x86-64/array.lisp	未移植	-	未検証	-	-
@@ -957,8 +957,8 @@ src/interpreter/function.lisp	未移植	-	未検証	-	-
 src/interpreter/macros.lisp	未移植	-	未検証	-	-
 src/interpreter/sexpr.lisp	未移植	-	未検証	-	-
 src/interpreter/special-forms.lisp	未移植	-	未検証	-	-
-src/pcl/boot.lisp	未移植	-	未検証	-	-
-src/pcl/braid.lisp	未移植	-	未検証	-	-
+src/pcl/boot.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/slot-macros.cl	Direct EXTRACT-THE, WITH-SLOTS and WITH-ACCESSORS including lexical MAYBE-REBINDING. PCL bootstrap pending.
+src/pcl/braid.lisp	部分移植	compiler/cl-data.lisp	動作検証済み	tests/cl-image/condition-fields.cl	CLASS-OF layout dispatch and concrete condition model identity. PCL bootstrap pending.
 src/pcl/cache.lisp	未移植	-	未検証	-	-
 src/pcl/call-next-method.lisp	未移植	-	未検証	-	-
 src/pcl/class-init.lisp	未移植	-	未検証	-	-
@@ -975,7 +975,7 @@ src/pcl/dlisp2.lisp	未移植	-	未検証	-	-
 src/pcl/dlisp3.lisp	未移植	-	未検証	-	-
 src/pcl/documentation.lisp	未移植	-	未検証	-	-
 src/pcl/ecd.lisp	未移植	-	未検証	-	-
-src/pcl/env.lisp	未移植	-	未検証	-	-
+src/pcl/env.lisp	部分移植	compiler/sbcl/direct-environment.lisp	動作検証済み	tests/cl-image/class-load-form.cl	Direct MAKE-LOAD-FORM generic, named class method and default rejection methods. Layout, alien and deferred methods pending.
 src/pcl/fixup.lisp	未移植	-	未検証	-	-
 src/pcl/fngen.lisp	未移植	-	未検証	-	-
 src/pcl/fsc.lisp	未移植	-	未検証	-	-
@@ -999,11 +999,11 @@ src/pcl/vector.lisp	未移植	-	未検証	-	-
 src/pcl/walk.lisp	未移植	-	未検証	-	-
 src/pcl/wrapper.lisp	未移植	-	未検証	-	-
 src/runtime/align.h	未移植	-	未検証	-	-
-src/runtime/alloc.c	未移植	-	未検証	-	-
+src/runtime/alloc.c	部分移植	runtime/sbcl/gc.lisp	動作検証済み	tests/sbcl-unit/allocation-region.lisp	Mixed and cons allocation paths, fast pointer bump, collection retry on exhausted regions. Target GSPACE ALLOC, ALLOC_LIST and LISTIFY_REST_ARG in arm64-core-alloc.cl, checked by tests/sbcl-core-alloc.cl on split user and system TLABs. Live heap integration unverified.
 src/runtime/android-os.c	未移植	-	未検証	-	-
 src/runtime/android-os.h	未移植	-	未検証	-	-
 src/runtime/arch.h	未移植	-	未検証	-	-
-src/runtime/arena.c	未移植	-	未検証	-	-
+src/runtime/arena.c	部分移植	compiler/sbcl/arm64-core-arena.cl	動作検証済み	tests/sbcl-core-alloc.cl	Private ARM64 initial block, switches, subranges and user TLABs, growth, oversized-object chain size limit, arena_bytes_used and arena_release_memblks in target GSPACE. No concurrent locking or executable publication.
 src/runtime/arm-android-os.c	未移植	-	未検証	-	-
 src/runtime/arm-android-os.h	未移植	-	未検証	-	-
 src/runtime/arm-arch.c	未移植	-	未検証	-	-
@@ -1016,7 +1016,7 @@ src/runtime/arm-linux-os.h	未移植	-	未検証	-	-
 src/runtime/arm-lispregs.h	未移植	-	未検証	-	-
 src/runtime/arm64-android-os.c	未移植	-	未検証	-	-
 src/runtime/arm64-android-os.h	未移植	-	未検証	-	-
-src/runtime/arm64-arch.c	未移植	-	未検証	-	-
+src/runtime/arm64-arch.c	部分移植	compiler/sbcl/arm64-core-linkage.cl	動作検証済み	tests/sbcl-core-start.cl	ARM64 linkage table word and LDR/BR or data NOP emission in a private BIGVEC. No executable publication.
 src/runtime/arm64-arch.h	未移植	-	未検証	-	-
 src/runtime/arm64-assem.S	未移植	-	未検証	-	-
 src/runtime/arm64-bsd-os.c	未移植	-	未検証	-	-
@@ -1039,26 +1039,26 @@ src/runtime/cheneygc-internal.h	未移植	-	未検証	-	-
 src/runtime/cheneygc.c	未移植	-	未検証	-	-
 src/runtime/coalesce.c	未移植	-	未検証	-	-
 src/runtime/code.h	未移植	-	未検証	-	-
-src/runtime/core.h	未移植	-	未検証	-	-
-src/runtime/coreparse.c	未移植	-	未検証	-	-
+src/runtime/core.h	部分移植	compiler/sbcl/arm64-core-start.cl	動作検証済み	tests/sbcl-core-start.cl	INITFUNCTIONS field representation and cold entry lookup. Checked two existing ARM64 entries and rejection of a missing record. No complete initial core yet.
+src/runtime/coreparse.c	部分移植	compiler/sbcl/arm64-core-pages.cl	動作検証済み	tests/sbcl-cold-pages.cl	Darwin ARM64 GENCGC page decoding and accounting, uncompressed space loading and selected fix_space paths in arm64-core-reader.cl and arm64-core-relocate.cl. See tests/sbcl-core-relocate.cl for code pages, conses, SYMBOL and FDEFN regions. Mixed pages and layout-driven slot adjustment in arm64-core-mixed.cl. No live GC installation.
 src/runtime/darwin-mman.c	未移植	-	未検証	-	-
 src/runtime/darwin-os.c	未移植	-	未検証	-	-
 src/runtime/darwin-os.h	未移植	-	未検証	-	-
 src/runtime/dynbind.c	未移植	-	未検証	-	-
-src/runtime/forwarding-ptr.inc	未移植	-	未検証	-	-
+src/runtime/forwarding-ptr.inc	部分移植	compiler/sbcl/arm64-core-gc.cl	動作検証済み	tests/sbcl-core-gc.cl	Little-endian forwarding header and relocated address for conses and simple vectors in the target nursery. No resized objects.
 src/runtime/fullcgc.c	未移植	-	未検証	-	-
 src/runtime/funcall.c	未移植	-	未検証	-	-
 src/runtime/gc-assert.h	未移植	-	未検証	-	-
-src/runtime/gc-common.c	部分移植	runtime/sbcl/gc.lisp	動作検証済み	tests/cl-heap.lisp	List transport and forwarding, boxed scans and pointer-free numeric vector transport. Also see tests/cl-image/packed-arrays.cl
+src/runtime/gc-common.c	部分移植	runtime/sbcl/gc.lisp	動作検証済み	tests/cl-heap.lisp	List transport and forwarding, boxed scans and pointer-free numeric vector transport. Also see tests/cl-image/packed-arrays.cl and tests/sbcl-core-gc.cl for target cons and simple-vector transport in arm64-core-gc.cl.
 src/runtime/gc-thread-pool.c	未移植	-	未検証	-	-
 src/runtime/gc-thread-pool.h	未移植	-	未検証	-	-
 src/runtime/gc-typedefs.h	未移植	-	未検証	-	-
 src/runtime/gc-unit-tests.c	未移植	-	未検証	-	-
 src/runtime/gc.h	未移植	-	未検証	-	-
-src/runtime/gencgc-alloc-region.h	未移植	-	未検証	-	-
+src/runtime/gencgc-alloc-region.h	部分移植	runtime/sbcl/regions.lisp	動作検証済み	tests/sbcl-unit/allocation-region.lisp	Six allocation region descriptors, free/end/start layout, closed state, arena offsets and target TLAB slots. Word arithmetic checked. Runtime memory access and profiler not checked.
 src/runtime/gencgc-impl.h	未移植	-	未検証	-	-
-src/runtime/gencgc.c	Lispect固有実装	runtime/sbcl/gc.lisp	動作検証済み	tests/cl-heap.lisp	Two generations with exact roots, no SBCL page table
-src/runtime/gengc.inc	未移植	-	未検証	-	-
+src/runtime/gencgc.c	部分移植	runtime/sbcl/pinning.lisp	動作検証済み	tests/sbcl-unit/pin-transport.lisp	Exact pin discovery, detached backing ownership and delayed reclamation on the two-generation Lispect heap. Single-threaded target nursery page accounting and cons region reuse in arm64-core-alloc.cl checked by tests/sbcl-core-alloc.cl. Explicit and TLS roots in arm64-core-gc.cl checked by tests/sbcl-core-gc.cl. No ambiguous scan or live GC verification.
+src/runtime/gengc.inc	部分移植	compiler/sbcl/arm64-core-alloc.cl	動作検証済み	tests/sbcl-core-gc.cl	Single-threaded target TRIGGER_GC, GC_PENDING and GC_INHIBIT handling with the Genesis TLS assignments. No OS signal delivery.
 src/runtime/globals.c	未移植	-	未検証	-	-
 src/runtime/globals.h	未移植	-	未検証	-	-
 src/runtime/graphvisit.h	未移植	-	未検証	-	-
@@ -1070,10 +1070,10 @@ src/runtime/immobile-space.c	未移植	-	未検証	-	-
 src/runtime/immobile-space.h	未移植	-	未検証	-	-
 src/runtime/incremental-compact.c	未移植	-	未検証	-	-
 src/runtime/incremental-compact.h	未移植	-	未検証	-	-
-src/runtime/instance.inc	未移植	-	未検証	-	-
+src/runtime/instance.inc	部分移植	compiler/sbcl/arm64-core-mixed.cl	動作検証済み	tests/sbcl-core-mixed.cl	ARM64 instance_length, get_layout_bitmap and signed bitmap_logbitp for initial Genesis layouts. Checked 21 layout bitmaps and mixed-page contents in the first 23 objects.
 src/runtime/interr.c	未移植	-	未検証	-	-
 src/runtime/interr.h	未移植	-	未検証	-	-
-src/runtime/interrupt.c	未移植	-	未検証	-	-
+src/runtime/interrupt.c	部分移植	compiler/sbcl/arm64-core-gc.cl	動作検証済み	tests/sbcl-core-gc.cl	Pending target GC dispatch for a single stopped thread without pending signal handlers. No host mask manipulation or stop-the-world handling.
 src/runtime/interrupt.h	未移植	-	未検証	-	-
 src/runtime/largefile.c	未移植	-	未検証	-	-
 src/runtime/linux-mman.c	未移植	-	未検証	-	-
@@ -1100,7 +1100,7 @@ src/runtime/mips-lispregs.h	未移植	-	未検証	-	-
 src/runtime/monitor.c	未移植	-	未検証	-	-
 src/runtime/murmur_hash.c	未移植	-	未検証	-	-
 src/runtime/murmur_hash.h	未移植	-	未検証	-	-
-src/runtime/os-common.c	未移植	-	未検証	-	-
+src/runtime/os-common.c	部分移植	compiler/sbcl/arm64-core-linkage.cl	動作検証済み	tests/sbcl-core-start.cl	OS_LINK_RUNTIME name/index vector walk with the original Genesis linkage data. External symbol resolution and runtime installation unverified.
 src/runtime/os.h	未移植	-	未検証	-	-
 src/runtime/parse.c	未移植	-	未検証	-	-
 src/runtime/parse.h	未移植	-	未検証	-	-
@@ -1124,7 +1124,7 @@ src/runtime/ppc64-lispregs.h	未移植	-	未検証	-	-
 src/runtime/print.c	未移植	-	未検証	-	-
 src/runtime/print.h	未移植	-	未検証	-	-
 src/runtime/private-cons.inc	未移植	-	未検証	-	-
-src/runtime/pseudo-atomic.h	未移植	-	未検証	-	-
+src/runtime/pseudo-atomic.h	部分移植	compiler/sbcl/arm64-core-alloc.cl	動作検証済み	tests/sbcl-core-gc.cl	Darwin ARM64 target thread pseudo-atomic flag and interrupted word. Native traps and instruction barriers unverified.
 src/runtime/purify.c	未移植	-	未検証	-	-
 src/runtime/purify.h	未移植	-	未検証	-	-
 src/runtime/queue-suballocator.h	未移植	-	未検証	-	-
@@ -1165,7 +1165,7 @@ src/runtime/sys_mmap.inc	未移植	-	未検証	-	-
 src/runtime/testmain.c	未移植	-	未検証	-	-
 src/runtime/thread.c	未移植	-	未検証	-	-
 src/runtime/thread.h	未移植	-	未検証	-	-
-src/runtime/time.c	未移植	-	未検証	-	-
+src/runtime/time.c	部分移植	runtime/sbcl/objects.lisp	動作検証済み	tests/cl-image/calendar.cl	Darwin ARM64 get_timezone via localtime_r. Other OS layouts unverified.
 src/runtime/tiny-lock.h	未移植	-	未検証	-	-
 src/runtime/trace-object.inc	未移植	-	未検証	-	-
 src/runtime/traceroot.c	未移植	-	未検証	-	-
@@ -1177,7 +1177,7 @@ src/runtime/vars.h	未移植	-	未検証	-	-
 src/runtime/weak-hash-pred.inc	未移植	-	未検証	-	-
 src/runtime/win32-os.c	未移植	-	未検証	-	-
 src/runtime/win32-os.h	未移植	-	未検証	-	-
-src/runtime/wrap.c	未移植	-	未検証	-	-
+src/runtime/wrap.c	部分移植	runtime/sbcl/objects.lisp	動作検証済み	tests/cl-image/sleep.cl	Darwin nanosleep and EINTR retry. Fraction conversion in direct-time-prefix.cl. Other wrappers pending.
 src/runtime/wrap.h	未移植	-	未検証	-	-
 src/runtime/x86-64-android-os.c	未移植	-	未検証	-	-
 src/runtime/x86-64-android-os.h	未移植	-	未検証	-	-
@@ -1219,7 +1219,7 @@ tools-for-build/canonicalize-whitespace.lisp	未移植	-	未検証	-	-
 tools-for-build/corefile.lisp	未移植	-	未検証	-	-
 tools-for-build/determine-endianness.c	未移植	-	未検証	-	-
 tools-for-build/ea-refactor.lisp	未移植	-	未検証	-	-
-tools-for-build/editcore.lisp	未移植	-	未検証	-	-
+tools-for-build/editcore.lisp	部分移植	compiler/sbcl/arm64-core-reader.cl	動作検証済み	tests/sbcl-core-relocate.cl	Direct READ-CORE-HEADER, DO-CORE-HEADER-ENTRY and DO-DIRECTORY-ENTRY with a Genesis BIGVEC view. Tested on the uncompressed ARM64 section file, not embedded executables.
 tools-for-build/elftool.lisp	未移植	-	未検証	-	-
 tools-for-build/grovel-headers-win32.inc	未移植	-	未検証	-	-
 tools-for-build/grovel-headers.c	未移植	-	未検証	-	-

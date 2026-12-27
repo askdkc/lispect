@@ -1,0 +1,2 @@
+ci-yes ci-io-error ci-cell-error cf-bound-symbol
+sf-composite? sf-file? sf-open? sf-closed? sf-resolve sf-route-next sf-route sf-direction sf-last-output

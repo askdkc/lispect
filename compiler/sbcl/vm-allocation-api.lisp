@@ -1,0 +1,121 @@
+; SBCL 2.6.11 src/compiler/generic/{vm-macs,vm-ir2tran}.lisp.
+; CMUCL, Carnegie Mellon University. Public domain. See COPYING and CREDITS.
+(defun vi-defalloc ((s node) (name node) (words node) (style node) (type node) (low node) (inits node)) node
+  (if (not (and (dl-kind name "symbolp") (bn-count? words 2097152) (> (pos words) 0)
+                (bn-count? low 15) (bn-count? type 255)
+                (ci-has " fixed-alloc var-alloc structure-alloc " (ci-kw style))))
+    (ci-type-error s "DEF-ALLOC arguments")
+    (let* ((old (vg-info-for s name)) (info (if (fi-valid? old) old (tn-record "sb-c::fun-info" 25)))
+           (key (cat "%allocator:" (ci-key name)))
+           (hook (add (add (add (add (two "allocator-converter" style name) words) type) low) inits)))
+      (unless (fi-valid? old) (set-at! info 1 (iv-num 0)))
+      (ci-put (at s 18) key hook)
+      (set-at! info 6 (one "builtin" (node key)))
+      (unless (fi-valid? old) (gd-write s (gd-name s name) (iv-num 2) info) (progn0))
+      (at info 6))))
+(defun vi-allocator-name ((s node) (name str)) node
+  (cond ((= name "sb-bignum:%allocate-bignum") (ci-export-name (ci-package s "sb-bignum") "%allocate-bignum"))
+        ((ci-has " %alloc-closure %alloc-symbol " name) (ci-intern (ci-package s "sb-vm") name))
+        ((= name "make-weak-pointer") (ci-export-name (ci-package s "sb-ext") name))
+        (else (ci-intern (ci-package s "sb-kernel") name))))
+(defun vi-install-allocs ((s node) (bignum bool)) unit
+  (unless bignum
+    (xm-private s "sb-c" "primitive-allocation" "def-alloc ir2-convert-fixed-allocation ir2-convert-variable-allocation
+      ir2-convert-structure-allocation unbound-marker-tn-p")
+    (each (read-all "(%make-structure-instance structure-alloc) (%make-instance/mixed var-alloc)") (lambda ((row node)) unit
+      (vi-defalloc s (vi-allocator-name s (get row 0)) (iv-num 1) (ci-keyword s (get row 1))
+                   (iv-num 57) (iv-num 3) (ci-nil)) (progn0))))
+  (each (ci-get (at s 21) "primitive-objects") (lambda ((row node)) unit
+    (let ((name (get row 4)))
+      (when (and (ci-ok s) (/= name "nil") (= bignum (begins name "sb-bignum:")))
+        (vi-defalloc s (vi-allocator-name s name) (at row 1)
+          (ci-keyword s (if (dl-truth (at row 5)) "var-alloc" "fixed-alloc"))
+          (at row 3) (at row 2) (vi-inits s (at row 6))) (progn0))))))
+(defun vi-dd-layout ((s node) (dd node)) node
+  (let* ((key (gd-key (gd-name s (sd-value dd 1))))
+         (layout (gd-lookup s (gd-root s key) key (iv-num 20))))
+    (if (and (tp64-host-layout? layout) (ir-kind? (sd-value layout 9) "sb-kernel::defstruct-description"))
+      layout (ci-error s "error" "missing compiler structure layout"))))
+(defun vi-prepare-inits ((s node) (plan node) (specs node) (args node) (dx bool)) unit
+  (let ((actual (dl-box args)))
+    (each (ci-pack s specs) (lambda ((init node)) unit
+      (when (ci-ok s)
+        (let* ((kind (ci-kw (ci-car init))) (loc (ci-cdr init)) (raw (ci-pair loc))
+               (type (if raw (ci-car loc) (ci-yes)))
+               (index (if raw (ci-cdr loc) loc)) (takes (ci-has " arg slot " kind))
+               (arg (if takes (ci-pop actual) (ci-nil))))
+          (cond ((and takes (not (ir-lvar? arg))) (ci-bad s "missing slot initializer") (progn0))
+                ((and raw (= kind "unbound") (bn-count? index 2097150))
+                 (vi-store-plan s plan kind type (iv-num (+ (pos index) 1)) arg false dx))
+                (else
+                 (vi-store-plan s plan kind type index arg (and takes (= (tag (ir-constant-value arg)) "0")) dx)))))))
+    (when (and (ci-ok s) (not (ci-null (at actual 0)))) (ci-bad s "extra slot initializers") (progn0))))
+(defun vi-structure-plan ((s node) (plan node) (args node) (dx bool)) unit
+  (let* ((a (ci-car args)) (b (ci-first args 1))
+         (dd (if (ir-lvar? a) (ir-constant-value a) (missing)))
+         (specs (if (ir-lvar? b) (ir-constant-value b) (missing))))
+    (if (not (and (ir-kind? dd "sb-kernel::defstruct-description") (> (size dd) 13)
+                  (found specs) (= (get plan 1) "1") (= (get plan 2) "57") (bn-count? (sd-value dd 13) 2097151)))
+      (progn (ci-type-error s "structure allocation metadata") (progn0))
+      (let ((layout (vi-dd-layout s dd)))
+        (when (ci-ok s)
+          (set-at! plan 1 (iv-num (+ 1 (pos (sd-value dd 13))))) (set-at! plan 2 dd)
+          (vi-store-plan s plan "dd" (ci-yes) (iv-num 1) layout false dx)
+          (vi-prepare-inits s plan specs (ci-cdr (ci-cdr args)) dx))))))
+(defun vi-prepare ((s node) (hook node) (args node) (dx bool)) node
+  (let* ((style (ci-kw (at hook 0))) (plan (vi-plan (at hook 1) (at hook 2) (at hook 3) (at hook 4) (missing))))
+    (cond ((= style "structure-alloc") (vi-structure-plan s plan args dx))
+          ((= style "var-alloc")
+           (let ((extra (ci-car args)))
+             (if (not (ir-lvar? extra)) (progn (ci-type-error s "missing variable allocation length") (progn0))
+               (progn
+                 (vi-plan-size s plan extra (ir-constant-value extra))
+                 (when (ci-ok s) (vi-prepare-inits s plan (at hook 5) (ci-cdr args) dx))))))
+          (else (vi-prepare-inits s plan (at hook 5) args dx)))
+    plan))
+
+(defun vi-marker ((s node) (call node) (block node) (cache node)) node
+  (when (ci-null (at cache 0))
+    (let ((marker (ve-allocate s (ci-nil) (iv-num 4) (ci-nil) (ci-nil) false)))
+      (when (ci-ok s)
+        (il-emit s call block "make-unbound-marker" (node "args") (one "args" marker) (ci-nil))
+        (set-at! cache 0 marker))))
+  (at cache 0))
+(defun vi-emit-store ((s node) (call node) (block node) (object node) (low node) (init node) (cache node)) unit
+  (let* ((op (get init 0)) (offset (at init 1)) (kind (get init 2))
+         (value (cond ((= kind "unbound") (vi-marker s call block cache))
+                      ((ci-has " dd null " kind) (vt-call s "emit-constant" 1 (at init 3) (ci-nil)))
+                      (else (vi-arg s call block (at init 3))))))
+    (when (ci-ok s)
+      (if (= op "set-slot")
+        (il-emit s call block op (two "args" object value) (node "results")
+                 (dl-pair (ci-keyword s "allocator") (dl-pair offset (ci-two low (ci-nil)))))
+        (let ((index (vt-call s "emit-constant" 1 offset (ci-nil))))
+          (il-emit s call block op (add (two "args" object index) value) (node "results") (ci-nil))))
+      (progn0))))
+(defun vi-emit-alloc ((s node) (call node) (block node) (plan node) (dx bool)) node
+  (let* ((v (at call 8)) (locs (it-locations s v (ci-one (ci-yes)) (ci-nil))) (object (ci-car locs))
+         (extra (at plan 4)) (inputs (if (found extra) (one "args" (vi-arg s call block extra)) (node "args")))
+         (cache (dl-box (ci-nil))))
+    (when (ci-ok s)
+      (av-emit s call block (vi-allocator plan dx) inputs (one "args" object) (vi-allocation-info plan dx))
+      (each (at plan 5) (lambda ((store node)) unit
+        (when (ci-ok s) (vi-emit-store s call block object (at plan 3) store cache)))))
+    (if (ci-ok s) (it-result s call block locs v) (ci-nil))))
+(defun vi-allocate ((s node) (hook node) (call node) (block node)) node
+  (if (not (and (ir-kind? call "sb-c::combination") (ve-block? block) (ir-lvar? (at call 8))))
+    (ci-type-error s "allocation result LVAR")
+    (let* ((dx (dl-truth (dx-node s call))) (plan (vi-prepare s hook (at call 10) dx)))
+      (if (ci-ok s) (vi-emit-alloc s call block plan dx) (ci-nil)))))
+(defun vi-allocation-call ((s node) (op str) (args node) (n i64) (x node) (y node) (z node)) node
+  (cond ((and (= op "def-alloc") (= n 6)) (vi-defalloc s x y z (at args 3) (at args 4) (at args 5)))
+        ((and (= op "unbound-marker-tn-p") (= n 1))
+         (dl-bool (= (mb-name (mb-writer x)) "make-unbound-marker")))
+        ((and (begins op "ir2-convert-") (= n (if (= op "ir2-convert-structure-allocation") 6 7))
+              (bn-count? (at args 3) 2097152) (bn-count? (at args 4) 255) (bn-count? (at args 5) 15))
+         (let* ((style (cond ((= op "ir2-convert-structure-allocation") "structure-alloc")
+                             ((= op "ir2-convert-variable-allocation") "var-alloc") (else "fixed-alloc")))
+                (hook (two "allocator-converter" (ci-keyword s style) z)))
+           (fold (i 3 7) (k 0) (push! hook (ci-arg args i)) k)
+           (vi-allocate s hook x y)))
+        (else (ci-bad s op))))

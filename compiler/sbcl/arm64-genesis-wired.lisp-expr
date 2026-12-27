@@ -1,0 +1,1 @@
+(src/compiler/globaldb.lisp common-lisp-user (define-info-type (:variable :wired-tls)))

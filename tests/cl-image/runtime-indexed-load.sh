@@ -15,3 +15,10 @@ for name in indexed_swapped indexed_constant indexed_narrow indexed_effect; do
   body "$name" > "$work/$name"
   grep -q '^stp x29,x30' "$work/$name"
 done
+# A caller may inline a verified load. The store preceding INDEXED_EFFECT
+# must still run through the original call.
+body indexed_caller > "$work/caller"
+grep -Fxq 'ldr x0,[x0,x1]' "$work/caller"
+if grep -q 'bl _rt_indexed_probe' "$work/caller"; then exit 1; fi
+body indexed_checked > "$work/checked"
+grep -Fxq 'bl _rt_indexed_effect' "$work/checked"

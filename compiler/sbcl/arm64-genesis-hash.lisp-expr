@@ -1,0 +1,7 @@
+(src/compiler/generic/early-objdef.lisp sb-vm (defconstant array-flags-position) (defconstant +vector-shareable+))
+(src/compiler/generic/objdef.lisp sb-vm (defconstant nil-value-offset) (defconstant nil-value) get-nil-symbol-name-hash)
+(src/code/package.lisp sb-impl (defconstant +package-id-none+))
+(src/code/cross-sxhash.lisp sb-c calc-symbol-name-hash)
+(src/code/primordial-extensions.lisp sb-vm %defconstant-eqx-value (defmacro defconstant-eqx))
+(src/compiler/generic/parms.lisp sb-vm (defconstant n-symbol-hash-prng-bits)
+ (defconstant-eqx sb-impl::symbol-hash-prng-byte) (defmacro symhash-xor-constant))

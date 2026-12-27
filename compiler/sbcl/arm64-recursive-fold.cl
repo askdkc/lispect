@@ -1,0 +1,128 @@
+; Lower a recursive DOLIST accumulator to an explicit stack of native
+; continuations. Keep the original entry, successor expression, lexical
+; bindings and postorder forms. No changes to IR nodes or graph policy.
+; SBCL 2.6.11 src/compiler/dfo.lisp. See COPYING and CREDITS.
+(in-package "COMMON-LISP-USER")
+(defun lispect-recursive-fold-p (form name)
+  (and (consp form) (eq (car form) 'let)
+       (= (length (second form)) 1)
+       (consp (first (second form)))
+       (let* ((acc (first (first (second form))))
+              (walk (third form)))
+         (and (consp walk) (eq (car walk) 'dolist)
+              (= (length (second walk)) 2)
+              (equal (cddr walk)
+                     (list (list 'setq acc (list name (first (second walk)) acc))))
+              (cdddr form)))))
+(defun lispect-lower-fold (form stack)
+  (let ((acc (first (first (second form)))) (items (gensym)) (value (gensym)))
+    `(let ,(second form)
+       (let ((,items ,(second (second (third form)))))
+         (push (lambda (,value)
+                 (setq ,acc ,value)
+                 (if ,items
+                     (values t (pop ,items))
+                     (values nil (progn ,@(cdddr form)))))
+               ,stack)
+         ,acc))))
+(defun lispect-compile-recursive-fold (name)
+  (let* ((source (lispect-function-source name)) (args (second source))
+         (entry (gensym)) (stack (gensym)) (acc (gensym)) (resume (gensym))
+         (more (gensym)) (value (gensym)) (matches 0))
+    (assert (and (= (length args) 2) (every #'symbolp args)))
+    (labels ((rewrite (x)
+               (cond ((atom x) x)
+                     ((lispect-recursive-fold-p x name)
+                      (incf matches)
+                      (lispect-lower-fold x stack))
+                     ((eq (car x) 'quote) x)
+                     (t (mapcar #'rewrite x)))))
+      (let ((body (mapcar #'rewrite (cddr source))))
+        (assert (= matches 1))
+        (lispect-compile-host-function
+         name
+         `(lambda ,args
+            (let ((,stack nil))
+              (flet ((,entry ,args ,@body))
+                (let ((,acc (,entry ,@args)))
+                  (loop while ,stack do
+                    (let ((,resume (pop ,stack)))
+                      (multiple-value-bind (,more ,value) (funcall ,resume ,acc)
+                        (if ,more
+                            (progn (push ,resume ,stack)
+                                   (setq ,acc (,entry ,value ,acc)))
+                            (setq ,acc ,value)))))
+                  ,acc)))))))))
+; Effect-only traversal with invariant required and optional arguments.
+; Each frame retains the unprocessed siblings and the original epilogue.
+(in-package "COMMON-LISP-USER")
+(defun lispect-compile-postorder (name)
+  (let* ((source (lispect-function-source name)) (args (second source))
+         (node (car args)) (rest (remove '&optional (cdr args)))
+         (guard (third source)) (steps (cddr guard))
+         (walk (find-if (lambda (x) (and (consp x) (eq (car x) 'dolist))) steps))
+         (stack (gensym)) (enter (gensym)) (todo (gensym))
+         (frame (gensym)) (next (gensym)) (more (gensym)))
+    (assert (and (eq (first guard) 'unless) (equal (cdddr source) '((values)))
+                 (every #'symbolp args) walk (= (length (second walk)) 2)
+                 (equal (cddr walk) (list (list* name (first (second walk)) rest)))))
+    (lispect-compile-host-function
+     name
+     `(lambda ,args
+        (let ((,stack nil))
+          (flet ((,enter (,node)
+                   (unless ,(second guard)
+                     ,@(ldiff steps (member walk steps))
+                     (let ((,todo ,(second (second walk))))
+                       (push (lambda ()
+                               (if ,todo (values t (pop ,todo))
+                                   (progn ,@(cdr (member walk steps)) (values nil nil))))
+                             ,stack)))))
+            (,enter ,node)
+            (loop while ,stack do
+              (let ((,frame (pop ,stack)))
+                (multiple-value-bind (,more ,next) (funcall ,frame)
+                  (when ,more
+                    (push ,frame ,stack)
+                    (,enter ,next)))))))
+        (values)))))
+; Lower the tail edge of a unary NAMED-LET without changing traversal
+; order. In particular, GROVEL in src/compiler/ir1tran.lisp must check
+; the XSET on every visit and read CDR only after visiting CAR.
+(in-package "COMMON-LISP-USER")
+(defun lispect-loop-named-tail (fn walker)
+  (let ((src (lispect-function-source fn)) (matches 0)
+        (cursor (gensym)) (again (gensym)) (done (gensym)))
+    (labels ((tail-body (body)
+               (if (consp body)
+                   (append (butlast body) (list (tail-expr (car (last body))))) body))
+             (tail-expr (x)
+               (cond ((atom x) x)
+                     ((and (eq (car x) walker) (= (length x) 2))
+                      (incf matches)
+                      `(progn (setq ,cursor ,(second x)) (return-from ,again nil)))
+                     ((member (car x) '(typecase etypecase case ecase))
+                      (list* (car x) (second x)
+                             (mapcar (lambda (clause) (cons (car clause) (tail-body (cdr clause))))
+                                     (cddr x))))
+                     ((member (car x) '(unless when let let*))
+                      (list* (car x) (second x) (tail-body (cddr x))))
+                     ((eq (car x) 'progn) (cons 'progn (tail-body (cdr x))))
+                     (t x)))
+             (walk (x)
+               (cond ((atom x) x)
+                     ((eq (car x) 'quote) x)
+                     ((and (symbolp (car x)) (string= (car x) "NAMED-LET") (eq (second x) walker))
+                      (let* ((bindings (third x)) (var (caar bindings)))
+                        (assert (and (= (length bindings) 1) (= (length (car bindings)) 2)))
+                        `(,(car x) ,walker ,bindings
+                          (let ((,cursor ,var))
+                            (block ,done
+                              (loop
+                                (let ((,var ,cursor))
+                                  (block ,again
+                                    (return-from ,done (progn ,@(tail-body (cdddr x))))))))))))
+                     (t (cons (walk (car x)) (walk (cdr x)))))))
+      (let ((code (walk src)))
+        (assert (plusp matches))
+        (lispect-compile-host-function fn code)))))

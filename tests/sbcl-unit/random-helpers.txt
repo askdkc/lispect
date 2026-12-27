@@ -1,0 +1,5 @@
+ci-package ci-search ci-intern-key ci-external ci-intern ci-cl-symbol ci-keyword ci-kw ci-pack ci-opt ci-yes
+ca-raw-element-kind ca-target-float-type? ca-target-float-symbol?
+sd-describe sd-layout sd-field-options sd-slot-type sd-readonly? sd-copy sd-copy-payload sd-header
+mt-register-structure sa-simple-packed? mt-state-vector? mt-ready? mt-from-vector mt-read-state
+sa-packed-storage?

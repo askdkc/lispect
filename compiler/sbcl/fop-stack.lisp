@@ -1,0 +1,102 @@
+; SBCL 2.6.11 src/code/load.lisp operand stack, object table and
+; literal FOPs. CMUCL, Carnegie Mellon University, public domain.
+; See COPYING and CREDITS. Table indices are zero based. Keep the
+; stack pointer separate from the capacity of the backing vector.
+(defun fg-input ((src node) (cursor node)) node
+  (let ((v (two "fasl-input" src cursor)))
+    (push! v (node "stack")) (push! v (iv-num 0)) (push! v (node "table")) v))
+(defun fg-push ((input node) (x node)) unit
+  (let ((stack (at input 2)) (p (at input 3)))
+    (if (= (pos p) (size stack)) (push! stack x) (set-at! stack (pos p) x))
+    (move p (+ (pos p) 1))))
+(defun fg-take ((s node) (input node) (n i64)) i64
+  (let* ((top (at input 3)) (i (- (pos top) n)))
+    (if (or (< n 0) (< i 0)) (progn (ci-error s "invalid-fasl" "FOP stack underflow") -1)
+      (progn (move top i) i))))
+(defun fg-pop ((s node) (input node)) node
+  (let ((i (fg-take s input 1))) (if (< i 0) (ci-nil) (at (at input 2) i))))
+(defun fg-ref ((s node) (input node) (id node)) node
+  (let ((table (at input 4)))
+    (if (ca-subscript? id (iv-num (size table))) (at table (pos id))
+      (ci-error s "invalid-fasl" "bad FOP table handle"))))
+(defun fg-var ((s node) (input node)) node (dv-read s (at input 0) (at input 1)))
+(defun fg-list ((s node) (input node) (n i64) (dotted bool)) node
+  (let* ((stack (at input 2)) (base (fg-take s input (+ n (if dotted 1 0)))))
+    (if (< base 0) (ci-nil)
+      (fold (i 0 n) (tail (if dotted (at stack (+ base n)) (ci-nil)))
+        (dl-pair (at stack (+ base (- (- n i) 1))) tail)))))
+(defun fg-vector ((s node) (input node) (n i64)) node
+  (let ((start (fg-take s input n)))
+    (if (< start 0) (ci-nil)
+      (dl-vector (fold (i start (+ start n)) (out (node "args")) (add out (at (at input 2) i)))))))
+(defun fg-tail ((s node) (x node) (index node)) node
+  (let ((p (dl-box x)) (i (iv-num 0)))
+    (while (and (< (pos i) (pos index)) (ci-more p) (ci-budget s))
+      (ci-next p) (move i (+ 1 (pos i))))
+    (if (= (pos i) (pos index)) (at p 0) (ci-error s "invalid-fasl" "bad list fixup index"))))
+(defun fg-update ((s node) (input node) (op i64)) unit
+  (let* ((id (fg-var s input)) (index (fg-var s input))
+         (obj (fg-ref s input id)) (value (fg-pop s input)))
+    (when (ci-ok s)
+      (if (= op 13)
+        (if (and (= (tag obj) "vector") (ca-subscript? index (iv-num (size obj))))
+          (set-at! obj (pos index) value)
+          (progn (ci-error s "invalid-fasl" "bad vector fixup") (progn0)))
+        (let ((pair (fg-tail s obj index)))
+          (if (ci-pair pair) (set-at! pair (- op 11) value)
+            (progn (ci-error s "invalid-fasl" "bad list fixup") (progn0))))))))
+(defun fg-slice ((src node) (start i64) (end i64)) node
+  (fold (i start end) (out (node "octets")) (add out (at src i))))
+(defun fg-float ((s node) (input node) (op i64)) node
+  (let* ((src (at input 0)) (p (at input 1)) (start (pos p))
+         (end (+ start (* (nf-width op) (if (>= op 72) 2 1)))))
+    (if (> end (size src)) (ci-error s "end-of-file" "truncated FASL float")
+      (progn (move p end) (nf-load-float (fg-slice src (- start 1) end))))))
+(defun fg-text ((s node) (input node) (op i64) (n i64)) node
+  (let* ((src (at input 0)) (p (at input 1)) (start (pos p)) (r (one "text-fop" (iv-num op))))
+    (dv-write r n)
+    (cond ((= op 76) (tf-load s r))
+          ((> n (- (size src) start)) (ci-error s "end-of-file" "truncated FASL string"))
+          (else
+           (if (= op 100) (move p (+ start n))
+             (progn (fold (i 0 n) (k 0) (when (ci-ok s) (fg-var s input) (progn0)) k) (progn0)))
+           (fold (i start (pos p)) (k 0) (push! r (at src i)) k)
+           (if (ci-ok s) (tf-load s r) (ci-nil))))))
+(defun fg-number ((s node) (input node) (op i64)) node
+  (let ((v (cond ((or (= op 70) (= op 71))
+                   (let* ((b (fg-pop s input)) (a (fg-pop s input))) (nf-combine-exact op a b)))
+                  ((and (>= op 34) (<= op 40)) (nf-read-integer (at input 0) (at input 1) op))
+                  (else (fg-float s input op)))))
+    (if (found v) v (ci-error s "invalid-fasl" "invalid numeric FOP"))))
+(defun fg-read ((s node) (input node) (extra (fn (node i64) unit))) node
+  (let ((src (at input 0)) (p (at input 1)) (table (at input 4)) (done (missing)))
+    (while (and (not (found done)) (ci-budget s))
+      (if (>= (pos p) (size src)) (progn (ci-error s "end-of-file" "missing FOP-END-GROUP") (progn0))
+        (let ((op (pos (at src (pos p)))))
+          (move p (+ 1 (pos p)))
+          (cond ((= op 0) (progn0))
+                ((or (= op 1) (= op 5))
+                 (let ((v (fg-pop s input)))
+                   (when (ci-ok s) (push! table v) (when (= op 5) (fg-push input v)))))
+                ((= op 2) (fg-push input (ci-nil))) ((= op 3) (fg-push input (node "t")))
+                ((= op 4) (fg-push input (fg-ref s input (fg-var s input))))
+                ((and (>= op 11) (<= op 13)) (fg-update s input op))
+                ((= op 16) (let ((n (fg-var s input)))
+                             (when (ci-ok s) (fg-push input (fg-tail s (fg-pop s input) n)))))
+                ((or (and (>= op 34) (<= op 40)) (= op 46) (= op 47) (and (>= op 70) (<= op 73)))
+                 (fg-push input (fg-number s input op)))
+                ((or (= op 76) (= op 100) (= op 101) (= op 92))
+                 (let ((n (fg-var s input)))
+                   (when (ci-ok s)
+                     (fg-push input (if (= op 92) (fg-vector s input (pos n)) (fg-text s input op (pos n)))))))
+                ((and (>= op 128) (< op 160))
+                 (let* ((small (logand op 15)) (n (if (= small 0) (fg-var s input) (iv-num small))))
+                   (when (ci-ok s) (fg-push input (fg-list s input (+ (pos n) (if (= small 0) 16 0))
+                                                           (/= (logand op 16) 0))))))
+                ((= op 64)
+                 (let ((count (fg-var s input)))
+                   (when (and (ci-ok s) (or (/= (pos count) (size table)) (/= (get input 3) "0")))
+                     (ci-error s "invalid-fasl" "table size or final stack depth") (progn0))
+                   (set-tag! done "yes")))
+                (else (funcall extra input op))))))
+    (if (ci-ok s) table (ci-nil))))

@@ -1,0 +1,22 @@
+(defun ci-wrong ((s node) (op str) (v node) (ty str)) node (ci-type-error s op))
+(let* ((s (float-test-state)) (seg (as-segment 0)) (label (as-label (node "after")))
+       (chooser (tn-record "sb-assem::chooser" 6)) (patch (tn-record "sb-assem::back-patch" 4)))
+  (set-at! chooser 3 (iv-num 8)) (set-at! chooser 4 (iv-num 2))
+  (set-at! patch 3 (iv-num 4)) (set-at! patch 4 (node "fixup"))
+  (sg-reserve s seg chooser)
+  (as-align s seg 3 0)
+  (as-note s seg label)
+  (sg-reserve s seg patch)
+  (assert (= (get label 1) "12"))
+  (sg-finalize s seg
+    (lambda ((dst node) (note node) (delta i64)) bool
+      (as-bytes s dst 4 305419896 false) true)
+    (lambda ((dst node) (fn node) (position node)) unit
+      (assert (= (tag fn) "fixup"))
+      (assert (= (tag position) "8"))
+      (as-bytes s dst 4 (pos (at label 2)) false) (progn0)))
+  (assert (ci-ok s))
+  (assert (= (get label 2) "8"))
+  (assert (= (get seg 13) "12"))
+  (assert (= (get seg 14) "12"))
+  (assert (= (join (sa-raw-data (at seg 1)) ",") "120,86,52,18,0,0,0,0,8,0,0,0")))

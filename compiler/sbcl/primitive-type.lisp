@@ -1,0 +1,42 @@
+; SBCL 2.6.11 src/compiler/generic/primtype.lisp PRIMITIVE-TYPE-AUX.
+; CMUCL, Carnegie Mellon University, public domain. See COPYING, CREDITS.
+; First containing interval wins. The second result records exactness.
+(defun vp-intervals () node
+  (read-all "(positive-fixnum 0 4611686018427387903)
+             (unsigned-byte-63 0 9223372036854775807)
+             (unsigned-byte-64 0 18446744073709551615)
+             (fixnum -4611686018427387904 4611686018427387903)
+             (signed-byte-64 -9223372036854775808 9223372036854775807)
+             (signed-byte-128 -170141183460469231731687303715884105728 170141183460469231731687303715884105727)"))
+(defun vp-range ((table node) (lo node) (hi node)) node
+  (let* ((both (and (dl-number? lo) (dl-number? hi)))
+         (big (or (and (dl-number? lo) (> (dl-cmp lo (node "4611686018427387903")) 0))
+                  (and (dl-number? hi) (< (dl-cmp hi (node "-4611686018427387904")) 0))))
+         (match (fold (i 0 (size table)) (row (missing))
+                  (if (or (found row) (not both)) row
+                    (let ((bounds (at table i)))
+                      (if (and (<= (dl-cmp (at bounds 1) lo) 0) (<= (dl-cmp lo hi) 0)
+                               (<= (dl-cmp hi (at bounds 2)) 0)) bounds row))))))
+    (if (found match)
+      (two "values" (at match 0) (dl-bool (and (= (get match 1) (tag lo)) (= (get match 2) (tag hi)))))
+      (two "values" (node (if big "bignum" "integer")) (ci-nil)))))
+(defun vp-type ((table node) (spec node)) node
+  (let* ((head0 (sd-first spec)) (name (ci-name head0)) (arg (ci-first spec 1)))
+    (cond ((= name "integer") (vp-range table (sa-inclusive-bound arg true)
+                                             (sa-inclusive-bound (ci-first spec 2) false)))
+          ((and (ci-has " signed-byte unsigned-byte " name) (integer? (tag arg)) (> (pos arg) 0))
+           (if (> (pos arg) 128) (two "values" (node "integer") (ci-nil))
+             (let* ((signed (= name "signed-byte")) (max (dl-pow 2 (if signed (- (pos arg) 1) (pos arg)))))
+               (vp-range table (if signed (dl-neg max) (iv-num 0)) (dl-sub max (iv-num 1))))))
+          ((= name "bit") (vp-range table (iv-num 0) (iv-num 1)))
+          ((and (= name "mod") (dl-number? arg)) (vp-range table (iv-num 0) (dl-sub arg (iv-num 1))))
+          ((ci-has " single-float double-float short-float long-float " name)
+           (two "values" (node (sa-upgrade-number head0)) (dl-bool (ci-null (ci-cdr spec)))))
+          ((and (= name "complex") (sa-complex-kind? (sa-complex-kind arg)))
+           (two "values" (node (cat "complex-" (sa-upgrade-number arg))) (node "t")))
+          ((and (= (ci-key head0) "sb-ext::simd-pack") (/= (ne-kind arg) ""))
+           (two "values" (node (ne-kind arg)) (node "t")))
+          ((= (ci-key head0) "sb-sys::system-area-pointer") (two "values" (node "system-area-pointer") (node "t")))
+          ((ci-has " fixnum bignum ratio character list simple-vector function complex t " name)
+           (two "values" (node name) (node "t")))
+          (else (two "values" (node "t") (ci-nil))))))

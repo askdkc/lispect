@@ -1,0 +1,4 @@
+vi-plan vi-plan-size vi-store-plan vi-writer vi-allocator vi-allocation-info vi-prepare-inits vi-emit-alloc vi-marker vi-emit-store il-emit av-emit ib-emit ib-flags lt-lvar it-lvar-tn it-result it-locations ve-index-items ve-template-call vp-conditional? lt-type
+bn-count?
+ci-yes
+tg-name tg-function

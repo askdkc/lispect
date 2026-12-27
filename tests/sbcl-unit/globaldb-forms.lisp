@@ -1,0 +1,12 @@
+(let* ((sym (lambda ((k str)) node (node k))) (id (iv-num 6)) (name (node "name"))
+       (fn (node "make-it")) (t0 (node "t")) (check (gd-checker-form sym t0 (node "value")))
+       (form (gd-definition-form sym sym sym true (node ":compile-toplevel") id
+               (node ":variable") (node ":kind") t0 check (ci-nil) (ci-nil)))
+       (init (gd-delayed-update sym sym id name fn true))
+       (update (gd-delayed-update sym sym id name fn false)))
+  (assert (= (tag (ci-car (ci-first form 1))) "eval-when"))
+  (assert (= (tag (ci-car (ci-first form 2))) "!cold-init-forms"))
+  (assert (same-node? (ci-first (ci-first (ci-first form 2) 1) 1) id))
+  (assert (= (tag (ci-first check 1)) "identity"))
+  (assert (= (tag (ci-car (ci-first init 3))) "lambda"))
+  (assert (same-node? (ci-first update 3) fn)))

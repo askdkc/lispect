@@ -1,0 +1,128 @@
+; SBCL 2.6.11 src/compiler/{ir1tran,ir1tran-lambda,ir1-translators}.lisp.
+; CMUCL, Carnegie Mellon University, public domain. See COPYING and CREDITS.
+; The translator takes actual CL objects. No re-reading printed forms.
+(defun tr-lookup ((bindings node) (symbol node)) node
+  (let ((p (dl-box bindings)))
+    (while (and (ci-more p) (not (se-eq (ci-car (ci-car (at p 0))) symbol))) (ci-next p))
+    (ci-cdr (ci-car (at p 0)))))
+(defun tr-reference ((s node) (start node) (next node) (v node) (leaf node)) node
+  (let ((ref (ir-new s "make-ref" (one "args" leaf) 1 leaf (ci-nil) (ci-nil))))
+    (if (not (ci-ok s)) (ci-nil)
+      (progn (set-at! leaf 2 (iv-num (logior 16 (logand (pos (at leaf 2)) -25))))
+             (ir-reference s start next v ref)))))
+(defun tr-convert-args ((s node) (fun node) (start node) (next node) (v node) (args node) (pass bool)) node
+  (let ((call (ir-new s "make-combination" (one "args" fun) 1 fun (ci-nil) (ci-nil))))
+    (unless pass (set-at! call 2 (iv-num (logand (pos (at call 2)) -33))))
+    (tr-args s call start next v args
+      (lambda ((a node) (b node) (out node) (form node)) unit (tr-convert s a b out form) (progn0)))))
+(defun tr-combination ((s node) (start node) (next node) (v node) (form node) (fun node)) node
+  (let ((edge (tr-edge s)) (arg (ir-lvar (ci-nil))))
+    (tr-reference s start edge arg fun)
+    (if (not (ci-ok s)) (ci-nil)
+      (let ((call (tr-convert-args s arg edge next v (ci-cdr form) true)))
+        (when (and (ci-ok s) (cf-structure-instance? s fun "sb-c::global-var")
+                   (= (gv-kind (pos (at fun 2))) "global-function")
+                   (not (and (ir-kind? fun "sb-c::defined-fun") (= (logand (shr (pos (at fun 2)) 8) 3) 2))))
+          (let ((info (vg-info-for s (at fun 3))) (type (at fun 4)))
+            (when (fi-valid? info)
+              (set-at! call 11 info) (ir-flag call 2 12)
+              (when (and (= (ci-key (ci-car type)) "function") (ci-pair (ci-cdr (ci-cdr type))))
+                (set-at! call 7 (ci-first type 2)))
+              (ix-derive s (ci-key (at fun 3)) call))
+            (when (and (fi-valid? info) (ci-has " list list* " (ci-key (at fun 3))))
+              (set-at! call 7 (ci-cl-symbol s "list")))
+            (when (= (ci-key (at fun 3)) "sb-c::%%primitive") (pr-derive s call))
+            (when (and (ir-kind? fun "sb-c::global-var") (= (ci-key (at fun 3)) "values"))
+              (ir-flag call 2 12)
+              (set-at! call 7 (vl-derive s (at call 10) (lambda ((arg0 node)) node (lt-type s arg0)))))))
+        call))))
+(defun tr-value ((s node) (start node) (next node) (v node) (form node) (env node)) node
+  (cond ((cf-structure-instance? s form "sb-c::leaf") (tr-reference s start next v form))
+        ((or (/= (tag form) "sym") (ci-keyword? form)) (in-reference s start next v form))
+        (else
+          (let ((leaf (tr-lookup (at env 2) form)))
+            (cond ((cf-structure-instance? s leaf "sb-c::leaf") (tr-reference s start next v leaf))
+                  ((found (ci-get (at s 21) (cat "constant:" (ci-key form))))
+                   (in-reference s start next v (ci-var s (ci-key form))))
+                  (else
+                   (let ((global (gv-free-var s form)))
+                     (cond ((not (ci-ok s)) (ci-nil))
+                           ((ci-pair global) (tr-convert s start next v (ci-cdr global)))
+                           (else (tr-reference s start next v global))))))))))
+(defun tr-body ((s node) (start node) (next node) (v node) (body node)) node
+  (tr-progn s start next v body
+    (lambda ((a node) (b node) (out node) (form node)) unit (tr-convert s a b out form) (progn0))))
+(defun tr-compound ((s node) (start node) (next node) (v node) (form node) (env node)) node
+  (let* ((name (ci-car form)) (op (ci-key name)) (args (ci-cdr form))
+         (fun (gv-lexical s env name)))
+    (cond ((= op "quote")
+           (if (and (ci-pair args) (ci-null (ci-cdr args))) (in-reference s start next v (ci-car args))
+             (ci-bad s "QUOTE")))
+          ((= op "setq") (tr-setq s start next v args env))
+          ((= op "progn") (tr-body s start next v args))
+          ((= op "sb-sys::%primitive")
+           (let ((template (vp-ref s "template-or-lose" (ci-car args))))
+             (if (not (ci-ok s)) (ci-nil)
+               (let ((expanded (pr-form s template (ci-cdr args))))
+                 (if (ci-ok s) (tr-convert s start next v expanded) (ci-nil))))))
+          ((= op "if")
+           (let ((n (size (ci-pack s args))))
+             (if (or (< n 2) (> n 3)) (ci-bad s "IF")
+               (tr-if s (ir-special s "sb-c::*current-component*") env (ir-special s "sb-c::*current-path*")
+                      start next v args
+                      (lambda ((a node) (b node) (out node) (item node)) unit
+                        (tr-convert s a b out item) (progn0))))))
+          ((cf-structure-instance? s fun "sb-c::leaf") (tr-combination s start next v form fun))
+          ; src/compiler/srctran.lisp CONS -> LIST*. Keep the global
+          ; function binding even in the presence of a local LIST*.
+          ((and (= op "cons") (ci-pair args) (ci-pair (ci-cdr args)) (ci-null (ci-cdr (ci-cdr args))))
+           (let* ((target (ci-cl-symbol s "list*")) (global (gv-free-fun s target true)))
+             (if (ci-ok s) (tr-combination s start next v (dl-pair target args) global) (ci-nil))))
+          ((and (= op "list") (ci-null args)) (in-reference s start next v (ci-nil)))
+          ((and (= op "list*") (ci-pair args) (ci-null (ci-cdr args)))
+           (tr-convert s start next v (ci-car args)))
+          ((cf-structure-instance? s name "sb-c::leaf") (tr-combination s start next v form name))
+          (else
+           (let ((expansion (sh-macroexpand-step s (missing) form)))
+             (cond ((not (ci-ok s)) (ci-nil))
+                   ((dl-truth (at expansion 1)) (tr-convert s start next v (at expansion 0)))
+                   ((and (ci-null (at env 2)) (ci-null (at env 1)) (kc-foldable? op)
+                         (dl-truth (kc-call s "constantp" (one "args" form) form (ci-nil))))
+                    (let ((literal (kc-call s "constant-form-value" (one "args" form) form (ci-nil))))
+                      (if (and (ci-ok s) (/= (tag literal) "values")) (in-reference s start next v literal)
+                        (ci-unsupported s "multiple-value IR1 literal"))))
+                   ((dl-kind name "symbolp")
+                    (let ((global (gv-free-fun s name true)))
+                      (if (ci-ok s) (tr-combination s start next v form global) (ci-nil))))
+                   (else (ci-unsupported s (cat "unresolved IR1 operator " op)))))))))
+(defun tr-convert ((s node) (start node) (next node) (v node) (form node)) node
+  (let ((env (ir-special s "sb-c::*lexenv*")))
+    (cond ((not (ci-budget s)) (ci-nil))
+          ((not (ir-kind? env "sb-kernel::lexenv")) (ci-type-error s "IR1 lexical environment"))
+          ((ci-pair form) (tr-compound s start next v form env))
+          (else (tr-value s start next v form env)))))
+(defun tr-lambda-body ((s node) (c node) (forms node) (vars node) (options node)) node
+  (let* ((saved (at s 4)) (env (ir-special s "sb-c::*lexenv*"))
+         (outer (if (ir-kind? env "sb-kernel::lexenv") env (fn-new s "make-null-lexenv" (node "args") 0 (ci-nil) (ci-nil))))
+         (path (ir-special s "sb-c::*current-path*"))
+         (source (ci-opt options 2 "source-name" (ci-intern (ci-package s "sb-c") ".anonymous.")))
+         (fun (fn-functional (two "args" (ci-keyword s "vars") vars) true source outer
+                             (ci-cl-symbol s "function") (ir-special s "sb-c::*allow-instrumenting*"))))
+    (set-at! fun 8 (ci-opt options 2 "debug-name" (ci-nil)))
+    (tr-lambda s c outer path fun (ci-cl-symbol s "*")
+      (lambda ((scope node) (start node) (end node) (v node)) unit
+        (set-at! s 4 (ci-env saved "sb-c::*lexenv*" scope))
+        (tr-body s start end v forms)
+        (set-at! s 4 saved)))))
+(defun tr-toplevel ((s node) (form node) (path node) (value bool) (allow node)) node
+  (let* ((saved (at s 4)) (c (ir-empty s (cf-hash-create s (node "args") "eq")))
+         (body (if value (ci-one form) (ci-two form (ci-nil))))
+         (scope (ci-env saved "sb-c::*current-component*" c))
+         (src (ci-env scope "sb-c::*current-path*" path)))
+    (set-at! c 12 (ci-intern (ci-package s "sb-c") "initial-component"))
+    (set-at! c 2 (ci-keyword s "initial"))
+    (set-at! s 4 (ci-env src "sb-c::*allow-instrumenting*" allow))
+    (let ((fun (tr-lambda-body s c body (ci-nil) (node "args"))))
+      (set-at! s 4 saved)
+      (set-at! fun 8 (dl-text "top level form"))
+      (tr-top s fun))))

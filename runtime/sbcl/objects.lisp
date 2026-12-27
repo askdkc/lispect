@@ -61,7 +61,7 @@
 (defun p_sb_cons ((d i64) (x i64) (y i64)) i64
   ; Allocate before borrowing any input pointer. A collection can rewrite
   ; both arguments, even when the caller is an AOT-compiled function.
-  (let* ((p (sb_allocate 16)))
+  (let* ((p (sb_alloc_list 16)))
     (st p (sb_pack x)) (st (+ p 8) (sb_pack y)) (ref_out d (+ p vm:list-pointer-lowtag))))
 (defun p_sb_vector ((d i64) (xs i64)) i64
   (let* ((n (if (sb_managed (obj xs)) (sb_count (obj xs)) (field (obj xs) 32)))
@@ -81,7 +81,7 @@
   (let* ((k (ld key)))
     (number_out d
       (cond ((= k 0) (sb_get 136)) ((= k 1) (sb_get 144)) ((= k 2) (sb_get 152))
-            ((= k 3) (sb_get 160)) ((= k 4) (- (sb_get 8) (sb_get 0)))
+            ((= k 3) (sb_get 160)) ((= k 4) (sb_nursery_bytes))
             ((= k 5) (- (sb_get 32) (sb_get 24))) ((= k 6) (sb_get 96))
             ((= k 7) (sb_get 120)) ((= k 8) (global 184))
             ((= k 9) (sb_get 424)) ((= k 10) (sb_get 432)) (else (die (addr "unknown CL GC statistic")))))))
@@ -172,6 +172,176 @@
 (defun p_sb_clock ((d i64) (kind i64)) i64
   (number_out d (sys_clock_gettime_nsec_np
     (cond ((= (ld kind) 0) 0) ((= (ld kind) 1) 4) (else 12)))))
+; SBCL DEF-MATH-RTN. The ABI transfers IEEE payloads as unboxed words.
+(defun p_sb_libm ((d i64) (op i64) (x i64) (y i64)) i64
+  (number_out d (sb_math (ld op) (ld x) (ld y))))
+; SBCL src/runtime/time.c GET_TIMEZONE, Darwin ARM64. In the SDK
+; struct tm has nine ints and an aligned long at byte 40. The result
+; packs seconds west and the DST bit so one localtime_r call supplies
+; both values, including historical offsets that are not whole minutes.
+(defun p_sb_timezone ((d i64) (seconds i64)) i64
+  (let* ((tm (storage 56)) (status (sys_localtime_r seconds tm)))
+    (if (= status 0)
+      (number_out d 2147483647)
+      (number_out d (+ (* -2 (field tm 40)) (if (= (ld32 (+ tm 32)) 1) 1 0))))
+    (sys_free tm)))
+; SBCL src/runtime/wrap.c sb_nanosleep. Darwin timespec has two
+; signed 64-bit fields. On EINTR only sleep the unconsumed interval.
+(defun p_sb_nanosleep ((d i64) (seconds i64) (nanoseconds i64)) i64
+  (let* ((request (storage 40)) (remaining (+ request 16)) (status (+ request 32)))
+    (st request (ld seconds)) (st (+ request 8) (ld nanoseconds))
+    (st status (sys_nanosleep request remaining))
+    (while (and (/= (ld status) 0) (= (ld32 (sys___error)) 4))
+      (st request (ld remaining)) (st (+ request 8) (ld (+ remaining 8)))
+      (st status (sys_nanosleep request remaining)))
+    (number_out d (ld status))
+    (sys_free request)))
+; The CL tables compare whole, space-delimited names, including
+; compound array types containing spaces. Use the string lengths as
+; bounds. No substring or temporary cons is allocated during dispatch.
+(defun p_sb_has ((d i64) (choices i64) (key i64)) i64
+  (let* ((len (length_of choices)) (n (length_of key))
+         (src (text choices)) (name (text key)))
+    (boolean_out d
+      (and (> n 0) (>= len (+ n 2))
+           (fold (i 1 (- len n)) (hit false)
+             (or hit (and (= (ld8 (+ src i)) (ld8 name))
+                          (= (ld8 (+ src (- i 1))) 32)
+                          (= (ld8 (+ src (+ i n))) 32)
+                          (= (sys_strncmp (+ src i) name n) 0))))))))
+; Same byte recurrence as CI-BUCKET. Keep the final SP-HMIX in the
+; portable source so the hash distribution is unchanged.
+(defun p_sb_name_hash ((d i64) (key i64)) i64
+  (let* ((src (text key)) (len (length_of key)))
+    (number_out d
+      (fold (i 0 len) (h 5381) (+ (* h 33) (ld8 (+ src i)))))))
+
+; The ARM64 image already has 256 shared values for source characters
+; or octets. Keep binary input out of the NUL-terminated text interface.
+(defun p_sb_directory ((d i64) (path i64) (table i64) (out i64)) i64
+  ; Darwin arm64 dirent64.d_name starts at byte 21. Copy the name
+  ; before the next readdir. NUL separates entries even with newlines.
+  (when (or (sb_managed (obj table)) (sb_managed (obj out))
+            (/= (field (obj table) 32) 256) (/= (field (obj out) 32) 0))
+    (die (addr "invalid directory byte table")))
+  (let* ((dir (sys_opendir (text path))))
+    (if (= dir 0) (boolean_out d false)
+      (let* ((cursor (storage 8)))
+        (st cursor (sys_readdir dir))
+        (while (/= (ld cursor) 0)
+          (let* ((name (+ (ld cursor) 21)))
+            (fold (i 0 (+ 1 (sys_strlen name))) (unused 0)
+              (append_value (obj out) (child table (ld8 (+ name i)))) 0))
+          (st cursor (sys_readdir dir)))
+        (sys_free cursor)
+        (boolean_out d (= (sys_closedir dir) 0))))))
+(defun p_sb_read_table ((d i64) (path i64) (table i64) (out i64)) i64
+  (when (or (sb_managed (obj table)) (sb_managed (obj out))
+            (/= (field (obj table) 32) 256) (/= (field (obj out) 32) 0))
+    (die (addr "invalid input byte table")))
+  (let* ((file (sys_fopen (text path) (addr "rb"))))
+    (if (= file 0) (boolean_out d false)
+      (let* ((buf (storage 65536)) (count (storage 8)))
+        (st count 65536)
+        (while (= (ld count) 65536)
+          (st count (sys_fread buf 1 65536 file))
+          (fold (i 0 (ld count)) (unused 0)
+            (append_value (obj out) (child table (ld8 (+ buf i)))) 0))
+        (sys_free count) (sys_free buf)
+        (let* ((failed (sys_ferror file)) (closed (sys_fclose file)))
+          (boolean_out d (and (= failed 0) (= closed 0))))))))
+
+; Checked, canonical lower-case encoding shared by the FASL checksum
+; and trusted build-root output. Keep the host path checks unchanged.
+(defun sb_hex_range ((data i64) (begin i64) (n i64) (buf i64)) bool
+  (let* ((digits (addr "0123456789abcdef")))
+    (fold (i begin n) (ok true)
+      (if (and ok (parse_int (text (label_at data i))) (>= (global 136) 0) (< (global 136) 256))
+        (let* ((byte (global 136)) (p (+ buf (* 2 (- i begin)))))
+          (st8 p (ld8 (+ digits (shr byte 4))))
+          (st8 (+ p 1) (ld8 (+ digits (logand byte 15)))) true)
+        false))))
+(defun p_sb_octet_hex ((d i64) (data i64)) i64
+  (when (sb_managed (obj data)) (die (addr "invalid output buffer")))
+  (let* ((n (field (obj data) 32)) (buf (storage (+ 1 (* n 2)))))
+    (if (sb_hex_range data 0 n buf) (string_out d buf (* n 2)) (literal d (addr "")))
+    (sys_free buf)))
+
+; LPCF2 hashes the lowercase hexadecimal payload. Produce the same
+; bytes without building a second graph of one string per input octet.
+(defun p_sb_fasl_digest ((d i64) (data i64) (start i64)) i64
+  (let* ((n (field (obj data) 32)) (begin (ld start)))
+    (when (or (sb_managed (obj data)) (< begin 0) (> begin n) (> (- n begin) 16777216))
+      (die (addr "invalid FASL byte range")))
+    (let* ((length (* 2 (- n begin))) (buf (storage (+ length 1)))
+           (digits (addr "0123456789abcdef"))
+           (valid (sb_hex_range data begin n buf)))
+      (let* ((digest (storage 32)) (hex (storage 64)))
+        (if (and valid (/= (sys_digest buf length digest) 0))
+          (progn
+            (fold (i 0 32) (unused 0)
+              (let* ((byte (ld8 (+ digest i))) (p (+ hex (* 2 i))))
+                (st8 p (ld8 (+ digits (shr byte 4))))
+                (st8 (+ p 1) (ld8 (+ digits (logand byte 15))))) 0)
+            (string_out d hex 64))
+          (literal d (addr "")))
+        (sys_free hex) (sys_free digest) (sys_free buf)))))
+
+ ; src/code/bsd-os.lisp and src/code/unix.lisp. Apple LP64 places
+; pw_dir at offset 48 of passwd, and st_uid at offset 16 of stat.
+(defun sb_account_string ((d i64) (uid i64) (field_offset i64)) i64
+  (let* ((buf (storage 16384)) (pw (storage 80)))
+    (if (and (= (sys_getpwuid_r uid pw buf 16384 (+ pw 72)) 0)
+             (/= (field pw 72) 0) (/= (field pw field_offset) 0))
+      (string_out d (field pw field_offset) (sys_strlen (field pw field_offset)))
+      (literal d (addr "")))
+    (sys_free buf)
+    (sys_free pw)))
+(defun p_sb_host_string ((d i64) (op i64) (key i64)) i64
+  (let* ((kind (ld op)) (buf (storage 4104)))
+    (cond ((= kind 0)
+           (st (+ buf 4096) 4095)
+           (if (= (sys_sysctlbyname (text key) buf (+ buf 4096) 0 0) 0)
+             (string_out d buf (sys_strlen buf)) (literal d (addr ""))))
+          ((= kind 1)
+           (if (= (sys_gethostname buf 4095) 0) (string_out d buf (sys_strlen buf)) (literal d (addr ""))))
+          ((= kind 2)
+           (let* ((home (sys_getenv (addr "HOME"))))
+             (if (and (/= home 0) (/= (ld8 home) 0)) (string_out d home (sys_strlen home))
+               (sb_account_string d (sys_getuid) 48))))
+          ((= kind 3)
+           (if (= (sys_stat (text key) buf) 0)
+             (sb_account_string d (ld32 (+ buf 16)) 0)
+             (literal d (addr ""))))
+          (else (die (addr "unknown host string selector"))))
+    (sys_free buf)))
+; Darwin ARM64 struct stat has st_mtimespec.tv_sec at byte 48.
+; stat follows symbolic links. Empty text distinguishes failure from epoch 0.
+(defun p_sb_file_date ((d i64) (path i64)) i64
+  (let* ((info (storage 256)))
+    (if (= (sys_stat (text path) info) 0)
+      (decimal_out d (field info 48))
+      (literal d (addr "")))
+    (sys_free info)))
+
+; Package names use the compiler's ASCII fold, preserving non-ASCII bytes.
+(defun p_sb_upper ((d i64) (s i64)) i64
+  (let* ((n (length_of s)) (o (allocate (+ n 1))) (p (text s)))
+    (fold (i 0 n) (k 0)
+      (let* ((b (ld8 (+ p i))))
+        (st8 (+ (+ o 96) i) (if (and (>= b 97) (<= b 122)) (- b 32) b)) 0))
+    (ref_out d o)))
+
+; CI-TABLE buckets contain host nodes, one per key. Return the same
+; binding cell so a subsequent CI-PUT updates all existing references.
+(defun p_sb_binding ((d i64) (bucket i64) (key i64)) i64
+  (let* ((xs (obj bucket)) (name (text key))
+         (entry (fold (i 0 (field xs 32)) (hit 0)
+                  (let* ((cell (item (field xs 80) i)))
+                    (if (equal_text (text (+ (obj cell) 56)) name) cell hit)))))
+    (if (/= entry 0) (transfer d entry)
+      (let* ((empty (allocate 0)))
+        (literal (+ empty 56) (addr "")) (ref_out d empty)))))
 ; Environment links are host nodes with a rooted cell and a parent.
 ; Walk without allocating intermediate boxes or building macro names.
 (defun sb_frame_match ((frame i64) (name i64) (macros i64)) bool

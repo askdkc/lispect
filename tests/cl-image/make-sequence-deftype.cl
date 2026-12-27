@@ -1,0 +1,12 @@
+; src/compiler/represent.lisp SC-COST-VECTOR and parameterized aliases.
+(deftype cost-array (n) `(simple-array (and fixnum (unsigned-byte 32)) (,n)))
+(deftype cost-table () '(cost-array 62))
+(let ((a (make-sequence 'cost-table 62 :initial-element 9)))
+  (assert (typep a 'cost-table))
+  (assert (equal (array-element-type a) '(unsigned-byte 32)))
+  (assert (= (length a) 62))
+  (assert (= (aref a 61) 9)))
+(assert (handler-case (progn (make-sequence 'cost-table 61) nil)
+          (type-error () t)))
+(deftype word-list () 'list)
+(assert (equal (make-sequence 'word-list 3 :initial-element 7) '(7 7 7)))

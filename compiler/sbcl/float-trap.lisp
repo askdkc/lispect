@@ -4,7 +4,14 @@
 (defun cn-trap-bit ((key str)) i64
   (cond ((= key "invalid") 1) ((= key "divide-by-zero") 2) ((= key "overflow") 4)
         ((= key "underflow") 8) ((= key "inexact") 16) (else 0)))
-(defun cn-default-modes () i64 (shl 7 8))
+; By default a nonzero mathematical power rounded entirely to zero
+; signals a range error. Explicit trap settings override this policy.
+; Keep the policy bit outside the ARM64 exception and rounding fields.
+(defun cn-power-range-bit () i64 (shl 1 16))
+(defun cn-default-modes () i64 (logior (cn-power-range-bit) (shl 7 8)))
+(defun cn-power-underflow ((s node) (op str) (rounded node)) node
+  (if (or (cn-note-exception s 8) (/= 0 (logand (cn-modes s) (cn-power-range-bit))))
+    (ci-error s "floating-point-underflow" op) rounded))
 (defun cn-modes ((s node)) i64 (pos (at s 46)))
 (defun cn-set-modes ((s node) (modes i64)) unit (move (at s 46) modes))
 ; ARM64 FPCR RMode occupies 23:22, FZ is bit 24.
@@ -30,7 +37,8 @@
   (if (and (cn-fast-mode s) (cn-denormalized? x))
     (progn (cn-note-exception s 128) (cn-signed-magnitude (one (tag x) (iv-num 0)) (cn-sign-bit-set x)))
     x))
-(defun cn-trap-field ((mask i64)) i64 (logior mask (shl mask 8)))
+(defun cn-trap-field ((mask i64)) i64
+  (logior (logior mask (shl mask 8)) (if (= (logand mask 8) 0) 0 (cn-power-range-bit))))
 (defun cn-mask-modes ((modes i64) (mask i64)) i64
   (logand modes (logxor -1 (cn-trap-field mask))))
 (defun cn-restore-modes ((orig i64) (active i64) (mask i64)) i64
@@ -54,5 +62,5 @@
             (else (cn-from-bits kind (if negative 1 0) (- (cn-special-exp kind) 1) -1))))))
 (defun cn-float-zero-divisor ((s node) (x node) (y node)) node
   (cond ((= (get x 0) "0") (cn-arithmetic-invalid s "/" (tag x)))
-        ((cn-note-exception s 2) (ci-error s "division-by-zero" "/"))
+        ((cn-note-exception s 2) (ci-division-error s "/" x y))
         (else (cn-infinity (tag x) (/= (cn-sign-bit-set x) (cn-sign-bit-set y))))))

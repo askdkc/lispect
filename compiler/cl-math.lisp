@@ -33,7 +33,9 @@
   (let ((op (ci-arg args 0)) (x (ci-arg args 1)) (y (ci-arg args 2)))
     (cond ((/= (size args) 3) (ci-bad s "boole"))
           ((or (not (integer? (tag op))) (< (pos op) 0) (> (pos op) 15))
-           (ci-type-error s "boole selector"))
+           (ci-exit s "error" (node "type-error")
+                    (add (add (two "condition" (node "type-error") (node "boole selector")) op)
+                         (dl-pair (ci-cl-symbol s "integer") (ci-two (iv-num 0) (iv-num 15))))))
           ((= (pos op) 0) (iv-num 0)) ((= (pos op) 1) (iv-num -1))
           ((= (pos op) 2) x) ((= (pos op) 3) y)
           ((= (pos op) 4) (dl-neg (sp-inc-int x)))
@@ -63,6 +65,24 @@
         ((cn-number-equal y (iv-num 0)) (one (dl-promote (dl-realpart x) (dl-realpart y)) (iv-num 0)))
         (else (cn-op s (cn-log-value s x) (cn-log-value s y) "/"))))
 (defun cn-log ((s node) (x node) (y node)) node
+  (cond ((or (not (dl-numeric? x)) (and (not (ci-null y)) (not (dl-numeric? y))))
+         (ci-wrong s "log" (if (dl-numeric? x) y x) "number"))
+        ((and (not (ci-null y)) (cn-number-equal y (iv-num 0)))
+         (one (dl-promote (dl-realpart x) (dl-realpart y)) (iv-num 0)))
+        ((cn-number-equal x (iv-num 0)) (ci-division-error s "log" x (iv-num 0)))
+        ((and (not (ci-null y))
+              (or (not (dl-real? x)) (not (dl-real? y))
+                  (cn-sign-bit-set x) (cn-sign-bit-set y) (cn-number-equal y (iv-num 1))))
+         (cn-op s (cn-log-value s x) (cn-log-value s y) "/"))
+        ((= (tag x) "complex")
+         (ce-call s (missing) (ci-intern (ci-package s "lispect-xc-print") "complex-log") (one "args" x)))
+        ((cn-sign-bit-set x)
+         (dl-complex (cn-log-value s (cn-abs-real x)) (cn-fit s (ci-var s "pi") (dl-promote x x))))
+        ((and (ci-null y) (dl-float? x))
+         (ce-call s (missing) (ci-intern (ci-package s "lispect-xc-print")
+                                         (if (= (tag x) "double") "%log" "%logf")) (one "args" x)))
+        (else (cn-positive-log s x y))))
+(defun cn-positive-log ((s node) (x node) (y node)) node
   (if (and (dl-real? x) (> (dl-qcmp x (iv-num 0)) 0)
            (or (ci-null y) (and (dl-real? y) (> (dl-qcmp y (iv-num 0)) 0) (/= (dl-qcmp y (iv-num 1)) 0))))
     (let* ((scale (dl-pow 10 22)) (ln2 (cn-series (iv-num 2) scale))
@@ -264,7 +284,7 @@
                  ((and (= op "/") (= (tag (dl-exact b)) "0")) (cn-float-zero-divisor s a b))
                  (else (cn-finite-op s a b op)))))
         ((or (= (tag x) "complex") (= (tag y) "complex")) (cn-complex-op s x y op))
-        ((and (= op "/") (= (tag y) "0")) (ci-error s "division-by-zero" op))
+        ((and (= op "/") (= (tag y) "0")) (ci-division-error s op x y))
         (else (dl-qmath x y op))))
  ; EXPT with a bounded integral exponent retains the numeric contagion
 ; of its arguments. Compute exact rational power, then round to float.
@@ -286,7 +306,7 @@
          (kind (dl-promote a y))
          (base (dl-complex (dl-exact a) (dl-exact b))))
     (if (and (< power 0) (dl-number-equal base (iv-num 0)))
-      (ci-error s "division-by-zero" "expt")
+      (ci-division-error s "expt" x y)
       (let* ((positive (cn-complex-power base (if (< power 0) (- 0 power) power)))
              (value (if (< power 0) (dl-qmath (iv-num 1) positive "/") positive)))
         (if floating
@@ -298,7 +318,7 @@
   (let* ((power (dl-exact y)) (float-result (or (dl-float? x) (dl-float? y)))
          (kind (dl-promote x y)))
     (if (and (dl-neg? (tag power)) (dl-number-equal x (iv-num 0)))
-      (ci-error s "division-by-zero" "expt")
+      (ci-division-error s "expt" x y)
       (let ((v (dl-qpow (dl-exact x) power)))
         (if float-result
           (let ((rounded (cn-fit s v kind)))
@@ -306,7 +326,8 @@
                        (cn-sign-bit-set x)
                        (/= (rem (pos power) 2) 0))
               (put rounded "negative-zero"))
-            rounded)
+            (if (and (ci-ok s) (/= (tag v) "0") (= (tag (dl-exact rounded)) "0"))
+              (cn-power-underflow s "expt" rounded) rounded))
           v)))))
 (defun cn-math ((s node) (op str) (args node)) node
   (let ((n (size args)))
@@ -325,21 +346,6 @@
 
 
 ; Clone the mutable generator limbs, never the caller's state cells.
-(defun cf-copy-random-state ((x node)) node
-  (two "random-state" (node (get x 0)) (node (get x 1))))
-; MAKE-RANDOM-STATE T gets fresh seed material without advancing *RANDOM-STATE*.
-(defun cf-fresh-random-state ((s node)) node
-  (let* ((r (run-process (add (add (two "/usr/bin/od" (node "-An") (node "-N8")) (node "-tu4")) (node "/dev/urandom")) ""))
-         (a (read-all (get r 0))))
-    (if (and (= (tag r) "0") (= (size a) 2) (integer? (get a 0)) (integer? (get a 1)))
-      (two "random-state" (iv-num (+ 1 (rem (pos (at a 0)) 2147483562))) (iv-num (+ 1 (rem (pos (at a 1)) 2147483398))))
-      (ci-error s "error" "random-state entropy unavailable"))))
-(defun cf-random-float ((s node) (state node) (bound node)) node
-  (let* ((kind (tag bound)) (scale (dl-pow 2 (if (= kind "double") 53 24))) (out (dl-box bound)))
-    ; Rounded upper endpoint is rejected, including positive subnormal bounds.
-    (while (and (ci-ok s) (>= (dl-qcmp (at out 0) bound) 0))
-      (dl-store out (cn-fit s (dl-exact-op (dl-exact bound) (dl-ratio (dl-random state scale) scale) "*") kind)))
-    (at out 0)))
  ; The condition records the actual accepted type, not a broader REAL.
 (defun cf-random-type-error ((s node) (op str) (v node)) node
   (let* ((cl (ci-package s "cl")) (or-type (ci-intern cl "or"))
@@ -351,18 +357,14 @@
 (defun cf-random ((s node) (op str) (args node) (x node) (y node)) node
   (let ((n (size args)) (current (ci-var s "*random-state*")))
     (cond
-      ((= op "random-state-p") (if (= n 1) (dl-bool (= (tag x) "random-state")) (ci-bad s op)))
-      ((= op "make-random-state")
-       (cond ((> n 1) (ci-bad s op))
-             ((= (tag x) "t") (cf-fresh-random-state s))
-             ((ci-null x) (if (= (tag current) "random-state") (cf-copy-random-state current) (ci-wrong s op current "random-state")))
-             ((= (tag x) "random-state") (cf-copy-random-state x))
-             (else (cf-random-type-error s op x))))
+      ((= op "random-state-p") (if (= n 1) (dl-bool (mt-state? x)) (ci-bad s op)))
+      ((or (= op "make-random-state") (= op "sb-ext::seed-random-state"))
+       (if (> n 1) (ci-bad s op) (mt-make s x (= op "sb-ext::seed-random-state"))))
       ((or (< n 1) (> n 2)) (ci-bad s op))
       (else
        (let ((state (if (= n 1) current y)))
-         (cond ((/= (tag state) "random-state") (ci-wrong s op state "random-state"))
+         (cond ((not (mt-ready? state)) (ci-wrong s op state "random-state"))
                ((cn-special? x) (cf-random-type-error s op x))
                ((not (and (or (dl-number? x) (dl-float? x)) (> (dl-qcmp x (iv-num 0)) 0))) (cf-random-type-error s op x))
-               ((dl-number? x) (dl-random state x))
-               (else (cf-random-float s state x))))))))
+               ((dl-number? x) (mt-integer state x))
+               (else (mt-float s state x))))))))

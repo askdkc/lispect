@@ -59,3 +59,26 @@
            (cn-power-limit kind (not (cn-sign-bit-set y))
              (and (cn-sign-bit-set x) (not (cn-special? y)) (cn-odd-exponent y))))
           (else (cn-infinite-power x y kind)))))
+
+; SBCL src/code/irrat.lisp EXPT, REAL-EXPT and COMPLEX-EXPT.
+; The negative-real branch uses the principal argument pi.
+(defun cn-general-expt ((s node) (x node) (y node)) node
+  (if (cn-number-equal y (iv-num 0))
+    (cn-op s (iv-num 1) (cn-op s x y "*") "+")
+    (let* ((logx (ce-call s (missing) (ci-cl-symbol s "log") (one "args" x)))
+           (product (cn-op s y (dl-primary logx) "*")))
+      (ce-call s (missing) (ci-cl-symbol s "exp") (one "args" product)))))
+(defun cn-real-expt ((s node) (x node) (y node)) node
+  (let* ((kind (dl-promote x y)) (base (cn-fit s x "double")) (power (cn-fit s y "double"))
+         (complex (and (cn-sign-bit-set base) (not (dl-number? (dl-exact power)))))
+         (pkg (ci-package s "lispect-xc-print"))
+         (magnitude (ce-call s (missing) (ci-intern pkg "%pow")
+                      (two "args" (if complex (cn-abs-real base) base) power))))
+    (cond ((not (ci-ok s)) (ci-nil))
+          (complex
+            (let* ((angle (cn-op s power (ci-var s "pi") "*"))
+                   (cosine (ce-call s (missing) (ci-intern pkg "%cos") (one "args" angle)))
+                   (sine (ce-call s (missing) (ci-intern pkg "%sin") (one "args" angle))))
+              (dl-complex (cn-fit s (cn-op s magnitude cosine "*") kind)
+                          (cn-fit s (cn-op s magnitude sine "*") kind))))
+          (else (cn-fit s magnitude kind)))))

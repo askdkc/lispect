@@ -740,7 +740,10 @@ t
 (assert (handler-case (constantp nil nil nil) (program-error () t)))
 (assert (and (constantp 'pi) (= (rational pi) 884279719003555/281474976710656)))
 (assert (and (fboundp 'constantp) (fboundp 'macroexpand) (fboundp 'macroexpand-1)))
-(assert (not (constantp '(+ 1 2))))
+(assert (constantp '(+ 1 2)))
+(assert (= 3 (sb-int:constant-form-value '(+ 1 2))))
+(assert (not (constantp '(+ 1 unknown-variable))))
+(assert (not (constantp '(/ 1 0))))
 (assert (constantp '(quote (x))))
 (assert (= (eval (macroexpand-1 '(when t 1))) 1))
 t

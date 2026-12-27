@@ -234,16 +234,20 @@
               (rt-triple-slot? (at d 5) (at ps 0) (at ps 2) "8")
               (rt-triple-slot? (at d 6) (at ps 0) (at ps 3) "16")
               (not (group? (at d 7))) (= (get d 7) "0")))))
+; The same verified leaf bodies can be emitted at a call site once
+; RT-CALL has evaluated every argument in order into x0..x3.
+(defun rt-leaf-code ((d node)) str
+  (cond ((rt-indexed-load? d) "ldr x0,[x0,x1]")
+        ((rt-state-load? d) "adrp x1,_state@PAGE\nadd x1,x1,_state@PAGEOFF\nldr x0,[x1,x0]")
+        ((rt-state-store? d) "adrp x2,_state@PAGE\nadd x2,x2,_state@PAGEOFF\nadd x0,x2,x0\nstr x1,[x0]")
+        ((rt-triple-store? d) "str x1,[x0]\nstr x2,[x0,#8]\nstr x3,[x0,#16]\nmov x0,#0")
+        ((and (= (get d 1) "item") (= (repl-text d) "(defun item ((p i64) (i i64)) i64 (+ p (* i 24)))"))
+         "add x1,x1,x1,lsl #1\nadd x0,x0,x1,lsl #3")
+        (else "")))
 (defun rt-function ((c node) (d node)) unit
-  (cond ((rt-indexed-load? d)
-         (print (cat3 "_rt_" (get d 1) ":\nldr x0,[x0,x1]\nret")))
-        ((rt-state-load? d)
-         (print (cat3 "_rt_" (get d 1) ":\nadrp x1,_state@PAGE\nadd x1,x1,_state@PAGEOFF\nldr x0,[x1,x0]\nret")))
-        ((rt-state-store? d)
-         (print (cat3 "_rt_" (get d 1) ":\nadrp x2,_state@PAGE\nadd x2,x2,_state@PAGEOFF\nadd x0,x2,x0\nstr x1,[x0]\nret")))
-        ((rt-triple-store? d)
-         (print (cat3 "_rt_" (get d 1) ":\nstr x1,[x0]\nstr x2,[x0,#8]\nstr x3,[x0,#16]\nmov x0,#0\nret")))
-        (else (rt-stack-function c d))))
+  (let ((code (rt-leaf-code d)))
+    (if (= code "") (rt-stack-function c d)
+      (print (cat4 "_rt_" (get d 1) ":\n" (cat code "\nret"))))))
 (defun rt-stack-function ((c node) (d node)) unit
   (let* ((ps (at d 2)) (env (node "")) (body (node "")))
     (set-at! c 0 (share body)) (move (at c 2) 0)
@@ -278,7 +282,8 @@
         (require (or (= (get d 3) "i64") (= (get d 3) "bool")) name)
         (each (at d 2) (lambda ((param node)) unit
           (require (or (= (get param 1) "i64") (= (get param 1) "bool")) name)))
-        (push! table (two name (node (decimal (size (at d 2)))) (node (cat "bl _rt_" name)))))))
+        (let ((code (rt-leaf-code d)))
+          (push! table (two name (node (decimal (size (at d 2)))) (node (if (= code "") (cat "bl _rt_" name) code))))))))
     (let ((checked (cat3 (join decls "\n") "\n" src)))
       (compile-file checked (read-all checked) "check" (compiler-options false)))
     (let ((c (add (two "0" (node "") (name-index table)) (node "0"))))

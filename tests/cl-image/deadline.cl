@@ -1,0 +1,17 @@
+(in-package "LISPECT-XC-PRINT")
+(assert (equal (multiple-value-list (split-ratio-for-sleep 17/8)) '(2 125000000)))
+(assert (equal (multiple-value-list (decode-internal-time 1234567)) '(1 234567)))
+(assert (equal (multiple-value-list (decode-timeout nil)) '(nil nil nil nil nil)))
+(assert (handler-case (with-deadline (:seconds 0) (sleep 1) nil)
+          (deadline-timeout () t)))
+(assert (with-deadline (:seconds 10)
+          (let ((first *deadline*))
+            (and (with-deadline (:seconds 20) (eq *deadline* first))
+                 (with-deadline (:seconds 20 :override t) (not (eq *deadline* first)))))))
+(assert (eq :resumed
+            (with-deadline (:seconds 0)
+              (handler-bind ((deadline-timeout (lambda (c) (cancel-deadline c))))
+                (sleep 1/1000)
+                :resumed))))
+(assert (null *deadline*))
+t

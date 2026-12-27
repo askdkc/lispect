@@ -132,5 +132,3 @@
   (logior 2305843009213693952
     (shx-mix (shx-positive (shx-fmix64 (shx-string name)))
              (shx-string (if (= package "") "uninterned" package)))))
-(defun shx-layout-anonymous ((state node)) i64
-  (logior 2305843009213693952 (pos (dl-random state (iv-num 1152921504606846976)))))

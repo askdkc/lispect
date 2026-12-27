@@ -1,0 +1,12 @@
+(let* ((constants (ci-table 31)) (record (lambda ((name str) (n i64)) unit
+                                          (ci-put constants name (iv-num n)) (progn0))))
+  (sv-constants record)
+  (sv-exact-limits record "single") (sv-exact-limits record "double")
+  (assert (= (tag (ci-get constants "n-word-bits")) "64"))
+  (assert (= (tag (ci-get constants "lowtag-limit")) "16"))
+  (assert (= (tag (ci-get constants "n-fixnum-bits")) "63"))
+  (assert (= (tag (ci-get constants "n-positive-fixnum-bits")) "62"))
+  (assert (= (tag (ci-get constants "word-shift")) "3"))
+  (assert (= (tag (ci-get constants "widetag-mask")) "255"))
+  (assert (= (tag (ci-get constants "most-positive-exactly-single-float-integer")) "16777216"))
+  (assert (= (tag (ci-get constants "most-negative-exactly-double-float-integer")) "-9007199254740992")))

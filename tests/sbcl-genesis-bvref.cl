@@ -1,0 +1,25 @@
+; Compare with the original MAKE-BVREF-N expansion, including unaligned
+; and split accesses. Run before installing the compiled functions.
+(in-package "COMMON-LISP-USER")
+(defun lispect-check-bvrefs (package)
+  (let* ((length (symbol-value (find-symbol "+SMALLVEC-LENGTH+" package)))
+         (make (find-symbol "MAKE-BIGVEC" package))
+         (ref (find-symbol "BVREF" package))
+         (a (funcall make (* length 2))) (b (funcall make (* length 2)))
+         (count 0))
+    (dolist (bits '(16 32 64))
+      (let* ((name (find-symbol (format nil "BVREF-~D" bits) package))
+             (put (fdefinition (list 'setf name)))
+             (width (/ bits 8))
+             (pair (lispect-bvref-pair name width)))
+        (dolist (x (list 0 (1- (ash 1 bits)) (ldb (byte bits 0) #x8F1234AB45CD67EF)))
+          (loop for offset from (- length width 1) to (+ length 1)
+                do (assert (= (funcall put x a offset) x
+                              (funcall (second pair) x b offset)))
+                   (assert (= (funcall name b offset) x
+                              (funcall (first pair) a offset)))
+                   (dotimes (i (+ width 2))
+                     (let ((pos (+ offset i -1)))
+                       (assert (= (funcall ref a pos) (funcall ref b pos)))))
+                   (incf count)))))
+    count))

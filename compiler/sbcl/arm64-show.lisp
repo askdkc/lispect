@@ -1,0 +1,27 @@
+; SBCL 2.6.11 src/compiler/arm64/show.lisp. CMUCL, Carnegie
+; Mellon University, public domain. See COPYING and CREDITS.
+(defun pr-print-template ((s node) (arg node) (out node)) node
+  (let* ((name (ci-cl-symbol s "print")) (key (cat "%generate:" (ci-key name)))
+         (v (tn-record "sb-c::vop-info" 39)) (star (ci-cl-symbol s "*"))
+         (returns (dl-pair (ci-cl-symbol s "values") (ci-two (ci-yes) (ci-cl-symbol s "&optional")))))
+    (set-at! v 1 name)
+    (set-at! v 2 (dl-pair (ci-cl-symbol s "function") (ci-two (ci-one (ci-yes)) returns)))
+    (set-at! v 3 (ci-one star)) (set-at! v 4 (ci-one star))
+    (set-at! v 9 (iv-num 100)) (set-at! v 11 (iv-num 0)) (set-at! v 12 (ci-yes))
+    (set-at! v 14 (ci-one (at arg 0))) (set-at! v 15 (ci-one (at out 0)))
+    (set-at! v 18 (ci-one (at arg 1))) (set-at! v 19 (ci-one (at out 1)))
+    (set-at! v 21 (one "builtin" (node key))) (set-at! v 23 (iv-num 1)) (set-at! v 24 (iv-num 1))
+    (set-at! v 25 (dl-vector (read-all "259 3887 2441 9")))
+    (set-at! v 26 (dl-vector (read-all "3 5 7 0 9 1 2 4 6 8")))
+    (set-at! v 27 (dl-vector (read-all "9")))
+    (set-at! v 36 (iv-num -1)) (set-at! v 38 (iv-num 0)) (set-at! v 39 (iv-num 0))
+    v))
+(defun pr-print-body ((s node) (dest node) (src i64) (dst i64) (nfp node)) node
+  (unless (ci-null nfp) (co64-words s dest (mv-stack false (pos (at nfp 17)) 29 2)))
+  (unless (= src 0) (co64-words s dest (mv-word 0 src)))
+  (su64-load s dest 19 (dl-text "debug_print") "foreign")
+  (when (ci-ok s) (su64-invoke s dest 30 (dl-text "call_into_c") true false (ci-nil)) (progn0))
+  (when (ci-ok s)
+    (unless (ci-null nfp) (co64-words s dest (mv-stack true (pos (at nfp 17)) 29 2)))
+    (unless (= dst 0) (co64-words s dest (mv-word dst 0))))
+  (node "values"))

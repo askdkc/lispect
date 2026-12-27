@@ -1,0 +1,167 @@
+; SBCL 2.6.11 src/compiler/select-tagging.lisp. CMUCL, Carnegie
+; Mellon University, public domain. See COPYING and CREDITS.
+; Keep one pair of terminal identities per graph. Pending contains
+; LVARs and LAMBDA-VARs. Only calls with alternatives need rewriting.
+(defun tg-state ((s node) (table node) (tagged node) (raw node)) node
+  (let ((ctx (two "tagging" (tg-new s table tagged raw) tagged)))
+    (push! ctx raw) (push! ctx (dl-box (ci-nil))) (push! ctx (node "calls")) ctx))
+(defun tg-reach ((s node) (ctx node) (x node)) unit
+  (let ((net (at ctx 0)) (pending (at ctx 3)))
+    (unless (found (cf-hash-value s (at net 1) x))
+      (tg-id s net x) (set-at! pending 0 (dl-pair x (at pending 0))))))
+(defun tg-copy ((s node) (ctx node) (a node) (b node)) unit
+  (tg-reach s ctx b) (tg-edge s (at ctx 0) a b 8 8) (progn0))
+(defun tg-cost ((s node) (ctx node) (x node) (cost node)) unit
+  (let ((tagged (pos (at cost 0))) (raw (pos (at cost 1))) (net (at ctx 0)))
+    (when (> tagged 0) (tg-edge s net (at ctx 1) x (* 8 tagged) 0) (progn0))
+    (when (> raw 0) (tg-edge s net x (at ctx 2) (* 8 raw) 0) (progn0))))
+(defun tg-pair ((kind i64) (weight i64)) node
+  (two "values" (iv-num (if (= kind 1) weight 0)) (iv-num (if (= kind 2) 1 0))))
+(defun tg-boxing ((v node)) i64
+  (let ((info (at v 6)))
+    (if (or (ci-null info)
+            (let ((pt (at info 2)))
+              (and (ir-kind? pt "sb-c::primitive-type")
+                   (ci-has " fixnum sb-vm::positive-fixnum " (ci-key (at pt 1)))))) 1 100000)))
+(defun tg-result-cost ((info node)) node
+  (cond ((ir-kind? info "sb-c::vop-info") (tg-pair (logand (pos (at info 39)) 3) 1))
+        ((or (ci-pair info) (ci-null info)) (tg-pair 0 1))
+        (else (tg-pair 1 1))))
+(defun tg-arg-cost ((v node) (n i64) (info node)) node
+  (let ((bits (at info 38)))
+    (tg-pair (if (and (< n 32) (sx-fixnum? bits)) (logand (shr (pos bits) (* n 2)) 3)
+              (pos (bn-ldb (sp-words bits) (* n 2) 2))) (tg-boxing v))))
+(defun tg-position ((list0 node) (item node)) i64
+  (let ((i (iv-num 0)) (p (dl-box list0)))
+    (while (and (ci-more p) (not (same-node? (ci-car (at p 0)) item)))
+      (ci-next p) (move i (+ 1 (pos i))))
+    (if (ci-more p) (pos i) -1)))
+(defun tg-function ((call node)) node
+  (let ((v (at call 9)))
+    (if (and (ir-lvar? v) (ir-kind? (at v 3) "sb-c::ref")) (at (at v 3) 9) (ci-nil))))
+(defun tg-name ((call node)) str
+  (let ((leaf (tg-function call))) (if (> (size leaf) 3) (ci-key (at leaf 3)) "")))
+(defun tg-arg-index ((v node) (call node)) i64
+  (let ((args (at call 10)))
+    (tg-position (if (= (tg-name call) "sb-c::%%primitive") (ci-cdr args) args) v)))
+(defun tg-local? ((node0 node) (v node)) bool
+  (and (or (ir-kind? node0 "sb-c::combination") (ir-kind? node0 "sb-c::mv-combination"))
+       (= (logand 7 (shr (pos (at node0 2)) 2)) 1) (not (same-node? (at node0 9) v))))
+(defun tg-related? ((template node) (i i64)) bool
+  (let ((bits (pos (at template 36))))
+    (or (= bits -1) (and (>= i 0) (< i 63) (/= (logand (shr bits i) 1) 0)))))
+(defun tg-read ((v node) (call node)) node
+  (let* ((info (at call 13)) (i (tg-arg-index v call)) (first (ci-car info)))
+    (cond ((< i 0) (tg-pair 1 1))
+          ((ir-kind? info "sb-c::vop-info") (tg-arg-cost v i info))
+          ((not (ci-pair info)) (tg-pair 1 1))
+          ((tg-related? first i) (tg-pair 0 1))
+          (else (tg-arg-cost v i first)))))
+(defun tg-choose ((s node) (ctx node) (call node) (constant (fn (node) bool))) unit
+  (let* ((info (ci-car (at call 13))) (v (at call 8)) (any (missing))
+         (args (dl-box (at call 10))) (i (iv-num 0)) (net (at ctx 0)))
+    (while (and (ci-more args) (ci-ok s))
+      (let ((arg (ci-pop args)))
+        (when (and (ir-lvar? arg) (not (funcall constant arg)) (tg-related? info (pos i)))
+          (set-tag! any "t") (tg-reach s ctx arg)
+          (tg-edge s net arg call 8
+            (cond ((= (ci-kw (at info 37)) "commutative") 1)
+                  ((> (pos (at (tg-arg-cost arg (pos i) info) 0)) 0) (* 8 (tg-boxing arg)))
+                  (else 0))) (progn0))
+        (move i (+ (pos i) 1))))
+    (when (and (ir-lvar? v) (not (vp-conditional? (at info 4))))
+      (tg-reach s ctx v)
+      (if (= (get (tg-result-cost info) 0) "0")
+        (tg-edge s net v (at ctx 2) 8 0)
+        (progn (set-tag! any "t") (tg-edge s net v call 8 8))) (progn0))
+    (if (found any) (push! (at ctx 4) call) (set-at! call 13 info))))
+(defun tg-finish ((s node) (ctx node)) unit
+  (let ((net (at ctx 0)))
+    (when (> (size (at net 3)) 0)
+      (let ((path (tg-cut s net)))
+        (each (at ctx 4) (lambda ((call node)) unit
+          (when (ci-ok s)
+            (let* ((choice (ci-first (at call 13) (if (tg-tagged? s net path call) 0 1)))
+                   (args (at call 10)) (a (ci-car args)) (b (ci-first args 1)))
+              (set-at! call 13 choice)
+              (when (and (= (ci-kw (at choice 37)) "commutative")
+                         (tg-tagged? s net path b) (not (tg-tagged? s net path a)))
+                (set-at! call 10 (ci-two b a)))))))))))
+
+(defun tg-uses ((v node)) node
+  (let ((uses (at v 3))) (if (or (ci-null uses) (ci-pair uses)) uses (ci-one uses))))
+(defun tg-copy-value ((s node) (ctx node) (var node) (v node) (constant (fn (node) bool))) unit
+  (when (and (ir-lvar? v) (not (funcall constant v))) (tg-copy s ctx var v)))
+(defun tg-local-var ((s node) (ctx node) (call node) (i i64)) unit
+  (let ((fun (tg-function call)))
+    (when (and (ir-kind? fun "sb-c::clambda") (>= i 0))
+      (let ((var (ci-first (at fun 18) i))) (unless (ci-null var) (tg-reach s ctx var))))))
+(defun tg-walk-use ((s node) (ctx node) (v node) (x node) (constant (fn (node) bool))) unit
+  (cond ((or (ir-kind? x "sb-alien::cast") (ir-kind? x "sb-int::delay") (ir-kind? x "sb-c::array-index-cast"))
+         (tg-copy-value s ctx v (at x 11) constant))
+        ((and (ir-kind? x "sb-c::ref") (ir-kind? (at x 9) "sb-kernel::constant")) (progn0))
+        ((and (or (ir-kind? x "sb-c::ref") (ir-kind? x "sb-c::cset")) (ir-kind? (at x 9) "sb-c::lambda-var"))
+         (tg-reach s ctx (at x 9)))
+        ((ir-kind? x "sb-c::combination") (tg-cost s ctx v (tg-result-cost (at x 13))))
+        (else (tg-cost s ctx v (tg-pair 1 1)))))
+(defun tg-walk-lvar ((s node) (ctx node) (v node) (constant (fn (node) bool))) unit
+  (let ((p (dl-box (tg-uses v))) (dest (at v 1)))
+    (while (and (ci-more p) (ci-budget s)) (tg-walk-use s ctx v (ci-pop p) constant))
+    (cond ((ci-null dest) (progn0))
+          ((or (ir-kind? dest "sb-alien::cast") (ir-kind? dest "sb-int::delay") (ir-kind? dest "sb-c::array-index-cast"))
+           (unless (ci-null (at dest 8)) (tg-reach s ctx (at dest 8))))
+          ((and (ir-kind? dest "sb-c::cset") (ir-kind? (at dest 9) "sb-c::lambda-var"))
+           (tg-reach s ctx (at dest 9)))
+          ((tg-local? dest v)
+           (let ((f (tg-function dest)))
+             (tg-local-var s ctx dest (if (and (ir-kind? f "sb-c::clambda") (= (get f 9) "256"))
+                                        0 (tg-position (at dest 10) v)))))
+          ((and (ir-kind? dest "sb-c::combination") (= (tg-name dest) "values"))
+           (let* ((i (tg-position (at dest 10) v)) (next (at dest 8))
+                  (call (if (ir-lvar? next) (at next 1) (ci-nil))))
+             (cond ((and (tg-local? call next) (ir-kind? (tg-function call) "sb-c::clambda")
+                         (= (get (tg-function call) 9) "256"))
+                    (tg-local-var s ctx call i))
+                   ((and (ir-lvar? next) (= i 0)) (tg-copy s ctx v next))
+                   (else (progn0)))))
+          ((ir-kind? dest "sb-c::combination") (tg-cost s ctx v (tg-read v dest)))
+          (else (tg-cost s ctx v (tg-pair 1 1))))))
+(defun tg-values-input ((s node) (ctx node) (var node) (call node) (i i64) (constant (fn (node) bool))) unit
+  (let* ((args (at call 10)) (v (ci-car args))
+         (uses (if (ir-lvar? v) (tg-uses v) (ci-nil))) (p (dl-box uses)))
+    (while (and (ci-more p) (ir-kind? (ci-car (at p 0)) "sb-c::combination")
+                (= (tg-name (ci-car (at p 0))) "values")) (ci-next p))
+    (if (or (not (ir-lvar? v)) (not (ci-null (ci-cdr args))) (ci-more p))
+      (tg-cost s ctx var (tg-pair 1 1))
+      (progn (set-at! p 0 uses)
+        (while (ci-more p) (tg-copy-value s ctx var (ci-first (at (ci-pop p) 10) i) constant))))))
+(defun tg-walk-var ((s node) (ctx node) (var node) (constant (fn (node) bool))) unit
+  (let ((home (at var 9)) (p (dl-box (at var 6))))
+    (when (and (ir-kind? home "sb-c::clambda") (= (get home 9) "8")) (tg-cost s ctx var (tg-pair 1 1)))
+    (while (ci-more p) (tg-copy-value s ctx var (at (ci-pop p) 8) constant))
+    (set-at! p 0 (at var 8))
+    (while (ci-more p) (tg-copy-value s ctx var (at (ci-pop p) 10) constant))
+    (when (and (ir-kind? home "sb-c::clambda") (/= (get home 9) "8"))
+      (let ((i (tg-position (at home 18) var)))
+        (set-at! p 0 (at home 6))
+        (while (and (>= i 0) (ci-more p) (ci-budget s))
+          (let* ((v (at (ci-pop p) 8)) (call (if (ir-lvar? v) (at v 1) (ci-nil))))
+            (when (and (or (ir-kind? call "sb-c::combination") (ir-kind? call "sb-c::mv-combination"))
+                       (same-node? (at call 9) v) (= (logand (pos (at call 2)) 28) 4))
+              (if (= (get home 9) "256") (tg-values-input s ctx var call i constant)
+                (tg-copy-value s ctx var (ci-first (at call 10) i) constant)))))))))
+(defun tg-select ((s node) (ctx node) (c node) (constant (fn (node) bool))) node
+  (let ((p (dl-box (at (at c 3) 6))) (pending (at ctx 3)))
+    (while (and (ir-block? (at p 0)) (not (same-node? (at p 0) (at c 4))) (ci-budget s))
+      (let ((q (dl-box (at (at p 0) 4))))
+        (while (and (ir-ctran? (at q 0)) (ci-budget s))
+          (let ((x (at (at q 0) 2)))
+            (when (and (ir-kind? x "sb-c::combination") (ci-pair (at x 13)))
+              (tg-choose s ctx x constant))
+            (set-at! q 0 (if (ci-null x) (ci-nil) (at x 3))))))
+      (set-at! p 0 (at (at p 0) 6)))
+    (while (and (ci-more pending) (ci-budget s))
+      (let ((x (ci-pop pending)))
+        (if (ir-lvar? x) (tg-walk-lvar s ctx x constant) (tg-walk-var s ctx x constant))))
+    (when (ci-ok s) (tg-finish s ctx))
+    (ci-nil)))

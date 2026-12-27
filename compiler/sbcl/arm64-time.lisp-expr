@@ -1,0 +1,24 @@
+; SBCL 2.6.11. Precompute the month table before ENCODE-UNIVERSAL-TIME.
+; The #. constants then use the newly installed encoder in UTC.
+(src/code/early-time.lisp lispect-xc-print (defconstant unix-to-universal-time))
+(src/code/time.lisp lispect-xc-print
+ (defconstant seconds-in-week) (defconstant weeks-offset) (defconstant seconds-offset)
+ (defconstant minutes-per-day) (defconstant quarter-days-per-year)
+ (defconstant quarter-days-per-century) (defconstant november-17-1858)
+ (defconstant weekday-november-17-1858)
+ (defconstant-eqx +days-before-month+)
+ leap-years-before pick-obvious-year encode-universal-time
+ (defconstant +mar-1-2000+) (defconstant +mar-1-2035+) (defconstant +mar-1-1903+)
+ years-since-mar-2000 truncate-to-unix-range decode-universal-time get-decoded-time)
+(src/compiler/generic/early-vm.lisp lispect-xc-print (defconstant sb-kernel::internal-time-bits))
+(src/compiler/generic/vm-type.lisp lispect-xc-print (defconstant internal-seconds-limit))
+(src/code/unix.lisp sb-unix (defconstant microseconds-per-internal-time-unit)
+ (defconstant nanoseconds-per-internal-time-unit))
+(src/code/early-extensions.lisp lispect-xc-print (defmacro once-only) (defun collect-list-expander) (defmacro collect) extract-var-decls (defmacro binding*))
+(src/code/target-error.lisp lispect-xc-print (define-condition timeout)
+ (define-condition deadline-timeout) try-restart)
+(src/code/deadline.lisp lispect-xc-print (defstruct deadline)
+ seconds-to-internal-time (defconstant safe-internal-seconds-limit) seconds-to-maybe-internal-time
+ seconds-to-internal-time-deadline decode-internal-time defer-deadline cancel-deadline
+ decode-timeout (defmacro with-deadline))
+(src/code/toplevel.lisp lispect-xc-print split-ratio-for-sleep %nanosleep %sleep sleep)

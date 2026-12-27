@@ -1,0 +1,48 @@
+; SBCL src/assembly/assemfile.lisp EMIT-ASSEMBLE-VOP, ARM64.
+; CMUCL, Carnegie Mellon University, public domain. See COPYING and CREDITS.
+(defun mr64-option ((row node) (key str)) node
+  (fold (i 1 (- (size row) 1)) (item (missing))
+    (if (= (get (at row i) 0) key) (at row i) item)))
+(defun mr64-style ((row node)) str
+  (let ((opt (mr64-option row ":return-style"))) (if (found opt) (get opt 1) ":raw")))
+(defun mr64-cost ((s node) (reg node) (read bool)) node
+  (let* ((scs (at reg 4)) (names (ci-pack s (if (ci-pair scs) scs (ci-one scs)))) (ids (node "args")))
+    (each names (lambda ((sc node)) unit (push! ids (vp-ref s "sc-number-or-lose" sc))))
+    (ch64-costs s (join ids " ") read false)))
+(defun mr64-side ((s node) (v node) (spec node) (regs node) (input bool)) unit
+  (let ((types (node "types")) (costs (node "costs")) (loads (node "loads")))
+    (fold (i 0 (size regs)) (k 0)
+      (let* ((type (if (< (+ i 1) (size spec)) (get spec (+ i 1)) "*"))
+             (packet (mr64-cost s (at regs i) input)))
+        (push! types (ch64-type s type))
+        (push! costs (at packet 0)) (push! loads (at packet 1))) k)
+    (set-at! v (if input 3 4) (dl-suffix types 0))
+    (set-at! v (if input 14 15) (dl-suffix costs 0))
+    (set-at! v (if input 18 19) (dl-suffix loads 0))))
+(defun mr64-translation ((s node) (row node)) node
+  (let ((translate (mr64-option row ":translate")))
+    (if (not (found translate)) (ci-nil)
+      (let* ((name (get translate 1)) (pkg (ci-package s (if (= name "%unwind") "sb-c" "sb-kernel"))))
+        (ci-one (ci-export-name pkg name))))))
+(defun mr64-template ((s node) (row node) (symbol node)) node
+  (let* ((groups (mr64-groups s row)) (args (at groups 0)) (res (at groups 1))
+         (a (size args)) (r (size res)) (ops (mr64-operands s groups)) (order (ve-ordering s ops a r))
+         (v (tn-record "sb-c::vop-info" 39)) (cost (mr64-option row ":cost"))
+         (save (mr64-option row ":save-p")) (check (mr64-option row ":check-type"))
+         (key (cat "%generate:" (ci-key symbol))) (fn (mr64-translation s row)))
+    (set-at! v 1 symbol)
+    (mr64-side s v (mr64-option row ":arg-types") args true)
+    (mr64-side s v (mr64-option row ":result-types") res false)
+    (set-at! v 8 (ci-keyword s "fast-safe")) (set-at! v 9 (if (found cost) (at cost 1) (iv-num 247)))
+    (set-at! v 11 (iv-num 0))
+    (when (found save) (set-at! v 12 (ci-keyword s (slice (get save 1) 1 (bytes (get save 1))))))
+    (set-at! v 21 (one "builtin" (node key))) (set-at! v 23 (iv-num a)) (set-at! v 24 (iv-num r))
+    (set-at! v 25 (mr64-temps s ops (+ a r))) (set-at! v 26 (dl-vector (at order 0)))
+    (when (> (size (at order 1)) 0) (set-at! v 27 (dl-vector (at order 1))))
+    (set-at! v 33 fn) (set-at! v 34 (iv-num (if (found check) 1 0))) (set-at! v 36 (iv-num -1))
+    (tt-fill s v (ci-nil))
+    (when (ci-ok s)
+      (ci-put (at s 18) key (two "routine-generator" groups (node (mr64-style row))))
+      (cf-hash-set s (ci-var s "sb-c::*backend-template-names*") symbol v)
+      (unless (ci-null fn) (vg-translate s v (ci-car fn))))
+    v))

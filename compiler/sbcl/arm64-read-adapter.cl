@@ -102,3 +102,9 @@
   (assert (eq (car source) 'lambda))
   (let ((*package* (symbol-package name)))
     (compile name (lispect-separate-collectors source))))
+; The aux-binding path in ir1tran-lambda.lisp re-enters the lambda
+; converter once for each argument. Inline a single turn of that cycle
+; after installing the cross-compiler CASE macro expansions.
+(in-package "COMMON-LISP-USER")
+(load "obj/lispect/arm64-keyword-cycle.cl")
+(lispect-inline-keyword-cycle 'sb-c::ir1-convert-lambda-body)

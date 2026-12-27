@@ -81,7 +81,7 @@
     (if (and (ci-ok s) (co-cross-field? place))
       (let ((fn (ci-get (at s 1) "sb-int::uncross-byte")))
         (if (found fn) (dl-primary (ce-call s env fn (one "args" spec)))
-          (ci-error s "undefined-function" "SB-INT::UNCROSS-BYTE")))
+          (xb-uncross s spec)))
       spec)))
 (defun co-field-write ((s node) (env node) (place node) (v node)) node
   (let* ((spec (co-field-spec s env place)) (base (ci-first place 2))
@@ -90,13 +90,17 @@
                    (add (two "args" v spec) old)) (ci-nil))))
     (if (ci-ok s) (progn (co-write s env base merged) v) (ci-nil))))
 (defun co-write-slot ((s node) (reader node) (object node) (value node)) node
-  (let ((index (pos (at reader 2))))
+  (let ((index (pos (at reader 2))) (layout (sd-sequence-info s (get reader 1))))
+    (if (found layout)
+      (if (sd-readonly? s (at (at layout 1) (- index 1)))
+        (ci-error s "undefined-function" "read-only structure slot")
+        (co-elt-write s (two "args" object (at (at layout 2) (- index 1))) value))
     (if (and (cf-structure-instance? s object (get reader 1))
              (> index 0) (< index (size object)))
       (if (cf-structure-readonly? s (get reader 1) (- index 1))
         (ci-error s "undefined-function" "read-only structure slot")
         (sd-store s object index value))
-      (ci-type-error s (get reader 1)))))
+      (ci-type-error s (get reader 1))))))
 (defun co-write ((s node) (env node) (place node) (v node)) node
   (cond ((not (ci-ok s)) (ci-nil))
         ((= (tag place) "sym") (ci-store s env (ci-key place) v))
@@ -110,7 +114,20 @@
             (cond ((not (ci-ok s)) (ci-nil))
                   ((found update) (ce-call s env update (add vs v)))
                   ((found setter)
-                   (ce-call s env setter (fold (i 0 (size vs)) (args (one "args" v)) (add args (at vs i)))))
+                   (let* ((args (fold (i 0 (size vs)) (values (one "args" v)) (add values (at vs i))))
+                          (hook (if (found (at s 55))
+                                  (ci-get (at s 55) (cat "setf:" (ci-key (ci-car place)))) (missing))))
+                     (if (and (found hook) (ci-null (ci-var s "lispect-xc-print::*emitting-trace*")))
+                       (ce-call s env hook (two "args" setter (dl-suffix args 0)))
+                       (ce-call s env setter args))))
+                  ((= op "apply")
+                   (let ((name (if (= (tag x) "builtin") (get x 0) "")))
+                     (if (and (>= (size vs) 2) (ci-has " aref bit sbit " name))
+                       (let* ((arguments (cf-invocation-args s vs true))
+                              (quoted (fold (i 0 (size arguments)) (items (node "args"))
+                                        (add items (ci-two (ci-cl-symbol s "quote") (at arguments i))))))
+                         (co-write s env (dl-pair (ci-cl-symbol s name) (dl-suffix quoted 0)) v))
+                       (ci-bad s "invalid APPLY place"))))
                   ((= op "elt") (co-elt-write s vs v))
                   ((or (= op "bit") (= op "sbit")) (ca-bit-access-write s op vs v))
                   ((and (= (tag x) "array") (ci-has " aref row-major-aref elt bit sbit char " op))
@@ -126,9 +143,20 @@
                   ((and (= (tag x) "fill-vector") (or (= op "aref") (= op "row-major-aref") (= op "elt")))
                    (if (and (integer? (tag y)) (>= (pos y) 0) (< (pos y) (if (= op "elt") (pos (at x 0)) (size (at x 1)))))
                      (progn (set-at! (at x 1) (pos y) v) v) (ci-type-error s "index")))
+                  ((= op "logical-pathname-translations") (cp-set-translations s vs v))
+                  ((= (ci-key (ci-car place)) "lispect-xc-print::restart-associated-conditions")
+                   (cs-restart-conditions s vs v))
                   ((= op "readtable-case")
-                   (if (and (= (tag x) "readtable") (ci-has " upcase downcase preserve invert " (ci-kw v)))
-                     (progn (set-at! x 0 v) v) (ci-type-error s "readtable case")))
+                   (cond ((/= (tag x) "readtable") (ci-wrong s op x "readtable"))
+                         ((ci-has " upcase downcase preserve invert " (ci-kw v))
+                          (set-at! x 0 v)
+                          (unless (= (ci-kw v) "upcase") (set-at! s 32 (ci-yes)) (set-at! x 3 (ci-yes))) v)
+                         (else
+                          (let ((choices (dl-pair (ci-cl-symbol s "member")
+                                   (dl-pair (ci-keyword s "upcase") (dl-pair (ci-keyword s "downcase")
+                                     (ci-two (ci-keyword s "preserve") (ci-keyword s "invert")))))))
+                            (ci-exit s "error" (node "type-error")
+                               (add (add (two "condition" (node "type-error") (node op)) v) choices))))))
                   ((= op "class-name") (cg-set-class-name s vs v))
                   ((= op "find-class") (cg-set-find-class s vs v))
                   ((= op "slot-value") (cg-slot s x y "store" v))
@@ -198,7 +226,7 @@
  ; Capture place operands left-to-right before evaluating the new value.
 (defun co-argument-place? ((place node)) bool
   (and (ci-pair place)
-       (ci-has " aref row-major-aref bit sbit fill-pointer symbol-plist symbol-value get class-name find-class nth " (ci-key (ci-car place)))))
+       (ci-has " apply aref row-major-aref bit sbit fill-pointer symbol-plist symbol-value get class-name find-class nth " (ci-key (ci-car place)))))
 (defun co-capture-place-arguments ((s node) (env node) (place node)) node
   (let ((quote (ci-cl-symbol s "quote"))
         (args (ce-args s env (ci-cdr place) false)))
@@ -218,6 +246,11 @@
   (let* ((spec (ce-one s env (ci-first place 1))) (base (co-capture-place s env (ci-first place 2))))
     (dl-pair (ci-car place) (ci-two (ci-two (ci-cl-symbol s "quote") spec) base))))
 (defun co-expand-place ((s node) (env node) (place node)) node
+  (if (and (= (tag place) "sym") (ci-ok s)
+           (not (found (ci-symbol-macro-cell s env (ci-key place)))))
+    (progn (ci-budget s) place)
+    (co-expand-general-place s env place)))
+(defun co-expand-general-place ((s node) (env node) (place node)) node
   (let ((expanded (dl-box place)) (done (node "")))
     (while (and (ci-ok s) (not (found done)) (ci-budget s))
       (let ((form (dl-load expanded)))
@@ -233,7 +266,15 @@
 (defun co-setf-packet ((temps node) (forms node) (stores node) (writer node) (reader node)) node
   (add (add (add (two "values" temps forms) stores) writer) reader))
 (defun co-setf-writer ((s node) (place node) (store node)) node
-  (dl-pair (ci-cl-symbol s "setf") (ci-two place store)))
+  (let* ((name (ci-car place)) (key (ci-key name))
+         (setter (ci-two (ci-cl-symbol s "setf") name)))
+    (if (or (found (ci-get (at s 21) (cat "short-setter:" key)))
+            (found (ci-get (at s 21) (cat "defsetf:" key)))
+            (and (ci-has " builtin structure-op " (tag (sx-defined s name))) (not (found (sx-defined s setter)))))
+      (dl-pair (ci-cl-symbol s "setf") (ci-two place store))
+      (dl-pair (ci-cl-symbol s "funcall")
+               (dl-pair (ci-two (ci-cl-symbol s "function") setter)
+                        (dl-pair store (ci-cdr place)))))))
 (defun co-setf-variable-expansion ((s node) (place node)) node
   (let ((store (cf-gensym-counter s "NEW")))
     (co-setf-packet (ci-nil) (ci-nil) (ci-one store)
@@ -261,6 +302,7 @@
                 (cond ((not (ci-ok s)) (ci-nil))
                       ((dl-truth (at expanded 1)) (co-setf-expansion s env (at expanded 0) (+ depth 1)))
                       ((= (tag place) "sym") (co-setf-variable-expansion s place))
+                      ((co-field-place? place) (xb-place s env place depth))
                       ((co-the-place? place)
                        (let ((parts (ci-pack s (ci-cdr place))))
                          (if (= (size parts) 2) (co-setf-expansion s env (at parts 1) (+ depth 1))
@@ -292,15 +334,18 @@
       (co-capture-place s env (ci-first args 1))
       (ci-bad s "the place"))))
 (defun co-capture-place ((s node) (env node) (place node)) node
-  (let ((expanded (co-expand-place s env place)))
-    (cond ((co-the-place? expanded) (co-capture-the s env expanded))
+  (co-capture-expanded s env (co-expand-place s env place)))
+; CO-ASSIGN has already expanded the place to a fixed point. Reuse it
+; before capturing the operands, including symbol macros and VALUES.
+(defun co-capture-expanded ((s node) (env node) (expanded node)) node
+    (cond ((not (ci-pair expanded)) expanded)
+          ((co-the-place? expanded) (co-capture-the s env expanded))
           ((co-getf-place? expanded) (co-capture-getf s env expanded))
           ((co-field-place? expanded) (co-capture-field s env expanded))
           ((co-values-place? expanded) (co-capture-values s env expanded))
           ((co-ordinal-place? expanded) (co-capture-ordinal s env expanded))
           ((co-cxr-place? expanded) (co-capture-cxr s env expanded))
-          ((ci-pair expanded) (co-capture-place-arguments s env expanded))
-          (else expanded))))
+          (else (co-capture-place-arguments s env expanded))))
 (defun co-capture-getf ((s node) (env node) (place node)) node
   (let ((forms (ci-pack s (ci-cdr place))) (quote (ci-cl-symbol s "quote")))
     (if (and (>= (size forms) 2) (<= (size forms) 3))
@@ -325,7 +370,7 @@
             ((and (not parallel) (co-ordinal-place? place))
              (dl-store v (co-assign-ordinal s env place value-form)) (progn0))
             (else
-              (let* ((store-place (co-capture-place s env place))
+              (let* ((store-place (co-capture-expanded s env place))
                      (value (if (co-values-place? store-place) (sn-operand s env value-form) (ce-one s env value-form))))
                 (if parallel (push! pending (two "" store-place value))
                   (progn (dl-store v (co-store-packet s env store-place value)) (progn0)))))))))
@@ -338,7 +383,7 @@
     (let ((parts (ci-pack s (ci-cdr place))) (packet (dl-values v)))
       (fold (i 0 (size parts)) (stored (node "values"))
         (if (ci-ok s)
-          (let ((value (dl-get packet i))) (co-write s env (at parts i) value) (add stored value))
+          (let ((value (dl-get packet i))) (co-store-packet s env (at parts i) value) (add stored value))
           stored)))
     (co-write s env place (dl-primary v))))
 (defun co-shift-places ((s node) (env node) (forms node) (rotate bool)) node
@@ -459,6 +504,15 @@
                  (packet (cs-request-store-value s condition)))
             (when (ci-ok s) (dl-store current (co-write s env captured (at packet 0))) (progn0))))))
     (if (and (ci-ok s) (found (at selected 0))) (ce-body s env (ci-cdr (at selected 0))) (ci-nil))))
+; With no interactive place updates, CONTINUE retries the original test.
+(defun co-assert ((s node) (env node) (xs node)) node
+  (let ((test (ci-car xs)) (details (ci-cdr (ci-cdr xs))))
+    (while (and (ci-budget s) (not (dl-truth (ce-one s env test))) (ci-ok s))
+      (let ((args (if (ci-null details) (one "args" (dl-text "Assertion failed"))
+                    (ce-args s env details false))))
+        (when (ci-ok s)
+          (cs-continue-error s (cs-condition-designator s "assert" "simple-error" args)) (progn0))))
+    (ci-nil)))
 ; Port the restartable CHECK-TYPE expansion from SBCL macros.lisp.
 ; TYPE is syntax; evaluate a generalized place again after STORE-VALUE
 ; just as the upstream DO expansion does.
@@ -484,14 +538,29 @@
                   (progn0))))))
         (ci-nil)))))
 (defun co-case-clause ((s node) (env node) (clause node) (err node)) node
-  (let ((spec (ci-first clause 1)))
-    (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env) (ci-cdr (ci-cdr clause)))))
+  (let* ((spec (ci-first clause 1)) (body (ci-cdr (ci-cdr clause))) (saved (at s 4))
+         (specials (ce-let-specials s body))
+         (scope (if (ci-pair spec) (ce-let-bind s env (ci-key (ci-car spec)) err specials) env))
+         (value (ce-body s (ce-special-scope scope specials) body)))
+    (set-at! s 4 saved) value))
 (defun co-ignore-protected ((s node) (env node) (xs node) (token node)) node
   (let* ((saved (at s 27))
          (handler (add (add (two "case-handler" (node "error") (ci-nil)) saved) token)))
     (set-at! s 27 (dl-pair handler saved))
     (let ((v (ce-body s env xs)))
       (set-at! s 27 saved) v)))
+; SBCL src/code/error.lisp HANDLER-CASE. Call the normal-return
+; lambda with the complete packet after restoring the outer handlers.
+; A condition from this lambda must never enter its sibling clauses.
+(defun co-case-success ((s node) (env node) (clauses node) (packet node)) node
+  (let ((p (dl-box clauses)) (success (dl-box (missing))))
+    (while (and (ci-more p) (not (found (dl-load success))))
+      (let ((clause (ci-pop p)))
+        (when (= (ci-kw (ci-car clause)) "no-error")
+          (dl-store success clause) (progn0))))
+    (if (not (found (dl-load success))) packet
+      (let ((fn (sn-template s env (ci-nil) (ci-cdr (dl-load success)))))
+        (if (ci-ok s) (ce-call s env fn (dl-values packet)) (ci-nil))))))
 (defun co-handler ((s node) (env node) (op str) (xs node)) node
   (let* ((ignore (= op "ignore-errors")) (bind (= op "handler-bind")) (token (node "case-token"))
          (v (cond (ignore (co-ignore-protected s env xs token)) (bind (cs-handlers s env xs)) (else (cs-case-protected s env xs token))))
@@ -500,7 +569,8 @@
       (let ((choice (ci-take s)))
         (if ignore (two "values" (ci-nil) (at choice 1))
           (co-case-clause s env (at choice 0) (at choice 1))))
-    (if (or (/= (tag status) "error") (and bind (> (size status) 2) (= (get status 2) "notified"))) v
+    (if (or (/= (tag status) "error") (and bind (> (size status) 2) (= (get status 2) "notified")))
+      (if (and (ci-ok s) (= op "handler-case")) (co-case-success s env (ci-cdr xs) v) v)
       (let ((err (ci-take s)) (p (dl-box (if bind (ci-car xs) (ci-cdr xs)))) (r (dl-box (missing))))
         (when ignore (dl-store r (two "values" (ci-nil) err)) (progn0))
         (while (and (ci-more p) (ci-ok s) (not (found (at r 0))))
@@ -508,8 +578,7 @@
             (when (cf-type s err ty)
               (if bind
                 (progn (ce-call s env (ce-one s env spec) (one "args" err)) (progn0))
-                (progn (dl-store r (ce-body s (if (ci-pair spec) (ci-env env (ci-key (ci-car spec)) err) env)
-                              (ci-cdr (ci-cdr clause)))) (progn0))))))
+                (progn (dl-store r (co-case-clause s env clause err)) (progn0))))))
         (if (found (at r 0)) (at r 0)
           (progn (when (ci-ok s) (set-at! s 5 status)) (ci-nil))))))))
 ; The loop variable and body declarations share one lexical scope, including
@@ -900,6 +969,9 @@
         (label (dl-box (ci-nil))) (initially (node "args")) (finally (node "args"))
         (state (add (two "" (co-list-builder) (ci-nil)) (node "")))
         (limit (node "-1")) (again (iv-num 0)))
+    (when evaluate
+      (let ((name (if (= (co-peek p) "named") (ci-first xs 1) (ci-nil))))
+        (dl-store scope (ce-block-scope env name)) (progn0)))
     (while (and (ci-more p) (ci-ok s))
       (let ((op (co-peek p)))
         (cond
@@ -926,7 +998,7 @@
       (each actions (lambda ((a node)) unit
         (when (ci-ok s) (co-register-collectors s scope names states state a evaluate)))))
     (cond ((not evaluate) (ci-nil))
-          ((not (ci-ok s)) (ce-end-block s (dl-load label) (ci-nil)))
+          ((not (ci-ok s)) (ce-end-block s (ce-block-target (dl-load scope) (dl-load label)) (ci-nil)))
           ((and (ci-null (dl-load label)) (= (size initially) 0) (= (size finally) 0) (= (pos limit) -1)
                 (co-hash-pair-collect? s (dl-load scope) drivers actions))
            (co-hash-pair-collect s (at drivers 0)))
@@ -943,7 +1015,7 @@
            (when (= (get s 5) "loop-finish") (ci-take s) (progn0))
            (when (and (ci-ok s) (/= (tag state) "exit"))
              (ce-body s (dl-load scope) (dl-suffix finally 0)) (progn0))
-           (ce-end-block s (dl-load label)
+           (ce-end-block s (ce-block-target (dl-load scope) (dl-load label))
              (if (= (tag state) "exit") (at state 1) (co-collector-result state)))))))
 (defun co-rebind ((env node) (pattern node) (v node)) unit
   (cond ((ci-null pattern) (progn0))
@@ -957,15 +1029,16 @@
 (defun co-program ((s node) (env node) (op str) (bindings node) (tail node)) node
   (let* ((serial (or (= op "do*") (= op "prog*"))) (looping (or (= op "do") (= op "do*")))
          (specs (ci-pack s bindings)) (body (if looping (ci-cdr tail) tail)) (end (ci-car tail))
-         (scope (dl-box env)) (saved (at s 4)) (steps (node "args")) (deferred (node "")))
+         (specials (ce-let-specials s body))
+         (scope (dl-box (ce-block-scope env (ci-nil)))) (saved (at s 4)) (steps (node "args")) (deferred (node "")))
     (each specs (lambda ((b node)) unit
       (let* ((var (if (ci-pair b) (ci-car b) b))
              (value (ce-one s (if serial (at scope 0) env) (ci-first b 1))))
-        (if serial (progn (dl-store scope (ci-bind s (at scope 0) (ci-key var) value)) (progn0))
+        (if serial (progn (dl-store scope (ce-let-bind s (at scope 0) (ci-key var) value specials)) (progn0))
           (push! deferred (one (ci-key var) value)))
         (when (ci-pair (ci-cdr (ci-cdr b))) (push! steps var) (push! steps (ci-first b 2))))))
-    (each deferred (lambda ((b node)) unit (dl-store scope (ci-bind s (at scope 0) (tag b) (at b 0))) (progn0)))
-    (let* ((e (at scope 0)) (step (dl-suffix steps 0)) (regions (sn-tagbody s e body 0))
+    (each deferred (lambda ((b node)) unit (dl-store scope (ce-let-bind s (at scope 0) (tag b) (at b 0) specials)) (progn0)))
+    (let* ((e (ce-special-scope (at scope 0) specials)) (step (dl-suffix steps 0)) (regions (sn-tagbody s e body 0))
            (v (if looping
                 (progn
                   (while (and (ci-budget s) (ci-null (ce-one s e (ci-car end))) (ci-ok s))
@@ -973,7 +1046,7 @@
                     (when (ci-ok s) (co-assign s e step (not serial)) (progn0)))
                   (ce-body s e (ci-cdr end)))
                 (sn-go-regions s e regions))))
-      (set-at! s 4 saved) (ce-end-block s (ci-nil) v))))
+      (set-at! s 4 saved) (ce-end-block s (ce-block-target (dl-load scope) (ci-nil)) v))))
 
 
 ; Package iteration snapshots only the symbols visible under the requested rule.

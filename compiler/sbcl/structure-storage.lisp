@@ -15,6 +15,16 @@
             (set-at! d 2 (sd-slot-type s (at fields i)))
             (set-at! (at layout 0) i d))) 0)
       layout)))
+; Shared descriptor creation for ordinary DEFSTRUCT and preinstalled
+; classes. Do not invalidate an existing FIND-CLASS binding on redefinition.
+(defun sd-describe ((s node) (name node) (parent-key str) (parent node) (fields node) (ctor node)) unit
+  (let ((key (ci-key name)) (info (two "structure-info" (node parent-key) fields)))
+    (push! info (sd-layout s parent fields))
+    (push! info ctor)
+    (ci-put (at s 21) (cat "structure:" key) info)
+    (ci-put (at s 21) (cat "type:" key) name)
+    (unless (found (ci-get (at s 20) key))
+      (ci-put (at s 20) key (two "class" (node key) name)) (progn0))))
 (defun sd-header ((key str) (layout node)) node
   (let ((count (pos (at layout 2))))
     (if (= count 0) (node key) (two key layout (sb-packed-raw 185 count 0 0)))))
