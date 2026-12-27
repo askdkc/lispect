@@ -28,7 +28,8 @@ enum {
     P_UNLESS,
     P_PRINT,
     P_DEFUN,
-    P_RESERVED
+    P_RESERVED,
+    P_UNSAFE
 };
 #define SERVICE_ID(n, k) S_##k,
 enum {
@@ -251,9 +252,10 @@ static void declarations(Module *m, const char *rules, const char *src) {
         "function", "progn", "when", "unless", "print", "defun"};
     for (unsigned i = P_LET; i <= P_DEFUN; ++i)
         SYM(m, syntax[i]).form = i;
+    SYM(m, "unsafe").form = P_UNSAFE;
     const char *reserved[] = {"defmacro", "defthm",    "defkernel", "quote",   "quasiquote",
                               "unquote",  "list",      "requires",  "ensures", "emits",
-                              "implies",  "invariant", "decreases"};
+                              "implies",  "invariant", "decreases", "with-borrow", "with-borrow-mut"};
     for (unsigned i = 0; i < sizeof reserved / sizeof *reserved; ++i)
         SYM(m, reserved[i]).form = P_RESERVED;
     const char *constants[] = {"true", "false", "nil", "result"};
@@ -316,7 +318,9 @@ static void declarations(Module *m, const char *rules, const char *src) {
                 m->func[j].owner = id;
                 m->func[j].start = p;
                 m->func[j].end = t[p].end;
-                while (q && m->func[m->order[q - 1]].end > t[p].end) {
+                // A final nested lambda shares its parent's exclusive end.
+                // Link the inner body first, matching the reference encoder.
+                while (q && m->func[m->order[q - 1]].end >= t[p].end) {
                     m->order[q] = m->order[q - 1];
                     --q;
                 }
@@ -763,6 +767,17 @@ static uint32_t step(Worker *w, unsigned op, unsigned x, unsigned y) {
             return 0;
         NEED(t[x + 1].name);
         unsigned k = m->syms[t[x + 1].name].form;
+        if (k == P_UNSAFE) {
+            NEED(t[x].n == 2 && !t[x + 2].kind && t[x + 2].n && t[x + 3].name);
+            unsigned id = m->syms[t[x + 3].name].primitive;
+            NEED(id == S_run || id == S_build || id == S_assemble || id == S_step);
+            f->leaf = false;
+            return 22;
+        }
+        unsigned id = m->syms[t[x + 1].name].primitive;
+        if (id == S_run || id == S_build || id == S_assemble || id == S_step)
+            NEED(x >= 3 && !t[x - 2].kind && t[x - 2].n == 2 && t[x - 2].end == t[x].end &&
+                 m->syms[t[x - 1].name].form == P_UNSAFE);
         if (k == P_COND || k >= P_FOLD || ((k == P_LET || k == P_LET_STAR) && t[x].n != 3))
             f->leaf = false;
         if (k == 0) {

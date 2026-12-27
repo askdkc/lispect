@@ -36,8 +36,8 @@ lispect build --verified double.lisp -o double
 For core Lispect programs, `check --safe`, `build --safe` and `run --safe`
 require whole-file verification, including bounds checks for lists, nodes
 and strings. Runtime checks stay enabled. A solver failure or unsupported
-proof stops the build. Combine this with `--infer` to verify the annotated
-source. For example, `(defun head (xs) (car xs))` needs a precondition
+proof stops the build. Missing function types are inferred first.
+For example, `(defun head (xs) (car xs))` needs a precondition
 such as `(requires (not (endp xs)))` even if all current callers pass
 nonempty lists.
 
@@ -47,6 +47,13 @@ unused functions and unreachable code. The compiler itself still uses
 Z3. Files can still read data and write output, so run only trusted
 programs. The mode provides no OS sandbox, resource isolation or proof
 of the compiler, allocator, garbage collector or generated machine code.
+
+The default frontend checks the lifetime and permitted uses of each
+[borrowed view](language.md#scoped-node-borrows). Verification additionally
+requires proof that potentially conflicting accesses through other names
+refer to distinct nodes, including across function calls. A `join` could
+read an arbitrary child's label, so the verifier conservatively rejects
+it during an exclusive borrow. The ordinary runtime checks actual reads.
 
 ## Reading a failed proof
 

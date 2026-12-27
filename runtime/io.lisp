@@ -50,6 +50,7 @@
 (defun p_showunit ((d i64) (v i64)) i64 (sys_fputs (addr "()") (stdout)) (newline d))
 (defun p_showfn ((d i64) (v i64)) i64 (sys_fputs (addr "#<closure>") (stdout)) (newline d))
 (defun p_shownode ((d i64) (v i64)) i64
+  (node_access v false)
   (sys_fputs (addr "#<node ") (stdout)) (sys_fputs (text (+ (obj v) 56)) (stdout))
   (sys_fputc 62 (stdout)) (newline d))
 (defun p_showlist ((d i64) (v i64)) i64

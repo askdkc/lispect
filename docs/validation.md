@@ -115,3 +115,18 @@ builds 500,000 cells, forces a collection with the complete list live and
 then sums every element. Compare `peak_kib` as well as elapsed time.
 The series can use a constant-time formula, so its speedup grows with the
 range and does not predict the performance of other folds.
+
+For real text inputs, compare against a compiler saved before the string
+optimizations. The older compiler can spend several seconds copying the
+growing prefix on each run.
+
+```sh
+python3 bench/native/text.py ./old-lispect target/arm64/lispect --runs 5 > text-times.json
+```
+
+The runner escapes the compiler source for an HTML text node and embeds
+the ANSI test report as a JSON string. It checks every byte against Python's
+standard library. Times include file reads, process startup and output.
+Compilation and oracle generation are outside the measurements. The
+runner alternates order after one warmup and reports raw samples and
+medians. Speedups are specific to these transformations and file sizes.

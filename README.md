@@ -34,18 +34,35 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
-## Write less type syntax and check memory accesses
+## Default checks and scoped borrows
 
-With the source build and Z3, try [this example](examples/safe.lisp).
+The source build infers missing function types. Ordinary node references
+can share data. Use a [scoped borrow](docs/language.md#scoped-node-borrows)
+when an operation needs stable read access or exclusive mutation.
 
-```sh
-target/arm64/lispect translate --infer examples/safe.lisp
-target/arm64/lispect run --safe --infer examples/safe.lisp
+```lisp
+(defun rename (tree label)
+  (with-borrow-mut (view tree)
+    (set-tag! view label)))
+
+(let ((tree (node "old")))
+  (rename tree "new")
+  (print (tag tree)))
 ```
 
-`--infer` fills in one signature per function. `--safe` requires proofs for
+The compiler prevents the view from escaping. The runtime checks aliases
+and bounds. Raw native operations require an explicit `unsafe` form.
+To add compile-time proofs, install Z3 and use `--safe`.
+
+```sh
+target/arm64/lispect run examples/borrow.lisp
+target/arm64/lispect translate --infer examples/safe.lisp
+target/arm64/lispect run --safe examples/safe.lisp
+```
+
+`translate --infer` shows the inferred types. `--safe` requires proofs for
 operations such as indexing a node or taking the head of a list, and
-rejects native code and subprocess primitives. The example prints
+rejects native code and subprocess primitives. [The last example](examples/safe.lisp) prints
 `empty`, `answer` and `1000000000000000000`. The ARM64 compiler evaluates
 the billion-term sum of odd numbers in constant time.
 
@@ -199,7 +216,7 @@ A verified build now fails. Restore `(else x)` to pass again.
 
 Run `./lispect repl` to try expressions. The REPL can infer types for
 `(defun square (x) (* x x))`. Enter `(square 6)` to get `36`, then `:quit`
-to exit. Source files require explicit signatures.
+to exit. The v0.10.0 release requires explicit signatures in files.
 
 ## Optional MLX support on Apple silicon
 
@@ -252,6 +269,25 @@ checks. Weakening a claim changes what the build guarantees.
 [Language](docs/language.md) · [Proofs and limits](docs/verification.md) · [Native compiler](docs/arm64.md) · [Examples](examples/)
 
 ## Benchmarks
+
+### Text processing on repository files
+
+These are same-source comparisons with the previous Lispect build
+(`7093b5a`) on macOS 27.3.1 ARM64. Both compilers used `--arm64`.
+Each median covers five fresh processes per compiler after one warmup.
+Measurements include input and output. Python independently checked
+every output byte.
+
+| Workload | Previous | Updated | Speedup |
+| --- | ---: | ---: | ---: |
+| [Escape compiler source for HTML](bench/native/escape-html.lisp), 468,855 bytes | 3,442.11 ms | 4.20 ms | 819× |
+| [Encode the ANSI report as a JSON string](bench/native/escape-json.lisp), 711,217 bytes | 8,573.11 ms | 6.48 ms | 1,322× |
+
+The old loops copied the entire growing prefix on every iteration. The
+new [ARM64 byte substitution](docs/arm64.md#text-processing) sizes the
+output once and fills a single allocation. The ratio depends on input
+size and loop shape. See [raw samples](bench/native/text-results.json)
+and [reproduction instructions](docs/validation.md#runtime-regression-measurement).
 
 ### Direct ARM64 vs. hand-written C
 

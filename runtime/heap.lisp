@@ -95,17 +95,41 @@
     (ref_out d o)))
 (defun p_node ((d i64) (a i64)) i64
   (let* ((o (allocate 0))) (transfer (+ o 56) a) (ref_out d o)))
+; For nodes only, the code word holds a reader count or a negative
+; exclusive generation. Ordinary aliases carry zero in their number slot.
+; Slot 248 holds the last generation, which must never wrap or be reused.
+(defun node_access ((v i64) (write bool)) i64
+  (let* ((o (obj v)) (loan (field o 88)))
+    (when (or (and (> loan 0) write)
+              (and (or (< loan 0) (/= (ld v) 0)) (/= loan (ld v))))
+      (die (addr "E_BORROW: conflicting or expired node access"))) o))
+(defun p_shared ((d i64) (v i64)) i64
+  (when (/= (logand (obj v) 7) 0) (die (addr "E_BORROW: expected native node")))
+  (let* ((o (node_access v false)) (n (field o 88)))
+    (when (or (< n 0) (= n 9223372036854775807)) (die (addr "E_BORROW: invalid shared borrow")))
+    (st (+ o 88) (+ n 1)) (ref_out d o)))
+(defun p_exclusive ((d i64) (v i64)) i64
+  (when (/= (logand (obj v) 7) 0) (die (addr "E_BORROW: expected native node")))
+  (let* ((o (node_access v true)))
+    (when (or (/= (field o 88) 0) (= (global 248) -9223372036854775808))
+      (die (addr "E_BORROW: invalid exclusive borrow")))
+    (save 248 (- (global 248) 1))
+    (st (+ o 88) (global 248)) (value d (global 248) o 0)))
+(defun p_unborrow ((d i64) (v i64)) i64
+  (let* ((o (node_access v false)) (n (field o 88)))
+    (when (= n 0) (die (addr "E_BORROW: inactive borrow")))
+    (st (+ o 88) (if (< n 0) 0 (- n 1))) (number_out d 0)))
 (defun p_same ((d i64) (a i64) (b i64)) i64 (boolean_out d (= (obj a) (obj b))))
-(defun p_tag ((d i64) (a i64)) i64 (transfer d (+ (obj a) 56)))
-(defun p_retag ((d i64) (a i64) (b i64)) i64 (transfer (+ (obj a) 56) b) (number_out d 0))
-(defun p_size ((d i64) (a i64)) i64 (number_out d (field (obj a) 32)))
+(defun p_tag ((d i64) (a i64)) i64 (transfer d (+ (node_access a false) 56)))
+(defun p_retag ((d i64) (a i64) (b i64)) i64 (transfer (+ (node_access a true) 56) b) (number_out d 0))
+(defun p_size ((d i64) (a i64)) i64 (number_out d (field (node_access a false) 32)))
 (defun child ((a i64) (i i64)) i64
-  (when (or (< i 0) (>= i (field (obj a) 32))) (die (addr "node index out of range")))
+  (when (or (< i 0) (>= i (field (node_access a false) 32))) (die (addr "node index out of range")))
   (item (field (obj a) 80) i))
 (defun p_at ((d i64) (a i64) (i i64)) i64 (transfer d (child a (ld i))))
-(defun p_push ((d i64) (a i64) (b i64)) i64 (append_value (obj a) b) (number_out d 0))
+(defun p_push ((d i64) (a i64) (b i64)) i64 (append_value (node_access a true) b) (number_out d 0))
 (defun p_set ((d i64) (a i64) (i i64) (b i64)) i64
-  (transfer (child a (ld i)) b) (number_out d 0))
+  (node_access a true) (transfer (child a (ld i)) b) (number_out d 0))
 (defun p_cons ((d i64) (a i64) (b i64)) i64
   (let* ((o (allocate 0)))
     (st (+ o 88) (ld a)) (transfer (+ o 56) b) (value d (+ 1 (ld b)) o 0)))

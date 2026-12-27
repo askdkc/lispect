@@ -482,7 +482,7 @@
     (missing)))
 (defun iv-queries ((plan node)) str (cat (join (iv-proofs plan) "\n") "\n"))
 (defun iv-authorized ((proofs str)) bool
-  (let* ((expected (fold (i 0 9) (s "") (cat s "sat\nunsat\n"))))
+  (let* ((expected (join (fold (i 0 9) (s (node "")) (add s (node "sat\nunsat\n"))) "")))
     (= (probe-z3 proofs) expected)))
 (defun iv-dispatch ((src str) (forms node) (op str) (opts node)) str
   (let* ((ordinary (compile-file src forms op opts))

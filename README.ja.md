@@ -36,14 +36,19 @@ target/checksum 100000000
 
 ## 型を推論し、メモリアクセスの安全性を検証する
 
-ソース版と Z3 があれば、[サンプル](examples/safe.lisp)で試せます。
+ソース版では、関数の引数や戻り値の型を省略すると、コンパイラが自動で推論します。
+ノードを共有しながら、処理中の変更を防ぐには `with-borrow`、書き込みを一つの参照に限定するには
+`with-borrow-mut` を使います。[借用中の参照](examples/borrow.lisp)をスコープ外に持ち出すとコンパイルに失敗します。
+別の参照からの競合は実行時に検出します。ネイティブコードを直接実行する箇所には `unsafe` の明記が必要です。
+さらに Z3 を使うと、[サンプル](examples/safe.lisp)のように実行前に検証できます。
 
 ```sh
+target/arm64/lispect run examples/borrow.lisp
 target/arm64/lispect translate --infer examples/safe.lisp
-target/arm64/lispect run --safe --infer examples/safe.lisp
+target/arm64/lispect run --safe examples/safe.lisp
 ```
 
-`--infer` は関数ごとに引数と戻り値の型を推論します。`--safe` は、子ノードの添字が範囲内にあることや、
+`translate --infer` で推論した型を確認できます。`--safe` は、子ノードの添字が範囲内にあることや、
 先頭の要素を取り出すリストが空でないことなどを証明できなければ、実行を止めます。
 ネイティブコードの直接実行や外部プロセスの起動も禁止します。
 この例では `empty`、`answer`、`1000000000000000000` が順に表示されます。
@@ -202,7 +207,7 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 `./lispect repl` で式を試せます。対話モードでは型を推論できるので、
 `(defun square (x) (* x x))` と定義して `(square 6)` を入力すると `36` が返ります。
-終了するには `:quit` を入力します。ソースファイルでは引数と戻り値の型を明記します。
+終了するには `:quit` を入力します。配布版 v0.10.0 のソースファイルでは引数と戻り値の型を明記します。
 
 ## Apple シリコンで MLX を使う（オプション）
 
@@ -247,6 +252,22 @@ GPU の動作は証明の対象外です。ライブラリのパスの設定方�
 [言語仕様](docs/language.md) · [証明の仕組みと限界](docs/verification.md) · [ネイティブコンパイラ](docs/arm64.md) · [サンプル](examples/)
 
 ## ベンチマーク
+
+### リポジトリ内のファイルを使った文字列処理
+
+macOS 27.3.1 の ARM64 環境で、変更前（`7093b5a`）と変更後のコンパイラを使って
+同じプログラムを `--arm64` でビルドしました。各実行ファイルを1回ずつ予備実行し、
+その後5回ずつ交互に実行した時間の中央値です。入出力を含みます。すべての出力が
+Python の標準ライブラリで生成した結果とバイト単位で一致しました。
+
+| 処理 | 変更前 | 変更後 | 高速化率 |
+| --- | ---: | ---: | ---: |
+| [コンパイラのソースを HTML 用にエスケープ](bench/native/escape-html.lisp)（468,855 バイト） | 3,442.11 ms | 4.20 ms | 819 倍 |
+| [ANSI テスト結果を JSON 文字列に変換](bench/native/escape-json.lisp)（711,217 バイト） | 8,573.11 ms | 6.48 ms | 1,322 倍 |
+
+従来はループのたびに、それまでの出力全体をコピーしていました。
+[新しい最適化](docs/arm64.md#text-processing)では出力サイズを先に計算し、一度に確保した領域に書き込みます。
+高速化率は入力サイズやループの書き方によって変わります。[計測結果](bench/native/text-results.json)と[再現手順](docs/validation.md#runtime-regression-measurement)を掲載しています。
 
 ### ARM64 直接生成と手書きの C の比較
 

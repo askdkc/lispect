@@ -100,6 +100,30 @@ and recurrence rule are tested by differential execution, outside the scope
 of these proofs. Run `make test-arm64` with Z3 and `timeout` installed to exercise both
 paths. Use `make sync-arm64-opt` after editing the standalone optimizer.
 
+### Text processing
+
+In a macro-free module, a string fold with a single `(cat acc suffix)`
+step can reuse its accumulator if the suffix never mentions `acc`. The
+first iteration copies the seed, preserving references that may exist
+outside the loop. Growth allocates a larger traced object and copies the
+prefix. The compiler and the independent C translation checker both check
+the source shape. Ineligible loops retain ordinary immutable concatenation.
+
+The optimized ARM64 encoder also recognizes a complete traversal from zero
+to `(bytes text)` starting with an empty string. When each step tests the
+current byte against distinct constants, appends a literal of at most 255
+bytes on a match, and copies the original byte otherwise, the encoder
+builds a 256-entry substitution table. The runtime sizes the result once
+and checks remaining capacity during the copy. See the
+[HTML](../bench/native/escape-html.lisp) and
+[JSON](../bench/native/escape-json.lisp) examples. The reference encoder
+retains the per-byte loop. The table and copy instructions are covered by
+execution tests, outside the Z3 proofs.
+
+Rebuild the runtime with `make bootstrap` before using these compiler
+changes. The current ARM64 service vector includes the new string and
+borrow operations.
+
 ### Optional packed compiler
 
 Use `make packed` to build `target/packed/lispect` and `make test-packed`

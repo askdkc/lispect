@@ -60,13 +60,13 @@ There is no implicit truthiness, numeric promotion or implicit conversion. `nil`
 The following grammar uses brackets for optional syntax and `+` for one or more occurrences. A body evaluates its forms in order and returns the last value.
 
 ```text
-function ::= (defun name signature type clause* expression+)
+function ::= (defun name '(' (identifier | parameter)* ')' [type] clause* expression+)
 clause   ::= (requires boolean) | (ensures boolean) | (decreases integer) | (emits string)
 theorem  ::= (defthm name signature [(requires boolean)] boolean)
 macro    ::= (defmacro name (parameter-name*) backquoted-template)
 ```
 
-Source files and `eval` require function parameter and return types by default. With `--infer`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../README.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
+In source files and `eval`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../README.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
 
 Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
 
@@ -228,6 +228,35 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
   (assert (= (size xs) 5)))
 ```
 
+### Scoped node borrows
+
+`(with-borrow (view owner) body...)` permits concurrent reads of a node
+within the single-threaded program. It prevents mutation through any
+alias during the body. `with-borrow-mut` grants the view exclusive access.
+The owner expression runs once. The last body value is returned and the
+borrow ends before control returns to the caller.
+
+```lisp
+(let* ((n (node "before")) (alias n))
+  (with-borrow-mut (v n)
+    (set-tag! v "after")
+    (gc)
+    (print (tag v)))
+  (print (tag alias)))
+```
+
+Only `tag`, `size`, `at` and `join` can read a view directly. A mutable
+view can also be the first argument of `set-tag!`, `push!` and `set-at!`.
+The compiler rejects rebinding, storing, returning or capturing a view.
+In modules with macros the compiler conservatively captures all visible
+bindings in a lambda, so create closures outside the borrow.
+
+The borrow covers that node's label and child slots. Children have their
+own identities. Accessing the same node again through a cycle obeys the
+original restriction. Conflicts through ordinary aliases stop execution
+with `E_BORROW`. Identity comparison alone does not read a node's contents.
+Without a borrow, normal Lisp sharing and mutation continue to work.
+
 ### Strings, I/O and collection
 
 | Form | Result |
@@ -245,13 +274,18 @@ To verify a `while`, put `(invariant predicate)` and `(decreases measure)` immed
 | `(run-process command input)` | Run the program named by the node's tag with its child tags as arguments and text input on stdin. An empty program name selects the current executable. The result node holds the decimal exit status and two children tagged with stdout and stderr. Streams must be NUL-free. |
 | `(console operation data)` | Internal terminal operations for reading keys or lines, accessing history and writing diagnostics. Returns text. |
 | `(diagnostic-at file line json)` | Set the compiler's diagnostic location and format. Returns `unit`. |
-| `(native-build code input output)` | Compile C text to an executable, protecting the named source file from replacement. Returns `unit`. |
-| `(native-run code skip)` | Compile C text, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
+| `(unsafe (native-build code input output))` | Compile native code to an executable, protecting the named source file from replacement. Returns `unit`. |
+| `(unsafe (native-run code skip))` | Compile native code, run it with arguments starting at index `skip`, and remove the temporary executable. Returns `unit` on success. |
 
 The runtime flushes stdout before reading input, launching a process and returning normally. Process and terminal operations are intended for trusted code. The C backend invokes Clang. They confer the host process's filesystem and execution permissions. Managed contracts accept integers, Booleans, string equality, total arithmetic and bit operations, `if`, `implies`, `length` and `endp`. Postconditions also allow `funcall`. Other user calls, effects and partial primitives are excluded. See [runtime limits](self-hosting.md#runtime-and-limits).
 
 
 ## Internal ARM64 compiler primitives
+
+Each call to `native-build`, `native-run`, `native-step` or `native-assemble`
+must be the direct operand of `unsafe`. This marker covers only that call.
+The compiler checks arguments independently, including after macro
+expansion. `--safe` rejects these calls even when marked.
 
 `native-arm64?` reports whether the running program uses the Apple silicon
 runtime. The trusted compiler uses `native-assemble` with source text,

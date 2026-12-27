@@ -63,6 +63,14 @@
 (defun ri-ground ((sig node)) bool
   (fold (i 0 (size (at sig 1))) (ok (/= (tag (ri-resolve (at sig 2))) "?"))
     (and ok (/= (tag (ri-resolve (at (at sig 1) i))) "?"))))
+; Fully typed files keep the direct reader and the original source text.
+(defun ri-needed? ((forms node)) bool
+  (fold (i 0 (size forms)) (yes false)
+    (let ((d (at forms i)))
+      (or yes (and (= (head d) "defun") (>= (size d) 4) (group? (at d 2))
+        (or (and (not (scalar? (get d 3))) (/= (head (at d 3)) "fn"))
+            (fold (j 0 (size (at d 2))) (bare false)
+              (or bare (not (group? (at (at d 2) j)))))))))))
 (defun ri-body ((ctx node) (env node) (x node) (start i64)) node
   (fold (i start (size x)) (t (node "unit"))
     (ri-at ctx env x i)))
@@ -148,6 +156,11 @@
       ((or (= s "nil") (= op "quote") (and (group? x) (= (size x) 0))) (node "list"))
       ((not (group? x))
        (let ((b (lookup env s))) (require (found b) (cat "E_NAME: unbound variable " s)) (at b 0)))
+      ((= op "unsafe") (arity x 1) (ri-at ctx env x 1))
+      ((or (= op "with-borrow") (= op "with-borrow-mut"))
+       (let ((b (at x 1)))
+         (ri-unify (node "node") (ri-at ctx env b 1))
+         (ri-body ctx (add (copy env) (one (head b) (node "node"))) x 2)))
       ((= op "progn") (ri-body ctx env x 1))
       ((= op "if")
        (arity x 3) (ri-unify (node "bool") (ri-at ctx env x 1))

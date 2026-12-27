@@ -18,7 +18,39 @@
 (defun t-no-worker ((step str)) unit
   (let ((src (cat3 "(let ((f (lambda ((i i64)) i64 i))) (fold (i 1 20) (a 0) " step "))")))
     (assert (not (repl-contains (t-cli "emit-c --jobs 4 -" src) "dispatch(reduce")))))
+(defun test-borrow () unit
+  (t-section "lexical views, aliases, exclusive access and release")
+  (t-equal (t-cli "run --safe examples/borrow.lisp" "") "leaf\ndone\n")
+  (t-equal (t-cli "run --c examples/borrow.lisp" "") "leaf\ndone\n")
+  (t-equal (t-cli "run --safe -"
+    "(defun rename (owner label) (with-borrow-mut (x owner) (set-tag! x label)))
+     (let ((a (node \"\"))) (rename a \"renamed\") (print (tag a)))") "renamed\n")
+  (each (read-all "(set-tag! v \"bad\") (let ((alias v)) (tag alias))
+                   (push! other v) (lambda () str (tag v)) v")
+    (lambda ((bad node)) unit
+      (t-fail (t-run "check -" (cat3 "(let ((other (node \"\"))) (with-borrow (v (node \"\")) "
+                                    (repl-text bad) "))")) "E_BORROW") (progn0)))
+  (let ((prefix "(let* ((a (node \"a\")) (alias a)) "))
+    (each (read-all "(with-borrow (v a) (push! alias a))
+                     (with-borrow-mut (v a) (size alias))
+                     (with-borrow-mut (v a) (with-borrow (u alias) (tag u)))
+                     (with-borrow (v a) (with-borrow-mut (w alias) (tag w)))")
+      (lambda ((bad node)) unit
+        (let ((src (cat3 prefix (repl-text bad) ")")))
+          (t-fail (t-run "check --safe -" src) "E_PROOF")
+          (t-fail (t-run "run -" src) "E_BORROW")
+          (t-fail (t-run "run --c -" src) "E_BORROW") (progn0)))))
+  (t-fail (t-run "run -" "(let ((n (node \"n\")) (p (node \"p\"))) (push! p n)
+                             (with-borrow-mut (v n) (join p \"\")))") "E_BORROW")
+  (t-section "native operation permissions are local to one call")
+  (t-fail (t-run "check -" "(when false (native-run \"code\" 0))") "E_EFFECT")
+  (t-fail (t-run "check -" "(defmacro m (x) `(native-build ,x \"a\" \"b\")) (m \"code\")") "E_EFFECT")
+  (t-fail (t-run "check -" "(unsafe (native-run (progn (native-run \"inner\" 0) \"outer\") 0))") "E_EFFECT")
+  (t-fail (t-run "check --safe -" "(unsafe (native-run \"code\" 0))") "E_EFFECT")
+  (t-fail (t-run "check -" "(unsafe (gc))") "E_EFFECT")
+  (t-ok (t-run "check -" "(unsafe (native-run \"code\" 0))")) (progn0))
 (defun test-cli () unit
+  (test-borrow)
   (t-section "safe mode checks bounds and rejects native escapes before execution")
   (t-equal (t-cli "run --safe --infer examples/safe.lisp" "") "empty\nanswer\n1000000000000000000\n")
   (t-has (t-cli "--json check --safe examples/graphs.lisp" "") "\"obligations\":")
@@ -222,7 +254,7 @@
     (t-fail (t-build "build --verified -" bad (t-app)) "E_PROOF")
     (t-equal (read-file (t-app)) "prior"))
   (t-compare "(write \"parent>\")
-        (native-run \"#include <stdio.h>\\nint main(void){puts(\\\"child\\\");return 0;}\" 0)
+        (unsafe (native-run \"#include <stdio.h>\\nint main(void){puts(\\\"child\\\");return 0;}\" 0))
         (print \"end\")" "" "parent>child\nend\n")
   (t-equal (t-cli "run -" "(defun use ((else bool)) i64 (cond (else 1) (else 2)))
                   (print (use false)) (print -09223372036854775808)") "2\n-9223372036854775808\n")

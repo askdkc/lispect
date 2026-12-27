@@ -56,6 +56,21 @@
           (t-equal (a-ok "./raw" args "") answer)
           (t-equal (a-ok "./projected" args "") answer))))))
 (defun a-numeric () unit
+  (t-section "byte substitutions, empty input, UTF-8 and fallbacks")
+  (when (= (a-mode) "general")
+    (a-differential "
+      (defun replace ((s str)) str
+        (fold (i 0 (bytes s)) (out \"\")
+          (cat out (let ((b (byte-at s i)))
+                     (cond ((= b 65) \"日本\") ((= b 66) \"\") ((= b 67) \"&amp;\")
+                           (else (slice s i (+ i 1))))))))
+      (print (replace \"\")) (print (replace \"ABCC-東京-AB\")) (print (replace \"BBB\"))")
+    (a-pair "
+      (let ((s \"aba\"))
+        (print (fold (i 0 (bytes s)) (out \"\")
+           (cat out (let ((b (byte-at s i)))
+             (cond ((= b 97) \"first\") ((= b 97) \"duplicate\") (else (slice s i (+ i 1)))))))))"))
+  (a-reject "" "(native-step 0 0 0)")
   (t-section "scalar registers, inline calls, SIMD tails and carries")
   (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
   (t-section "affine series, wrapping, non-unit carries and nonlinear fallback")
@@ -158,7 +173,7 @@
       (a-executable "changed") (a-executable "different") (a-compare "changed" "different")
       (t-fail (run-process (two "cmp" (node (t-path "stage2")) (node (t-path "changed"))) "") "")
       (t-equal (a-ok "./changed" "check -" "(print 42)") "modified compiler\n"))
-    (a-stage "build - -o no-visitor" (t-replace src "(pack-sequence (native-step 34 x 0) (pack-end x) true)" "(native-step 99 x 0)"))
+    (a-stage "build - -o no-visitor" (t-replace src "(pack-sequence (pack-step 34 x 0) (pack-end x) true)" "(pack-step 99 x 0)"))
     (a-trace "./stage2" (a-mode)) (a-trace "./no-visitor" "general"))
   (t-section "native and reference frontend agreement")
   (a-pair "(print (- (+ 1 2)))")
