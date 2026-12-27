@@ -64,11 +64,45 @@
                (let ((entry (at cache i)))
                  (if (same-node? (at entry 0) x) (at entry 1) v)))))
     (if (found hit) hit
-      (let ((unit-data (sn-unit s (sx-convert s env x 0))))
-        (when (ci-ok s) (move (at s 45) (+ 1 (pos (at s 45)))))
+      (let* ((ir (sx-convert s env x 0))
+             (cold-call (and (ci-ok s) (> (size (at s 40)) 0) (= (tag ir) "call")))
+             (unit-data
+               (cond ((and cold-call (fold (i 1 (size ir)) (ok true) (and ok (= (get ir i) "constant"))))
+                      (one "literal-call" ir))
+                     ((and cold-call (fold (i 1 (size ir)) (ok true)
+                                      (and ok (ci-has " constant variable " (get ir i)))))
+                      (one "simple-call" ir))
+                     (else (sn-unit s ir)))))
+        (when (and (ci-ok s) (not (ci-has " literal-call simple-call " (tag unit-data))))
+          (move (at s 45) (+ 1 (pos (at s 45)))))
         (when (and (ci-ok s) (found cache) (< (size cache) 96))
           (push! cache (two "site" x unit-data)))
         unit-data))))
+; The compiled call dispatcher is shared across literal argument lists.
+; Preserve conversion, multiple value projection and a fresh packet per call.
+; Cold-runtime call with simple operands: the normal converter has already
+; selected variable versus constant. Preserve lexical lookup, error order,
+; primary-value projection, call budget, and isolated fragment cache.
+(defun sn-enter-simple-fragment ((s node) (env node) (entry node)) node
+  (let* ((ir (at entry 0)) (args (node "args")) (prior (at s 38)))
+    (set-at! s 38 (node "fragments"))
+    (fold (i 1 (size ir)) (unused 0)
+      (let ((arg (at ir i)))
+        (when (ci-ok s)
+          (push! args (dl-primary (if (= (tag arg) "constant") (at arg 0)
+                                     (sn-variable s env (at arg 0))))))) 0)
+    (let ((v (if (and (ci-ok s) (ci-budget s)) (ce-call s env (at ir 0) args) (ci-nil))))
+      (set-at! s 38 prior) v)))
+(defun sn-enter-fragment ((s node) (env node) (entry node)) node
+  (cond ((= (tag entry) "simple-call") (sn-enter-simple-fragment s env entry))
+        ((/= (tag entry) "literal-call") (sn-enter s entry env (missing) (at s 4)))
+        (else
+    (let* ((ir (at entry 0)) (args (node "args")) (prior (at s 38)))
+      (fold (i 1 (size ir)) (unused 0)
+        (push! args (dl-primary (at (at ir i) 0))) 0)
+      (set-at! s 38 (missing))
+      (let ((v (if (ci-budget s) (ce-call s env (at ir 0) args) (ci-nil))))
+        (set-at! s 38 prior) v)))))
 (defun sn-evaluate ((s node) (env node) (x node) (cache node)) node
   (cond ((not (ci-budget s)) (ci-nil))
         ((and (= (tag x) "sym") (not (ci-keyword? x))) (sn-variable s env x))
@@ -77,7 +111,7 @@
         (else
           (move (at s 11) (+ 1 (pos (at s 11))))
           (let* ((unit-data (sn-fragment s env x cache))
-                 (v (sn-enter s unit-data env (missing) (at s 4))))
+                 (v (sn-enter-fragment s env unit-data)))
             (move (at s 11) (- (pos (at s 11)) 1)) v))))
 (defun sn-operand ((s node) (env node) (x node)) node
   (sn-evaluate s env x (at s 38)))
