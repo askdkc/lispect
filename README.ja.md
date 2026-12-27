@@ -34,6 +34,23 @@ target/checksum 100000000
 [ブートストラップ](docs/self-hosting.md)ではランタイムとコンパイラを2世代分ビルドし、
 バイナリが1バイト単位で一致することを確認します。証明と区間の自動最適化には Z3 が必要です。
 
+## 型を推論し、メモリアクセスの安全性を検証する
+
+ソース版と Z3 があれば、[サンプル](examples/safe.lisp)で試せます。
+
+```sh
+target/arm64/lispect translate --infer examples/safe.lisp
+target/arm64/lispect run --safe --infer examples/safe.lisp
+```
+
+`--infer` は関数ごとに引数と戻り値の型を推論します。`--safe` は、子ノードの添字が範囲内にあることや、
+先頭の要素を取り出すリストが空でないことなどを証明できなければ、実行を止めます。
+ネイティブコードの直接実行や外部プロセスの起動も禁止します。
+この例では `empty`、`answer`、`1000000000000000000` が順に表示されます。
+ARM64 版は最初の 10 億個の正の奇数の和を定数時間で求めます。
+共有ノードや循環参照、クロージャが保持する値は引き続き GC で管理します。
+[検証の範囲と制約](docs/verification.md#safe-mode)も確認してください。
+
 ## 変更後も仕様と実行結果を確認する
 
 ソース版の [validate](docs/validation.md) は、基準版の定理や契約が残っているかを調べ、

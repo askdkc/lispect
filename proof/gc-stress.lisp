@@ -25,6 +25,21 @@
   (if (= n 0) (cat (tag x) (funcall f))
     (retain (- n 1) (node (decimal n)) (lambda () str (tag x)))))
 (assert (= (retain 3000 (node "start") (lambda () str "unused")) "12"))
+; Fixed environments include zero captures and more than four values.
+; Growing a shared node must not invalidate either closure or list tails.
+(defun plus-one ((n i64)) i64 (+ n 1))
+(defun saved-values ((v node) (xs list) (a str) (b str) (c str)) (fn () str)
+  (lambda () str
+    (gc)
+    (assert (same-node? v (at v 63)))
+    (cat a (cat b (cat c (decimal (car (cdr xs))))))))
+(let* ((v (node "shared")) (xs (list 41 42)) (tail (cdr xs))
+       (f (saved-values v xs (decimal 1) (decimal 2) (decimal 3)))
+       (g (function plus-one)))
+  (fold (i 0 64) (n 0) (push! v v) 0)
+  (gc)
+  (assert (= (funcall f) "12342"))
+  (assert (= (funcall g (car xs)) (car tail))))
 (gc)
 (assert (= (gc-live) 0))
 (print "collector stress passed")

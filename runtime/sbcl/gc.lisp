@@ -151,7 +151,7 @@
           (progn (st (+ o 16) 0) (st link o))
           (progn (st (ld link) (ld o))
                  (save 40 (- (global 40) (field o 24))) (save 32 (- (global 32) 1))
-                 (sb_code_free o) (sys_free (field o 80)) (sys_free o)))))
+                 (sb_code_free o) (free_object o)))))
     (save 56 (+ 262144 (* 2 (global 40)))) (save 48 (+ 1 (global 48)))))
 (defun collect () i64 (sb_trace true 0) (sb_sweep))
 (defun sb_minor ((request i64)) i64

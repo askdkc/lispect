@@ -56,7 +56,7 @@
   (sys_fputc 40 (stdout))
   (fold (i 0 (ld v)) (xs v)
     (when (> i 0) (sys_fputc 32 (stdout)))
-    (print_int (stdout) (ld (child xs 0))) (child xs 1))
+    (print_int (stdout) (field (obj xs) 88)) (+ (obj xs) 56))
   (sys_fputc 41 (stdout)) (newline d))
 (defun input_text ((d i64) (file i64)) i64
   (let* ((p (storage 24)))

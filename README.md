@@ -34,6 +34,25 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
+## Write less type syntax and check memory accesses
+
+With the source build and Z3, try [this example](examples/safe.lisp).
+
+```sh
+target/arm64/lispect translate --infer examples/safe.lisp
+target/arm64/lispect run --safe --infer examples/safe.lisp
+```
+
+`--infer` fills in one signature per function. `--safe` requires proofs for
+operations such as indexing a node or taking the head of a list, and
+rejects native code and subprocess primitives. The example prints
+`empty`, `answer` and `1000000000000000000`. The ARM64 compiler evaluates
+the billion-term sum of odd numbers in constant time.
+
+Shared nodes, cycles and captured values still use tracing collection.
+See the [verification limits](docs/verification.md#safe-mode) before
+running code from others.
+
 ## Validate a change
 
 The source build can [compare contracts and check the executable](docs/validation.md)

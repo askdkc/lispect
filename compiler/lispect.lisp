@@ -484,6 +484,12 @@
   (let* ((m (at f 0)) (op (head x)) (binding (named-lookup (at m 7) op)))
     (require (/= op "\"") "E_SYNTAX: expected operator")
     (require (found binding) (cat "E_NAME: unknown function " op))
+    ; Check the resolved operation after macro expansion, including in
+    ; unused functions, lambdas and unreachable branches.
+    (when (and (= (tag (at m 0)) "safe") (= (size binding) 2)
+               (or (begins op "native-") (= op "run-process") (= op "console")
+                   (= op "diagnostic-at") (= op "z3-query") (= op "probe-z3")))
+      (error (cat "E_EFFECT: unavailable in --safe mode: " op)))
     (let* ((sig (at binding 1)) (args (call-args f x 1 (at sig 1)))
            (prim (= (size binding) 2)) (params (if prim (join args ",") (cat "num(0)," (c-array args)))))
       (let ((dst (value f (at sig 2) (cat4 (get binding 0) "(" params ")"))))
@@ -1540,6 +1546,7 @@
 (defun compile-file ((src str) (forms node) (op str) (opts node)) str
   (let* ((m (add (add (two "" (library) (node "")) (node "")) (node "")))
          (script (node "(")) (claims (node "")))
+    (when (= (get opts 1) "safe") (set-tag! (at m 0) "safe"))
     (push! m (node "0"))
     (push! m (at opts 0))
     (when (begins (get opts 6) "arm64")
@@ -1566,7 +1573,7 @@
             (else (progn0)))))
     (push! script (one "(" (node "progn")))
     (emit-function m "entry" (node "(") (node "unit") script 0 (node ""))
-    (if (or (= op "verify") (= (get opts 1) "yes")
+    (if (or (= op "verify") (= (get opts 1) "yes") (= (get opts 1) "safe")
             (and (> (size claims) 0) (not (= op "check"))))
       (move opts (verify-all m claims script)) (progn0))
     (move (at opts 2) (size (at m 1))) (move (at opts 3) (size claims))
@@ -2025,6 +2032,46 @@
     (ao-rr f 2432696320 2 (ao-reg root) 0)
     (arm-word f 2432697344) (arm-word f 3942711327)
     (ao-jump f (arm-pc f) start 1409286155)))
+; A series step must be carry + a*i + b in the ring of i64 residues.
+; Check the scheduled DAG once. The carry must enter exactly once with
+; positive sign. Only an invariant may scale an index-dependent value.
+(defun ao-series? ((seq node) (root node)) bool
+  (and (/= (logand (ao-deps root) 2) 0)
+    (fold (i 0 (size seq)) (ok true)
+      (let* ((v (at seq i)) (op (tag v)))
+        (and ok
+          (cond ((or (= (ao-deps v) 0) (= op "index") (= op "carry")) true)
+                ((or (= op "+") (= op "-"))
+                 (or (= (logand (ao-deps (ao-arg v 1)) 2) 0)
+                     (and (= op "+") (= (logand (ao-deps (ao-arg v 0)) 2) 0))))
+                ((= op "*")
+                 (and (= (ao-deps v) 1)
+                      (or (= (ao-deps (ao-arg v 0)) 0) (= (ao-deps (ao-arg v 1)) 0))))
+                (else false)))))))
+; Dependent registers contain sums over the range. Lift an invariant to
+; n copies only at additive edges. In a product it stays a scalar factor.
+(defun ao-series-arg ((f node) (v node)) i64
+  (if (= (ao-deps v) 0)
+    (progn (ao-rr f (ao-op "*") 16 (ao-reg v) 3) 16)
+    (ao-reg v)))
+(defun ao-series ((f node) (seq node) (root node)) unit
+  ; The signed nonempty guard has already run. n=hi-lo is unsigned and
+  ; can reach 2^64-1. Halve the even factor BEFORE multiplying, so the
+  ; triangular number loses no high bit when the product wraps.
+  (ao-rr f (ao-op "-") 3 1 0) ; n
+  (arm-word f 3544317028) ; lsr x4,x3,#1
+  (arm-word f 2453667941) ; and x5,x3,#1
+  (arm-word f 3506439270) ; sub x6,x3,#1
+  (ao-rr f (ao-op "+") 6 6 5)
+  (ao-rr f (ao-op "*") 0 0 3)
+  (arm-word f 2600861824) ; madd x0,x4,x6,x0 = sum of indices
+  (each seq (lambda ((v node)) unit
+    (if (and (/= (ao-deps v) 0) (or (= (tag v) "+") (= (tag v) "-")))
+      (ao-rr f (ao-op (tag v)) (ao-reg v)
+             (ao-series-arg f (ao-arg v 0)) (ao-series-arg f (ao-arg v 1)))
+      (ao-scalar f v))))
+  (arm-add f 2 (ao-reg root) 0)
+  (arm-add f 0 1 0))
 (defun ao-enabled ((f node)) bool
   (and (arm? f) (> (size (at (at f 0) 6)) 2)))
 (defun ao-sum ((v node)) node
@@ -2088,6 +2135,7 @@
         (let ((skip (arm-hole f)))
           (cond ((/= bits "") (ao-rows f seq root bits))
                 (vector (ao-vector-loop f seq root interval))
+                ((ao-series? seq root) (ao-series f seq root))
                 (else (ao-scalar-loop f seq root)))
           (arm-mem f false 0 (tag idx)) (arm-mem f false 2 (tag acc))
           (ao-jump f skip (arm-pc f) 1409286154))
@@ -2112,7 +2160,7 @@
                 (else (missing))))))))
     (let* ((v (ao-expr c env step 0)) (term (ao-sum v)))
       (when (and (> (pos c) 0) (found v))
-        (if (and (found term) (or interval (= (ao-width term) 2)))
+        (if (and (found term) (or interval (and (/= (ao-deps term) 0) (= (ao-width term) 2))))
           (ao-prefix f begin idx hi acc term interval true (if rows (get (lookup (scope f) "u0") 0) ""))
           (unless interval (ao-prefix f begin idx hi acc v false false "")))))))
 
@@ -4193,11 +4241,12 @@
     (ri-unify ret (ri-body ctx env x (pos p)))))
 ; ctx holds a compiler module, completed instances, and the active functions.
 ; An instance stores the rewritten form and its signature. A generic call
-; receives a fresh instance so its arguments are evaluated exactly once.
+; receives a fresh instance in the REPL. In a file, all uses constrain
+; one signature, including forward references and recursive calls.
 (defun ri-instance ((ctx node) (name str) (args node) (root bool)) node
   (let* ((m (at ctx 0)) (defs (at m 1)) (done (at ctx 1)) (active (at ctx 2))
          (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (lookup done name)))
-    (if (or (found old) (and (found base) (or root (ri-ground (at base 1)))))
+    (if (or (found old) (and (found base) (or root (= (tag m) "file") (ri-ground (at base 1)))))
       (let ((inst (if (found old) old base)))
         (unless root (ri-apply (at inst 1) args)) inst)
       (let* ((d (at (lookup defs name) 0)) (x (at (read-all (repl-text d)) 0))
@@ -4205,8 +4254,8 @@
              (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
              (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
              (label (node name)) (start (if explicit 4 3)))
-        (unless root
-          (ri-apply sig args)
+        (unless root (ri-apply sig args))
+        (unless (or root (= (tag m) "file"))
           (while (or (found (lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
@@ -4305,32 +4354,51 @@
         (push! ps (two "(" (if (group? p) (at p 0) p) (ri-display (at (at sig 1) i) names))) 0))
     (push! out (ri-display (at sig 2) names))
     (fold (i (pos (at inst 2)) (size x)) (d out) (add d (at x i)))))
-(defun repl-prepare ((forms node) (action str) (json bool)) node
-  (let* ((defs (node "")) (m (add (add (two "" (library) defs) (node "")) (node "")))
+; Only insert signatures. Preserve source order, original macro calls,
+; contracts and theorem bodies for the normal checker and verifier.
+(defun ri-file-forms ((forms node) (done node) (lines node)) node
+  (fold (i 0 (size forms)) (out forms)
+    (let ((x (at forms i)))
+      (when (= (head x) "defun")
+        (compiler-where lines x)
+        (let ((inst (lookup done (get x 1))))
+          (require (ri-ground (at inst 1)) (cat "E_TYPE: explicit types required for " (tag inst)))
+          (set-at! inst 0 x)
+          (set-at! out i (ri-annotate inst))
+          (when (> (size lines) 0) (set-at! (at lines i) 0 (at out i)))))
+      out)))
+(defun repl-prepare ((forms node) (action str) (lines node)) node
+  (let* ((defs (node "")) (m (add (add (two action (library) defs) (node "")) (node "")))
          (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
     (push! m (node "0"))
     (let ((prefix (node "repl-local-")) (source (repl-source forms)))
       (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
       (push! ctx prefix))
     (each forms (lambda ((x node)) unit
+      (compiler-where lines x)
       (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
             ((= (head x) "defun") (available m (get x 1)) (push! defs (one (get x 1) x)))
             (else (push! rest x)))))
     (each defs (lambda ((d node)) unit
+      (compiler-where lines (at d 0))
       (let ((inst (ri-instance ctx (tag d) (node "") true)))
-        (when (= action "describe") (describe-one (ri-annotate inst) "1" json)))))
+        (when (= action "describe") (describe-one (ri-annotate inst) "1" (= (tag lines) "json"))))))
     (fold (i 0 (size rest)) (n 0)
+      (compiler-where lines (at rest i))
+      (when (= action "file") (set-at! rest i (at (read-all (repl-text (at rest i))) 0)))
       (let ((x (at rest i)) (env (node "")))
         (if (= (head x) "defthm")
           (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
           (ri-at ctx env rest i)) 0))
-    (each (at ctx 1) (lambda ((inst node)) unit
-      (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
-        (require (and (/= action "verify")
-                      (fold (i 0 (size (at (at inst 1) 1))) (var false)
-                        (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
-                 (cat "E_TYPE: explicit types required for " (tag inst))))))
-    (each rest (lambda ((x node)) unit (push! typed x))) typed))
+    (if (= action "file") (ri-file-forms forms (at ctx 1) lines)
+      (progn
+        (each (at ctx 1) (lambda ((inst node)) unit
+          (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
+            (require (and (/= action "verify")
+                          (fold (i 0 (size (at (at inst 1) 1))) (var false)
+                            (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
+                     (cat "E_TYPE: explicit types required for " (tag inst))))))
+        (each rest (lambda ((x node)) unit (push! typed x))) typed))))
 
 ; A worker owns the reader, type checker and temporary program for one input.
 ; Its first line is the candidate definition set. Commit only on exit status 0.
@@ -4348,7 +4416,7 @@
     (each fresh (lambda ((x node)) unit (push! forms x)))
     (each forms (lambda ((x node)) unit (when (repl-definition? x) (push! defs x))))
     (print (repl-source defs))
-    (let* ((prepared (repl-prepare forms action json)) (src (repl-source prepared)))
+    (let* ((prepared (repl-prepare forms action (at options 5))) (src (repl-source prepared)))
       (unless (= action "describe")
         (when (native-arm64?) (set-tag! (at options 6) "arm64"))
         (let ((code (compile-file src prepared (if (= action "verify") "verify" "emit-eval") options)))
@@ -7408,7 +7476,7 @@
          (op (cond ((mlx-command?) (if (= (arg 0) "check-mlx") "check" "emit-c"))
                    (implicit "run") (else (arg offset))))
          (index (node (decimal (if implicit offset (+ offset 1)))))
-         (path (node "")) (out (node "")) (language (node ""))
+         (path (node "")) (out (node "")) (language (node "")) (infer (node ""))
          (shared (node "")) (batch (node "")) (arm (node "")) (reference (node "")) (portable (node ""))
          (opts (compiler-options (= offset 1))))
     (require (or implicit (> (argc) (+ offset 1))) "E_USAGE: expected command and input")
@@ -7422,6 +7490,7 @@
                  (require (or (= choice "lispect") (= choice "common-lisp") (= choice "cl")
                               (= choice "elisp") (= choice "emacs-lisp")) "E_USAGE: unknown language")
                  (set-tag! language choice) (move index (+ (pos index) 1))))
+              ((= flag "--infer") (set-tag! infer "yes"))
               ((= flag "--no-interval") (set-tag! (at opts 6) "off"))
               ((= flag "--c") (set-tag! portable "yes"))
               ((= flag "--arm64-reference") (set-tag! reference "yes") (set-tag! arm "yes"))
@@ -7433,7 +7502,8 @@
                (require (and (not (found batch)) (< (pos index) (argc))) "expected batch layout")
                (set-tag! batch (arg (pos index))) (move index (+ (pos index) 1))
                (require (found batch) "empty batch layout"))
-              ((= flag "--verified") (set-tag! (at opts 1) "yes"))
+              ((= flag "--safe") (set-tag! (at opts 1) "safe"))
+              ((= flag "--verified") (unless (= (get opts 1) "safe") (set-tag! (at opts 1) "yes")))
               ((= flag "--jobs")
                (require (and (not (found jobs)) (or (= op "build") (= op "run") (= op "asm") (= op "emit-c")))
                         "E_USAGE: unexpected --jobs")
@@ -7447,6 +7517,11 @@
               ((not (found path)) (set-tag! path flag))
               (else (error "unexpected argument")))))
     (require (found path) "missing file")
+    (when (= (get opts 1) "safe")
+      (require (and (not (or (found shared) (mlx-command?)))
+                    (or (= op "build") (= op "run") (= op "eval") (= op "check")
+                        (= op "verify") (= op "emit-c") (= op "translate")))
+               "E_USAGE: --safe requires a core Lispect program"))
     (when (mlx-command?)
       (require (and (= (argc) 2) (= (get opts 0) "1")) "expected one MLX source file"))
     (when (found portable)
@@ -7468,25 +7543,30 @@
     (let* ((eval-mode (= op "eval"))
            (lang (dialect-select (tag language) (if eval-mode "" (tag path))))
            (foreign (/= lang "lispect")))
-      (require (or foreign (/= op "translate")) "E_USAGE: translate needs --lang common-lisp or elisp")
+      (when (found infer)
+        (require (not (or foreign (mlx-command?))) "E_USAGE: --infer requires Lispect source"))
+      (require (or foreign (found infer) (/= op "translate")) "E_USAGE: translate needs --lang common-lisp or elisp, or --infer")
       (when foreign
         (require (and (or (= op "build") (= op "run") (= op "check") (= op "translate") (= op "emit-c"))
                       (not (found shared)) (= (get opts 1) "no") (not (mlx-command?)))
                  "E_USAGE: Lisp dialects support build, run, check, translate and emit-c without --shared or --verified"))
     (let* ((raw (if eval-mode (tag path) (load-source (tag path))))
-           (src (if foreign (dialect-translate raw lang (= (get opts 5) "json")) raw))
-           (packed (and (not foreign) (found arm) (not (found reference)) (= op "build")
+           (input (if foreign (dialect-translate raw lang (= (get opts 5) "json")) raw))
+           (packed (and (not foreign) (not (found infer)) (found arm) (not (found reference)) (= op "build")
                         (found out) (/= (tag path) (tag out)) (= (get opts 1) "no")
-                        (native-assemble src (tag path) (tag out) (builtins) (function pack-body)))))
+                        (native-assemble input (tag path) (tag out) (builtins) (function pack-body)))))
       (unless packed
-        (let* ((forms (compiler-read src opts (= op "describe")))
+        (let* ((parsed (compiler-read input opts (= op "describe")))
+           (forms (if (found infer) (repl-prepare parsed "file" (at opts 5)) parsed))
+           (src (if (found infer) (repl-source forms) input))
            (kernel-mode (and (> (size forms) 0) (= (head (at forms 0)) "defkernel")))
            (code (if kernel-mode
-                   (progn (require (not (or (= (tag arm) "yes") (found shared))) "cannot export a Metal kernel") (gpu-compile forms op opts))
+                   (progn (require (/= (get opts 1) "safe") "E_USAGE: --safe requires a core Lispect program")
+                          (require (not (or (= (tag arm) "yes") (found shared))) "cannot export a Metal kernel") (gpu-compile forms op opts))
                    (if (found arm) (ao-compile src forms (if eval-mode "emit-eval" op) opts)
                      (iv-dispatch src forms (cond (eval-mode "emit-eval") ((or (= op "describe") (= op "translate")) "check") ((= op "asm") "emit-c") (else op)) opts)))))
       (cond ((= op "translate") (print src))
-            ((or (= op "check") (= op "verify")) (compiler-summary opts kernel-mode (= op "verify")))
+            ((or (= op "check") (= op "verify")) (compiler-summary opts kernel-mode (or (= op "verify") (= (get opts 1) "safe"))))
             ((= op "describe")
              (fold (i 0 (size forms)) (n 0)
                (when (= (head (at forms i)) "defun")
@@ -7702,6 +7782,8 @@
          (print "lispect validate --help  |  check preserved rules and executable results")
          (print "lispect reasoning --help  |  revise a model answer with ACL2 or Lean")
          (print "lispect build|run|check|translate|emit-c --lang common-lisp|elisp FILE  (.cl or .el auto)")
+         (print "lispect build|run|check|verify|describe|translate --infer FILE  |  infer Lispect signatures")
+         (print "lispect build|run|check --safe FILE  |  require proofs and exclude native and process primitives")
          (print "lispect check|verify|emit-metal|emit-metal-host|emit-c|build|run [--verified] [--jobs N] FILE [-o OUT]")
          (print "lispect check-mlx|emit-mlx FILE  |  see tools/lispect-mlx for linking")
          (print "lispect build|run --arm64 FILE [-o EXE]  |  native Apple silicon")

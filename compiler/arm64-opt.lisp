@@ -325,6 +325,46 @@
     (ao-rr f 2432696320 2 (ao-reg root) 0)
     (arm-word f 2432697344) (arm-word f 3942711327)
     (ao-jump f (arm-pc f) start 1409286155)))
+; A series step must be carry + a*i + b in the ring of i64 residues.
+; Check the scheduled DAG once. The carry must enter exactly once with
+; positive sign. Only an invariant may scale an index-dependent value.
+(defun ao-series? ((seq node) (root node)) bool
+  (and (/= (logand (ao-deps root) 2) 0)
+    (fold (i 0 (size seq)) (ok true)
+      (let* ((v (at seq i)) (op (tag v)))
+        (and ok
+          (cond ((or (= (ao-deps v) 0) (= op "index") (= op "carry")) true)
+                ((or (= op "+") (= op "-"))
+                 (or (= (logand (ao-deps (ao-arg v 1)) 2) 0)
+                     (and (= op "+") (= (logand (ao-deps (ao-arg v 0)) 2) 0))))
+                ((= op "*")
+                 (and (= (ao-deps v) 1)
+                      (or (= (ao-deps (ao-arg v 0)) 0) (= (ao-deps (ao-arg v 1)) 0))))
+                (else false)))))))
+; Dependent registers contain sums over the range. Lift an invariant to
+; n copies only at additive edges. In a product it stays a scalar factor.
+(defun ao-series-arg ((f node) (v node)) i64
+  (if (= (ao-deps v) 0)
+    (progn (ao-rr f (ao-op "*") 16 (ao-reg v) 3) 16)
+    (ao-reg v)))
+(defun ao-series ((f node) (seq node) (root node)) unit
+  ; The signed nonempty guard has already run. n=hi-lo is unsigned and
+  ; can reach 2^64-1. Halve the even factor BEFORE multiplying, so the
+  ; triangular number loses no high bit when the product wraps.
+  (ao-rr f (ao-op "-") 3 1 0) ; n
+  (arm-word f 3544317028) ; lsr x4,x3,#1
+  (arm-word f 2453667941) ; and x5,x3,#1
+  (arm-word f 3506439270) ; sub x6,x3,#1
+  (ao-rr f (ao-op "+") 6 6 5)
+  (ao-rr f (ao-op "*") 0 0 3)
+  (arm-word f 2600861824) ; madd x0,x4,x6,x0 = sum of indices
+  (each seq (lambda ((v node)) unit
+    (if (and (/= (ao-deps v) 0) (or (= (tag v) "+") (= (tag v) "-")))
+      (ao-rr f (ao-op (tag v)) (ao-reg v)
+             (ao-series-arg f (ao-arg v 0)) (ao-series-arg f (ao-arg v 1)))
+      (ao-scalar f v))))
+  (arm-add f 2 (ao-reg root) 0)
+  (arm-add f 0 1 0))
 (defun ao-enabled ((f node)) bool
   (and (arm? f) (> (size (at (at f 0) 6)) 2)))
 (defun ao-sum ((v node)) node
@@ -388,6 +428,7 @@
         (let ((skip (arm-hole f)))
           (cond ((/= bits "") (ao-rows f seq root bits))
                 (vector (ao-vector-loop f seq root interval))
+                ((ao-series? seq root) (ao-series f seq root))
                 (else (ao-scalar-loop f seq root)))
           (arm-mem f false 0 (tag idx)) (arm-mem f false 2 (tag acc))
           (ao-jump f skip (arm-pc f) 1409286154))
@@ -412,7 +453,7 @@
                 (else (missing))))))))
     (let* ((v (ao-expr c env step 0)) (term (ao-sum v)))
       (when (and (> (pos c) 0) (found v))
-        (if (and (found term) (or interval (= (ao-width term) 2)))
+        (if (and (found term) (or interval (and (/= (ao-deps term) 0) (= (ao-width term) 2))))
           (ao-prefix f begin idx hi acc term interval true (if rows (get (lookup (scope f) "u0") 0) ""))
           (unless interval (ao-prefix f begin idx hi acc v false false "")))))))
 

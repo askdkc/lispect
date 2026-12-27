@@ -107,3 +107,11 @@ Results include median and p95 wall time, raw samples and peak RSS from a
 separate run. Batch times cover 256 models. The default failure threshold is a
 5% increase in median time on any workload. Set `--max-slowdown` to select
 another fraction. Host load affects short timings even for identical binaries.
+
+Add `--extended` to include two more workloads. The arithmetic series
+uses runtime bounds, coefficients and seed. Its 10,000,000,512 iterations
+make a scalar baseline expensive, so start with `--runs 9`. The list test
+builds 500,000 cells, forces a collection with the complete list live and
+then sums every element. Compare `peak_kib` as well as elapsed time.
+The series can use a constant-time formula, so its speedup grows with the
+range and does not predict the performance of other folds.

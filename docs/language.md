@@ -66,7 +66,9 @@ theorem  ::= (defthm name signature [(requires boolean)] boolean)
 macro    ::= (defmacro name (parameter-name*) backquoted-template)
 ```
 
-Source files and `eval` require function parameter and return types. In the [REPL](../README.md#interactive-work), a `defun` may mix bare parameters with typed pairs and omit its return type. The REPL uses the body, contracts and call arguments to infer a concrete signature for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types. Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
+Source files and `eval` require function parameter and return types by default. With `--infer`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../README.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
+
+Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
 
 Top-level expressions run in file order after the entire file passes its front end and any required verification. There is no implicit call to `main`. A script discards top-level values. Use `print` for output. The REPL and `eval` also display each non-unit top-level result. A definition alone performs no user I/O.
 

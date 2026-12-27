@@ -58,6 +58,28 @@
 (defun a-numeric () unit
   (t-section "scalar registers, inline calls, SIMD tails and carries")
   (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
+  (t-section "affine series, wrapping, non-unit carries and nonlinear fallback")
+  (a-differential "
+    (defun linear ((i i64) (a i64) (b i64)) i64 (- b (* a (- i 3))))
+    (defun sum ((lo i64) (hi i64) (a i64) (b i64)) i64
+      (fold (i lo hi) (s 9223372036854775806)
+        (let ((x (linear i a b))) (+ x (- s i) x b))))
+    (fold (n -2 41) (t 0) (print (sum -13 (+ n -13) -9223372036854775808 19)) t)
+    (print (sum -9223372036854775808 -9223372036854775788 17 -43))
+    (print (sum 9223372036854775792 9223372036854775807 43 -17))
+    (print (fold (i -7 11) (s -3) (- s 6)))
+    (print (fold (i -7 11) (s -3) (- i s)))
+    (print (fold (i -7 11) (s -3) (+ s (* i i))))
+    (print (fold (i -7 11) (s -3) (+ s s i)))
+    (print (fold (i -7 11) (s -3) (* 3 (+ s i))))
+    (print (fold (i -7 11) (s -3) (+ s (* i s))))")
+  ; A scalar reference cannot finish these ranges. Expected values use
+  ; exact integers for seed + n*offset + slope*(lo+hi-1)*n/2, then wrap.
+  (when (= (a-mode) "general")
+    (a-stage "build --arm64 - -o wide" (read-file "bench/native/series.lisp"))
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775807 357 1023 7") "-659\n")
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775806 357 1023 7") "9223372036854774840\n")
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 0 357 1023 7") "4611686018427387911\n"))
   (a-differential "
     (defun scramble ((v i64) (m i64)) i64
       (let* ((x (logand (+ (* -1789 v) m) 4294967295))) (logxor x (shr x 17))))

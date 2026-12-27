@@ -70,6 +70,14 @@ changes. They postdate the 0.10.0 release.
   computes pairs of consecutive results for the pure recurrence
   `f(n) = op(f(n-1), f(n-2))` with a constant threshold and an identity
   or constant base case. It keeps the original depth and frame checks.
+* **Arithmetic series.** For a total step equivalent to `acc + a*i + b`,
+  the scalar encoder can sum a range in constant time. It checks the
+  dependency graph for a single positive use of the carry and permits
+  scaling by loop invariants. For `lo < hi`, let `n = hi - lo` as an
+  unsigned word. The sum of indices is `n*lo + floor(n/2)*(n-1+(n&1))`
+  modulo 2⁶⁴. Halving before multiplying preserves the result across
+  overflow. Empty ranges keep the seed. Nonlinear steps, effects and
+  partial reads keep their existing paths.
 * **SIMD.** An additive reduction can use four independent groups of four
   32-bit lanes when the contribution is known to be zero-extended. The
   encoder distinguishes operations preserving only the low word from
@@ -85,9 +93,11 @@ changes. They postdate the 0.10.0 release.
 
 The ordinary lowering is retained for unsupported expressions and register
 pressure. The translation checker validates the corresponding C and the
-solver checks the projection. The machine instructions, register allocation
+solver checks the projection. The [arithmetic laws](../proof/semantics.lisp)
+check the empty, even and odd cases of the series recurrence over 64-bit
+words. The machine instructions, register allocation
 and recurrence rule are tested by differential execution, outside the scope
-of these proofs. Run `make test-arm64` with Z3 installed to exercise both
+of these proofs. Run `make test-arm64` with Z3 and `timeout` installed to exercise both
 paths. Use `make sync-arm64-opt` after editing the standalone optimizer.
 
 ### Optional packed compiler

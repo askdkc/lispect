@@ -1,7 +1,9 @@
 ; The unmanaged scalar subset uses i64 addresses and byte offsets.
 ; Values are three words: number, managed object, literal address.
 ; Object header: next, gray, mark, bytes, length, capacity, text length,
-; label (three words), items, code. String data follows at byte 96.
+; label (three words), items, code. Byte 96 starts string data or the
+; fixed capture vector. A cons uses the label for its tail and code
+; word for its i64 head. Only the tail needs tracing.
 (defun field ((p i64) (off i64)) i64 (ld (+ p off)))
 (defun global ((off i64)) i64 (ld (+ (state) off)))
 (defun save ((off i64) (value i64)) i64 (st (+ (state) off) value))
@@ -28,7 +30,7 @@
 (defun enter ((n i64)) i64
   (let* ((top (global 8)) (p (item (global 0) top)))
     (when (>= (global 16) (call_depth_limit)) (die (addr "E_LIMIT: call depth exceeded")))
-    (when (> n (- 1048576 top)) (die (addr "root stack exhausted")))
+    (when (or (< n 0) (> n (- 1048576 top))) (die (addr "root stack exhausted")))
     (save 16 (+ (global 16) 1)) (save 8 (+ top n)) (clear p n) p))
 (defun leave ((p i64)) i64
   (save 16 (- (global 16) 1)) (save 8 (/ (- p (global 0)) 24)))
@@ -39,6 +41,12 @@
       (progn (st (+ o 16) 1) (st (+ o 8) gray) o))))
 (defun scan_values ((gray i64) (p i64) (n i64)) i64
   (fold (i 0 n) (g gray) (shade g (item p i))))
+; Encode fixed capacity as ~n, including zero. An adjacent allocation
+; can start exactly one byte past the header of an ordinary node.
+(defun fixed_items ((o i64)) bool (< (field o 40) 0))
+(defun free_object ((o i64)) i64
+  (unless (fixed_items o) (sys_free (field o 80)))
+  (sys_free o))
 (defun collect () i64
   (let* ((gray (+ (state) 64)) (link (+ (state) 72)))
     (st gray (scan_values 0 (global 0) (global 8)))
@@ -52,7 +60,7 @@
           (progn (st (+ o 16) 0) (st link o))
           (progn (st (ld link) (ld o))
                  (save 40 (- (global 40) (field o 24))) (save 32 (- (global 32) 1))
-                 (sys_free (field o 80)) (sys_free o)))))
+                 (free_object o)))))
     (save 56 (+ 262144 (* 2 (global 40)))) (save 48 (+ 1 (global 48)))))
 (defun p_gc ((d i64)) i64 (collect) (number_out d 0))
 (defun p_live ((d i64)) i64 (number_out d (global 32)))
@@ -64,17 +72,24 @@
     (st o (global 24)) (save 24 o) (st (+ o 24) n)
     (when (> extra 0) (st (+ o 48) (- extra 1)))
     (save 40 (+ (global 40) n)) (save 32 (+ (global 32) 1)) o))
+; Reserve exactly n values before publishing any references. Fill with
+; append_value so the CL image retains its host-to-nursery write barrier.
+(defun fixed_object ((n i64)) i64
+  (when (or (< n 0) (> n 384307168202282321)) (die (addr "object too large")))
+  (let* ((o (allocate (* n 24))))
+    (st (+ o 48) 0) (st (+ o 40) (- -1 n)) (st (+ o 80) (+ o 96)) o))
 (defun append_value ((o i64) (v i64)) i64
   (let* ((n (field o 32)))
+    (when (and (fixed_items o) (>= n (- -1 (field o 40)))) (die (addr "cannot grow fixed object")))
     (when (= n (field o 40))
-      (when (> n 192153584101141162) (die (addr "node too large")))
+      (when (> n 192153584101141160) (die (addr "node too large")))
       (let* ((cap (if (= n 0) 4 (* n 2))) (delta (* 24 (- cap n))))
         (st (+ o 80) (check_ptr (sys_realloc (field o 80) (* 24 cap))))
         (st (+ o 40) cap) (st (+ o 24) (+ (field o 24) delta))
         (save 40 (+ (global 40) delta))))
     (transfer (item (field o 80) n) v) (st (+ o 32) (+ n 1))))
 (defun closure ((d i64) (args i64) (n i64) (fn i64)) i64
-  (let* ((o (allocate 0)))
+  (let* ((o (fixed_object n)))
     (st (+ o 88) fn)
     (fold (i 0 n) (k 0) (append_value o (item args i)) 0)
     (ref_out d o)))
@@ -93,10 +108,10 @@
   (transfer (child a (ld i)) b) (number_out d 0))
 (defun p_cons ((d i64) (a i64) (b i64)) i64
   (let* ((o (allocate 0)))
-    (append_value o a) (append_value o b) (value d (+ 1 (ld b)) o 0)))
+    (st (+ o 88) (ld a)) (transfer (+ o 56) b) (value d (+ 1 (ld b)) o 0)))
 (defun p_car ((d i64) (a i64)) i64
-  (when (= (obj a) 0) (die (addr "car of empty list"))) (transfer d (child a 0)))
+  (when (= (obj a) 0) (die (addr "car of empty list"))) (number_out d (field (obj a) 88)))
 (defun p_cdr ((d i64) (a i64)) i64
-  (when (= (obj a) 0) (die (addr "cdr of empty list"))) (transfer d (child a 1)))
+  (when (= (obj a) 0) (die (addr "cdr of empty list"))) (transfer d (+ (obj a) 56)))
 (defun p_endp ((d i64) (a i64)) i64 (boolean_out d (= (obj a) 0)))
 (defun p_length ((d i64) (a i64)) i64 (number_out d (ld a)))

@@ -111,6 +111,24 @@
     (lemma (cat op "/extend chunk") defs "(= sequential (combine prefix part))"
       "(and (= (combine x sequential) (combine prefix (combine x part)))
             (= (combine sequential x) (combine prefix (combine part x))))")))
+; The series encoder halves one factor before multiplication. Prove its
+; two parity cases by induction in the word ring, with arbitrary seed,
+; lower bound, slope and offset. The last nonempty trip count fits u64.
+(defun series-laws () unit
+  (let ((d "(define-sort W () (_ BitVec 64))
+            (declare-const lo W) (declare-const a W) (declare-const b W)
+            (declare-const seed W) (declare-const k W)
+            (define-fun one () W (_ bv1 64))
+            (define-fun even ((j W)) W (bvadd j j))
+            (define-fun odd ((j W)) W (bvadd (even j) one))
+            (define-fun total ((n W) (tri W)) W
+              (bvadd seed (bvadd (bvmul a (bvadd (bvmul n lo) tri)) (bvmul n b))))
+            (define-fun e ((j W)) W (total (even j) (bvmul j (bvsub (even j) one))))
+            (define-fun o ((j W)) W (total (odd j) (bvmul j (odd j))))
+            (define-fun step ((s W) (n W)) W (bvadd s (bvadd (bvmul a (bvadd lo n)) b)))"))
+    (lemma "series/empty" d "true" "(= (e (_ bv0 64)) seed)")
+    (lemma "series/even to odd" d "true" "(= (step (e k) (even k)) (o k))")
+    (lemma "series/odd to even" d "true" "(= (step (o k) (odd k)) (e (bvadd k one)))")))
 (defun partition-laws () unit
   (let* ((d "(declare-const n Int) (declare-const count Int)
              (declare-const q Int) (declare-const r Int) (declare-const j Int)
@@ -256,6 +274,7 @@
 (frame-laws)
 (control-laws)
 (partition-laws)
+(series-laws)
 (reductions "bvadd" "(_ bv0 64)")
 (reductions "bvmul" "(_ bv1 64)")
 (reductions "bvand" "#xffffffffffffffff")

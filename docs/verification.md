@@ -31,6 +31,23 @@ lispect build --verified double.lisp -o double
 
 `verify` checks the typed program without running the script. `run --verified` and `build --verified` require a successful proof before execution and native compilation respectively. A file containing a `defthm` triggers this check automatically on execution or compilation. The verifier examines functions even when the script never calls them. Use `lispect --json verify double.lisp` for a machine-readable result.
 
+## Safe mode
+
+For core Lispect programs, `check --safe`, `build --safe` and `run --safe`
+require whole-file verification, including bounds checks for lists, nodes
+and strings. Runtime checks stay enabled. A solver failure or unsupported
+proof stops the build. Combine this with `--infer` to verify the annotated
+source. For example, `(defun head (xs) (car xs))` needs a precondition
+such as `(requires (not (endp xs)))` even if all current callers pass
+nonempty lists.
+
+Safe mode excludes `native-*` primitives, `run-process`, `console`,
+`diagnostic-at`, `z3-query` and `probe-z3`. This applies to expanded macros,
+unused functions and unreachable code. The compiler itself still uses
+Z3. Files can still read data and write output, so run only trusted
+programs. The mode provides no OS sandbox, resource isolation or proof
+of the compiler, allocator, garbage collector or generated machine code.
+
 ## Reading a failed proof
 
 Consider this plausible claim.
