@@ -83,7 +83,8 @@
       (cond ((= k 0) (sb_get 136)) ((= k 1) (sb_get 144)) ((= k 2) (sb_get 152))
             ((= k 3) (sb_get 160)) ((= k 4) (- (sb_get 8) (sb_get 0)))
             ((= k 5) (- (sb_get 32) (sb_get 24))) ((= k 6) (sb_get 96))
-            ((= k 7) (sb_get 120)) ((= k 8) (global 184)) (else (die (addr "unknown CL GC statistic")))))))
+            ((= k 7) (sb_get 120)) ((= k 8) (global 184))
+            ((= k 9) (sb_get 424)) ((= k 10) (sb_get 432)) (else (die (addr "unknown CL GC statistic")))))))
 ; Expose the tag or immediate encoding only, never a heap address.
 (defun p_sb_kind ((d i64) (v i64)) i64
   (let* ((w (sb_pack v)))
@@ -171,3 +172,23 @@
 (defun p_sb_clock ((d i64) (kind i64)) i64
   (number_out d (sys_clock_gettime_nsec_np
     (cond ((= (ld kind) 0) 0) ((= (ld kind) 1) 4) (else 12)))))
+; Environment links are host nodes with a rooted cell and a parent.
+; Walk without allocating intermediate boxes or building macro names.
+(defun sb_frame_match ((frame i64) (name i64) (macros i64)) bool
+  (when (or (= frame 0) (sb_managed frame)) (die (addr "invalid environment frame")))
+  (or (= (field frame 32) 0)
+      (let* ((label (text (+ frame 56))))
+        (or (equal_text label name)
+            (and (/= macros 0) (prefix label (addr "symbol-macro:"))
+                 (equal_text (+ label 13) name))))))
+(defun p_sb_frame ((d i64) (env i64) (key i64) (macros i64)) i64
+  (transfer d env)
+  (while (not (sb_frame_match (obj d) (text key) (ld macros)))
+    (transfer d (child d 1))) 0)
+; Identity, including for moving conses, is valid until the next GC.
+; Neither the scan nor the result conversion allocates.
+(defun p_sb_site ((d i64) (cache i64) (form i64)) i64
+  (let* ((n (field (obj cache) 32)))
+    (number_out d 0)
+    (while (and (< (ld d) n) (/= (obj (child (child cache (ld d)) 0)) (obj form)))
+      (st d (+ 1 (ld d)))) 0))

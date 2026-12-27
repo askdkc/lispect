@@ -10,16 +10,28 @@
            (ci-null (fold (j required maximum) (p tail) (if (ci-pair p) (ci-cdr p) p)))))))
 ; Code contains pool indexes, never addresses of Lisp objects. An identical
 ; sequence of instructions can therefore serve different constant pools.
+(defun sn-clear-code-cache ((s node)) unit
+  (let ((count (at s 40)))
+    (set-at! s 39 (ci-table (if (> (size count) 0) 4095 511)))
+    (move count 0)
+    (when (> (size count) 0) (move (at count 0) 0))))
+; SB-COLD emits repeated, large entry bodies with different pools. Bound
+; retained text plus word streams as well as the number of RX mappings.
 (defun sn-code ((s node) (text str)) node
-  (let* ((table (at s 39)) (share (<= (bytes text) 3072))
-         (hit (if share (ci-get table text) (missing))))
+  (let* ((count (at s 40)) (cold (> (size count) 0))
+         (share (<= (bytes text) (if cold 65536 3072)))
+         (hit (if share (ci-get (at s 39) text) (missing))))
     (if (found hit) hit
       (let* ((words (sx-code-words text)) (code (sn-link-code text words))
-             (entry (two "linked-unit" code (node words))))
-        (when (and share (= (tag code) "machine-code"))
-          (when (>= (pos (at s 40)) 384)
-            (set-at! s 39 (ci-table 511)) (move (at s 40) 0))
-          (ci-put (at s 39) text entry) (move (at s 40) (+ 1 (pos (at s 40))))) entry))))
+             (entry (two "linked-unit" code (node words))) (cost (+ (bytes text) (bytes words))))
+        (when (= (tag s) "trace") (move (at s 54) (+ 1 (pos (at s 54)))))
+        (when (and share (= (tag code) "machine-code") (<= cost 16777216))
+          (when (or (>= (pos count) (if cold 4096 384))
+                    (and cold (> (+ (pos (at count 0)) cost) 16777216)))
+            (sn-clear-code-cache s))
+          (ci-put (at s 39) text entry)
+          (when cold (move (at count 0) (+ (pos (at count 0)) cost)))
+          (move count (+ 1 (pos count)))) entry))))
 (defun sn-link-code ((text str) (words str)) node (sb-link-raw words))
  ; Split IR before printing the private Lispect entry. A nested CL call
 ; expands into several Lispect forms. Bound reader and emitter nesting
@@ -51,19 +63,26 @@
                  (lambda ((i i64) (packet node)) node (sx-execute s frame i packet)) pool)))
         (set-at! s 38 prior) v))))
 (defun sn-variable ((s node) (env node) (x node)) node
-  (let ((m (ci-symbol-macro-cell s env (ci-key x))))
-    (if (found m) (ce-one s env (dl-primary (sh-macroexpand s env x false)))
-      (let ((cell (ci-cell s env (ci-key x))))
-        (if (and (found cell) (found (at cell 0))) (at cell 0) (ci-cell-error s "unbound-variable" x))))))
+  (let* ((key (ci-key x)) (frame (sb-frame-raw env key true)))
+    (cond ((and (> (size frame) 0) (/= (tag frame) key))
+           (ce-one s env (dl-primary (sh-macroexpand s env x false))))
+          ((and (> (size frame) 0) (/= (get frame 0) "local-special-reference"))
+           (sn-cell-value s x (at frame 0)))
+          (else
+            (let ((dynamic (ci-local (at s 4) key)))
+              (cond ((found dynamic) (sn-cell-value s x dynamic))
+                    ((and (= (size frame) 0) (found (ci-get (at s 21) (cat "symbol-macro:" key))))
+                     (ce-one s env (dl-primary (sh-macroexpand s env x false))))
+                    (else (sn-cell-value s x (ci-find (at s 0) key)))))))))
+(defun sn-cell-value ((s node) (x node) (cell node)) node
+  (if (and (found cell) (found (at cell 0))) (at cell 0) (ci-cell-error s "unbound-variable" x)))
 ; Some constructs supply new forms only at run time, e.g. EVAL, a reader
 ; macro, or a LOOP initialization form in its own lexical environment.
 ; Compile a separate component there. Only immutable operand sites in an
 ; enclosing code component may be reused. EVAL always compiles afresh.
 (defun sn-fragment ((s node) (env node) (x node) (cache node)) node
-  (let ((hit (fold (i 0 (size cache)) (v (missing))
-               (let ((entry (at cache i)))
-                 (if (same-node? (at entry 0) x) (at entry 1) v)))))
-    (if (found hit) hit
+  (let ((i (sb-site-raw cache x)))
+    (if (< i (size cache)) (at (at cache i) 1)
       (let* ((ir (sx-convert s env x 0))
              (cold-call (and (ci-ok s) (> (size (at s 40)) 0) (= (tag ir) "call")))
              (unit-data
@@ -107,6 +126,10 @@
   (cond ((not (ci-budget s)) (ci-nil))
         ((and (= (tag x) "sym") (not (ci-keyword? x))) (sn-variable s env x))
         ((not (ci-pair x)) x)
+        ; Captured SETF places quote each evaluated argument. The
+        ; literal already is the result, with no native code to emit.
+        ((and (= (ci-key (ci-car x)) "quote") (ci-pair (ci-cdr x))
+              (ci-null (ci-cdr (ci-cdr x)))) (ci-first x 1))
         ((not (ci-eval-depth-allowed? s)) (ci-unsupported s "compilation depth"))
         (else
           (move (at s 11) (+ 1 (pos (at s 11))))

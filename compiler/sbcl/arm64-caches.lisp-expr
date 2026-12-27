@@ -1,0 +1,7 @@
+; Compile-time information for WITH-CACHE expansions in the type group.
+(src/code/type.lisp sb-kernel
+  (defun-cached values-type-intersection)
+  (defun-cached values-subtypep)
+  (defun-cached type-intersection2)
+  (defun-cached %type-intersection)
+  (defun-cached %type-union))

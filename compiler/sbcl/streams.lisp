@@ -52,16 +52,7 @@
 ; same registered package-qualified compiler expander and budget as TYPEP.
 ; This is required for the pinned SB-ASSEM:ASSEMBLY-UNIT alias.
 (defun sf-expand-element-type ((s node) (type node)) node
-  (let ((expander (cf-defined-type-expander s type)))
-    (cond ((not (found expander)) type)
-          ((not (and (ci-ok s) (ci-budget s) (ci-eval-depth-allowed? s)))
-           (if (ci-ok s) (ci-unsupported s "recursive stream element type expansion limit") (ci-nil)))
-          (else
-            (let ((args (if (ci-pair type) (ci-pack s (ci-cdr type)) (node "args"))))
-              (move (at s 11) (+ 1 (pos (at s 11))))
-              (let* ((expanded (dl-primary (ce-call s (missing) expander args)))
-                     (resolved (if (ci-ok s) (sf-expand-element-type s expanded) (ci-nil))))
-                (move (at s 11) (- (pos (at s 11)) 1)) resolved))))))
+  (cf-resolve-defined-type s type "recursive stream element type expansion limit"))
 (defun sf-binary? ((type node)) bool
   (let ((name (ci-name (if (ci-pair type) (ci-car type) type))))
     (or (= name "signed-byte") (= name "unsigned-byte") (= name "bit") (= name "integer"))))
@@ -106,6 +97,7 @@
          (existing (ci-opt args 1 "if-exists" (ci-keyword s "new-version")))
          (old (sf-object s path)) (type (sf-expand-element-type s (ci-opt args 1 "element-type" (cr-atom s "character"))))
          (binary (sf-binary? type)) (present (or (found old) (cp-present path))))
+    (when (= dir "input") (cp-trace-work s path))
     (when (= (tag s) "trace") (console "stderr" (cat4 "OPEN " dir " " (cat path "\n"))))
     (cond
       ((not (ci-ok s)) (ci-nil))

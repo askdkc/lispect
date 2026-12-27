@@ -27,7 +27,8 @@
     (when (/= (logand p 15) 0) (die (addr "unaligned CL heap"))) p))
 (defun sb_init () i64
   (when (= (global 176) 0)
-    (save 176 (storage 176))
+    ; Reserve 176..423 for the extended region layout. GC time, links and worker flag follow.
+    (save 176 (storage 448))
     (let* ((size (if (= (sys_getenv (addr "LISPECT_CL_SMALL_HEAP")) 0) 4194304 65536))
            (p (sb_space size)))
       (sb_put 0 p) (sb_put 8 p) (sb_put 16 (+ p size)))) 0)
@@ -153,9 +154,17 @@
                  (save 40 (- (global 40) (field o 24))) (save 32 (- (global 32) 1))
                  (sb_code_free o) (free_object o)))))
     (save 56 (+ 262144 (* 2 (global 40)))) (save 48 (+ 1 (global 48)))))
-(defun collect () i64 (sb_trace true 0) (sb_sweep))
-(defun sb_minor ((request i64)) i64
-  (when (= (sb_trace false request) 1) (sb_sweep)) 0)
+(defun sb_collect ((full bool) (request i64)) i64
+  (let* ((start (sys_clock_gettime_nsec_np 4)))
+    (when (= (sb_trace full request) 1) (sb_sweep))
+    (sb_put 424 (+ (sb_get 424) (- (sys_clock_gettime_nsec_np 4) start)))) 0)
+(defun collect () i64 (sb_collect true 0))
+; START has already flushed output. Sweeping the shared heap just before
+; exit would copy dirty pages into a worker that can no longer use them.
+; The kernel reclaims its private heap and code mappings on process exit.
+(defun sb_exit_collect () i64
+  (unless (and (/= (global 176) 0) (/= (sb_get 440) 0)) (collect)) 0)
+(defun sb_minor ((request i64)) i64 (sb_collect false request))
 (defun sb_allocate ((size i64)) i64
   (sb_init)
   (when (/= (global 120) 0) (collect))

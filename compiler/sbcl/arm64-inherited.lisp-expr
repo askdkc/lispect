@@ -1,0 +1,3 @@
+; Restore parent accessors shadowed by :INCLUDE with identical :CONC-NAME
+; on the original 208-file checkpoint host. See FROB-DD-INCLUSION-STUFF.
+(src/compiler/node.lisp sb-c (defstruct node))

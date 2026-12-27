@@ -559,7 +559,7 @@
   (let ((v (ci-arg args 0)) (n (size args)))
     (cond
       ((= op "lispect::gc")
-       (cond ((or (= n 0) (and (= n 1) (= (ci-kw v) "full"))) (set-at! s 39 (ci-table 511)) (move (at s 40) 0)
+       (cond ((or (= n 0) (and (= n 1) (= (ci-kw v) "full"))) (sn-clear-code-cache s)
               (sb-gc-raw true) (ci-nil))
              ((and (= n 1) (= (ci-kw v) "minor")) (sb-gc-raw false) (ci-nil))
              (else (ci-bad s "GC expects :minor or :full"))))

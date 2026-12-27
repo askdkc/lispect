@@ -568,7 +568,12 @@ test-cl-heap: $(CL_DRIVER) $(CL_HEAP) tests/cl-heap.lisp
 	"$$work/first"; LISPECT_GC_STRESS=1 "$$work/first"
 test-cl-image: cl-image test-cl-heap
 	sh tests/cl-image/restart-fasl.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/retry-adapter.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/retry-source.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/retry-read.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/retry-advance.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/retry-loads.sh "$(abspath $(ARM_OUT))/lispect-cl"
+	sh tests/cl-image/work-session.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/static-capacity.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect" "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/private-depth.sh "$(abspath $(CL_DRIVER))" "$(abspath $(ARM_OUT))/lispect"
 	$(ARM_OUT)/lispect run tests/cl-image.lisp "$(abspath $(ARM_OUT))/lispect-cl"
@@ -891,3 +896,11 @@ test-sbcl-decomposition: $(SBCL_TOOL) cl-image
 	sbcl --noinform --no-sysinit --no-userinit --non-interactive --load "$$probe" > "$$probe.ref"; \
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --step-limit=10000 --require-true "$$probe" > "$$probe.actual"; \
 	cmp "$$probe.ref" "$$probe.actual"
+
+SBCL_ARM64_TREE ?= $(SBCL_WORK)/configured
+SBCL_ARM64_IMAGE ?= $(abspath $(ARM_OUT)/lispect-cl)
+.PHONY: sbcl-arm64-group
+# Use an isolated checkpoint copy. The upstream math journal is writable.
+sbcl-arm64-group:
+	@test -n "$(SBCL_ARM64_PREFIX)" && test -n "$(SBCL_ARM64_END)"
+	sh tools/sbcl-direct.sh "$(SBCL_ARM64_TREE)" "$(SBCL_ARM64_IMAGE)" "$(abspath $(ARM_OUT))/lispect" "$(SBCL_ARM64_PREFIX)" "$(SBCL_ARM64_END)" "$(SBCL_ARM64_MODE)" "$(SBCL_ARM64_RECHECK)"

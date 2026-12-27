@@ -1,0 +1,16 @@
+; sb-c::summarize-compilation-unit pprint-logical-block@1303
+(src/compiler/main.lisp sb-c summarize-compilation-unit)
+; sb-c::compile-component pprint-logical-block@1589
+(src/compiler/main.lisp sb-c compile-component)
+; sb-c::print-nodes pprint-logical-block@2984
+(src/compiler/debug.lisp sb-c print-nodes)
+; sb-c::print-operands pprint-logical-block@3038
+(src/compiler/debug.lisp sb-c print-operands)
+; sb-c::print-vop pprint-logical-block@3105
+(src/compiler/debug.lisp sb-c print-vop)
+; sb-c::print-ir2-block pprint-logical-block@3159
+(src/compiler/debug.lisp sb-c print-ir2-block)
+; sb-c::print-ir2-blocks pprint-logical-block@3187
+(src/compiler/debug.lisp sb-c print-ir2-blocks)
+; sb-kernel::%printing-defmacro-lambda-list-bind-error pprint-logical-block@106 pprint-logical-block@107
+(src/code/parse-defmacro-errors.lisp sb-kernel %printing-defmacro-lambda-list-bind-error)

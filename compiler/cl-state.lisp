@@ -88,20 +88,19 @@
   (move (at s 6) (+ (pos (at s 6)) 1)) (ci-sym name (cat "#" (get s 6)) ""))
 (defun ci-global ((s node) (name str) (v node)) node (ci-put (at s 0) name v))
 (defun ci-env ((env node) (key str) (v node)) node (two key (sb-cell-raw v) env))
+(defun ci-frame ((env node) (key str) (macros bool)) node
+  (if (or (= (size env) 0) (= (tag env) key)
+          (and macros (= (tag env) (cat "symbol-macro:" key))))
+    env (ci-frame (at env 1) key macros)))
 (defun ci-local ((env node) (key str)) node
-  (cond ((= (size env) 0) env) ((= (tag env) key) (at env 0))
-        (else (ci-local (at env 1) key))))
- ; Lexical symbol macros compete with lexical variables at the same
-; scope boundary. Global and dynamic values cannot shadow a nearer macro.
+  (let ((frame (ci-frame env key false)))
+    (if (= (size frame) 0) frame (at frame 0))))
+; The nearest lexical variable shadows outer symbol macros, and vice versa.
 (defun ci-symbol-macro-cell ((s node) (env node) (key str)) node
-  (let ((cur (dl-box env)) (macro-key (cat "symbol-macro:" key)) (answer (dl-box (missing))) (done (node "")))
-    (while (and (> (size (dl-load cur)) 0) (not (found done)))
-      (let ((frame (dl-load cur)))
-        (cond ((= (tag frame) key) (set-tag! done "yes"))
-              ((= (tag frame) macro-key) (dl-store answer (at frame 0)) (set-tag! done "yes"))
-              (else (dl-store cur (at frame 1)) (progn0)))))
-    (if (or (found done) (found (ci-local (at s 4) key))) (dl-load answer)
-      (ci-get (at s 21) macro-key))))
+  (let ((frame (ci-frame env key true)))
+    (cond ((> (size frame) 0) (if (= (tag frame) key) (missing) (at frame 0)))
+          ((found (ci-local (at s 4) key)) (missing))
+          (else (ci-get (at s 21) (cat "symbol-macro:" key))))))
 (defun ci-define-symbol-macro ((s node) (sym node) (expansion node)) node
   (let ((key (ci-key sym)))
     (if (or (/= (tag sym) "sym") (ci-keyword? sym)
@@ -602,6 +601,9 @@
     (put s "") ; 49 optional trusted build directory
     (push! s (missing)) ; 50 active compilation unit
     (put s "") ; 51 optional retry point before a disk source read
+    (push! s (missing)) ; 52 reserved for image entry metadata
+    (push! s (missing)) ; 53 rolling LOAD checkpoint
+    (push! s (iv-num 0)) ; 54 code emissions
     (let ((cl (ci-new-pkg s "common-lisp")) (user (ci-new-pkg s "common-lisp-user")))
       (ci-new-pkg s "keyword") (ci-put (at s 3) "cl" cl) (ci-put (at s 3) "cl-user" user)
       (push! (at user 2) cl)
