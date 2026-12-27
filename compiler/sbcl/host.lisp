@@ -290,6 +290,14 @@
 
 ; A macro function accepts the whole form and the expansion environment.
 ; An ordinary DEFMACRO takes the destructured tail instead.
+(defun sh-expand-compiled ((s node) (env node) (macro node) (args node) (form node)) node
+  (let* ((saved (at s 23))
+         (expanded (progn (set-at! s 23 env) (sx-run-whole s macro args form))))
+    (set-at! s 23 saved) expanded))
+(defun sh-compiler-macro-key ((name node)) str
+  (cat "define-compiler-macro:" (sx-name name)))
+(defun sh-compiler-macro-arguments ((s node) (form node)) node
+  (ci-cdr (if (ci-eql (ci-car form) (ci-cl-symbol s "funcall")) (ci-cdr form) form)))
 (defun sh-expand ((s node) (env node) (macro node) (form node)) node
   (cond ((or (= (tag macro) "package-iterator") (= (tag macro) "hash-iterator"))
          (if (ci-null (ci-cdr form))
@@ -298,10 +306,8 @@
                      (ci-two (ci-cl-symbol s "quote") macro)))
            (ci-bad s "iterator arguments")))
         ((= (tag macro) "macro-hook")
-         (ce-call s env (at macro 0) (two "args" form (one "environment" env))))
-        (else (let* ((saved (at s 23))
-           (expanded (progn (set-at! s 23 env) (sx-run-whole s macro (ci-pack s (ci-cdr form)) form))))
-      (set-at! s 23 saved) expanded))))
+         (ce-call s env (at macro 0) (two "args" form (ce-expansion-environment env))))
+        (else (sh-expand-compiled s env macro (ci-pack s (ci-cdr form)) form))))
 (defun sh-standard-macro? ((op str)) bool
   (ci-has " lambda assert declaim defclass defgeneric defmethod defstruct define-condition define-compiler-macro deftype define-method-combination define-setf-expander defsetf destructuring-bind with-compilation-unit with-standard-io-syntax with-input-from-string with-output-to-string pprint-logical-block with-open-file restart-case handler-case handler-bind ignore-errors time prog prog* defun defmacro defvar defparameter defconstant define-symbol-macro when unless and or cond check-type case ecase ccase typecase etypecase ctypecase return prog1 prog2 incf decf push pop pushnew setf psetf psetq remf rotatef shiftf with-package-iterator with-hash-table-iterator defpackage do-symbols do-external-symbols do-all-symbols dolist dotimes loop multiple-value-bind multiple-value-list multiple-value-prog1 multiple-value-setq nth-value " op))
 (defun sh-macro ((s node) (env node) (sym node)) node
@@ -315,6 +321,9 @@
   (let* ((m (at f 0)) (form (ci-arg args 0)) (e (ci-arg args 1)) (key (tag m))
          (a (ci-first form 1)) (rest (ci-cdr (ci-cdr form))))
     (cond ((or (/= (size args) 2) (not (ci-pair form))) (ci-bad s "macro expander arguments"))
+          ((and (= key "compiled") (> (size f) 1) (= (tag (at f 1)) "compiler-macro"))
+           (sh-expand-compiled s (if (= (tag e) "environment") (at e 0) (missing)) m
+                               (ci-pack s (sh-compiler-macro-arguments s form)) form))
           ((or (= key "compiled") (= key "package-iterator") (= key "hash-iterator")) (sh-expand s (if (= (tag e) "environment") (at e 0) (missing)) m form))
           ((= key "lambda") (ci-two (ci-cl-symbol s "function") form))
           ((or (= key "when") (= key "unless"))
@@ -330,7 +339,7 @@
         ((ci-pair form)
          (let ((f (sh-macro s env (ci-car form))))
            (if (ci-null f) (two "values" form (ci-nil))
-             (two "values" (dl-primary (ce-call s env f (two "args" form (one "environment" env)))) (ci-yes)))))
+             (two "values" (dl-primary (ce-call s env f (two "args" form (ce-expansion-environment env)))) (ci-yes)))))
         (else (two "values" form (ci-nil)))))
 (defun sh-macroexpand ((s node) (env node) (x node) (once bool)) node
   (let ((cur (dl-box x)) (expanded (node "nil")) (done (node "")) (depth (iv-num 0)))

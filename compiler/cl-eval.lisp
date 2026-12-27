@@ -87,13 +87,15 @@
         (else (ce-let-bind s env (ci-key pattern) value specials))))
  ; &ENVIRONMENT is bound before any default initializer, even if the
 ; lambda-list marker occurs after that initializer.
+(defun ce-expansion-environment ((env node)) node
+  (if (found env) (one "environment" env) (ci-nil)))
 (defun ce-macro-environment ((s node) (env node) (params node) (specials node)) node
   (let ((p (dl-box params)) (scope (dl-box env)) (done (node "")))
     (while (and (ci-more p) (not (found done)) (ci-ok s))
       (let ((spec (ci-pop p)))
         (when (= (ci-name spec) "&environment")
           (let ((var (ci-pop p)))
-            (dl-store scope (ce-let-bind s env (ci-key var) (one "environment" (at s 23)) specials))
+            (dl-store scope (ce-let-bind s env (ci-key var) (ce-expansion-environment (at s 23)) specials))
             (progn0)) (set-tag! done "yes"))))
     (at scope 0)))
 (defun ce-scope-special ((s node) (env node) (ps node) (vs node) (whole node) (specials node)) node

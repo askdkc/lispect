@@ -1416,6 +1416,26 @@
                         ((= op "array-dimensions") (dl-suffix shape 0))
                         ((ca-subscript? index (iv-num (size shape))) (at shape (pos index)))
                         (else (ca-index-error s op index (size shape)))))))))
+(defun cf-compiler-macro-call ((s node) (op str) (args node)) node
+  (let* ((setter (= op "setf:compiler-macro-function")) (required (if setter 2 1))
+         (name (ci-arg args (- required 1))) (lex (ci-arg args required))
+         (value (ci-arg args 0)) (n (size args)))
+    (cond ((or (< n required) (> n (+ 1 required))) (ci-bad s op))
+          ((not (or (dl-kind name "symbolp") (se-simple-writer? name))) (ci-type-error s op))
+          ((not (or (ci-null lex) (= (tag lex) "environment"))) (ci-type-error s op))
+          (setter
+            (cond ((not (ci-null lex)) (ci-error s "error" "non-null compiler macro environment"))
+                  ((sx-special? name) (ci-error s "error" "compiler macro on special operator"))
+                  ((not (or (ci-null value) (cf-type s value (node "function")))) (ci-type-error s op))
+                  (else
+                    (ci-put (at s 21) (sh-compiler-macro-key name) (if (ci-null value) (missing) value))
+                    value)))
+          (else
+            (let* ((env (if (= (tag lex) "environment") (at lex 0) (missing)))
+                   (key (sx-name name)) (fn (ci-get (at s 21) (sh-compiler-macro-key name))))
+              (if (or (not (found fn)) (found (ci-local env (cat "f:" key)))
+                      (found (ci-local env (cat "m:" key))))
+                (ci-nil) fn))))))
 (defun cf-call ((s node) (env node) (op str) (args node)) node
   (cf-call-named s env op args (missing)))
 (defun cf-call-named ((s node) (env node) (op str) (args node) (name node)) node
@@ -1583,8 +1603,8 @@
       ((= op "make-string-output-stream") (one "output-stream" (node "")))
       ((= family "class") (cg-op s op args x y))
       ((= family "methods") (cg-method-op s op args))
-      ((= op "compiler-macro-function") (let ((f (ci-get (at s 21) (cat "define-compiler-macro:" (ci-key x)))))
-                                            (if (found f) f (ci-nil))))
+      ((or (= op "compiler-macro-function") (= op "setf:compiler-macro-function"))
+       (cf-compiler-macro-call s op args))
       ((or (= op "prin1-to-string") (= op "princ-to-string")) (dl-text (ci-print-value s x (= op "prin1-to-string") 0)))
       ((= op "upgraded-complex-part-type") (cf-upgraded-complex-part-type s args))
       ((= op "upgraded-array-element-type") (if (or (< n 1) (> n 2)) (ci-bad s op) (ca-element-form s (ca-element-kind s x))))
@@ -1743,6 +1763,7 @@
   (each (read-all names) (lambda ((n node)) unit (ci-put (at s 18) (tag n) (node family)) (progn0))))
 (defun cf-init ((s node)) unit
   (sx-install s)
+  (ci-put (at s 1) "setf:compiler-macro-function" (one "builtin" (node "setf:compiler-macro-function")))
   (cn-init s)
   (sf-install-octets s)
   (sp-install-character-ops s)
