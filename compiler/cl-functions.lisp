@@ -5,7 +5,7 @@
            (cq-typed s v name args))
           ((ci-has " integer rational real float short-float single-float double-float long-float " name)
            (st-interval? v name args))
-          ((= name "complex") (st-complex? v args))
+          ((= name "complex") (cf-complex-typep s v args))
           ((= name "mod") (and (dl-number? v) (not (dl-neg? (tag v))) (dl-number? (ci-car args))
                                (ci-null (ci-cdr args)) (< (dl-cmp v (ci-car args)) 0)))
           ((or (= name "unsigned-byte") (= name "signed-byte"))
@@ -1324,18 +1324,32 @@
                 (cf-nonempty-component-interval? (ci-first x 1) (ci-first x 2)))
            (cf-complex-part-kind (ci-car x)))
           (else ""))))
+(defun cf-complex-typep ((s node) (v node) (args node)) bool
+  (and (= (tag v) "complex") (ci-null (ci-cdr args))
+       (if (or (ci-null args) (= (ci-key (ci-car args)) "*")) true
+         (let ((resolved (cf-resolve-defined-type s (ci-car args) "recursive complex part type expansion")))
+           (and (ci-ok s) (st-complex? v (ci-one resolved)))))))
+(defun cf-complex-resolved-part-kind ((s node) (type node)) str
+  (let ((resolved (cf-resolve-defined-type s type "recursive complex part type expansion")))
+    (if (ci-ok s) (cf-complex-part-kind resolved) "")))
+(defun cf-complex-resolved-restricted-kind ((s node) (x node)) str
+  (if (and (ci-pair x) (= (ci-key (ci-car x)) "complex") (ci-pair (ci-cdr x)) (ci-null (ci-cdr (ci-cdr x))))
+    (cf-complex-resolved-part-kind s (ci-first x 1)) ""))
 (defun cf-complex-restricted-kind ((x node)) str
   (if (and (ci-pair x) (= (ci-key (ci-car x)) "complex") (ci-pair (ci-cdr x)) (ci-null (ci-cdr (ci-cdr x))))
     (cf-complex-part-kind (ci-first x 1)) ""))
 (defun cf-complex-kind-subset? ((a str) (b str)) bool
   (or (= a b) (= b "real") (and (= b "float") (ci-has " single-float double-float " a))))
 (defun cf-upgraded-complex-part-type ((s node) (args node)) node
-  (let* ((n (size args)) (x (ci-arg args 0)) (kind (cf-complex-part-kind x)))
-    (cond ((or (< n 1) (> n 2)) (ci-bad s "upgraded-complex-part-type"))
-          ((ci-null x) x)
-          ((/= kind "") (ci-cl-symbol s kind))
-          ((ci-has " t character complex number symbol string cons list " (ci-key x)) (ci-type-error s "upgraded-complex-part-type"))
-          (else (ci-unsupported s "unrecognized complex part type")))))
+  (let ((n (size args)))
+    (if (or (< n 1) (> n 2)) (ci-bad s "upgraded-complex-part-type")
+      (let* ((x (cf-resolve-defined-type s (ci-arg args 0) "recursive complex part type expansion"))
+             (kind (cf-complex-part-kind x)))
+        (cond ((not (ci-ok s)) (missing))
+              ((ci-null x) x)
+              ((/= kind "") (ci-cl-symbol s kind))
+              ((ci-has " t character complex number symbol string cons list " (ci-key x)) (ci-type-error s "upgraded-complex-part-type"))
+              (else (ci-unsupported s "unrecognized complex part type")))))))
 ; For an ordinary named DEFSTRUCT family, all/none are proven inclusion or
 ; disjointness. "some" is a known proper overlap; unsupported predicates
 ; remain unknown. This is sufficient for SBCL's portable INSTANCE type
@@ -1385,7 +1399,7 @@
 (defun cf-subtypep ((s node) (args node)) node
   (let* ((x (ci-arg args 0)) (y (ci-arg args 1)) (a (ci-name x)) (b (ci-name y))
          (named (and (dl-kind x "symbolp") (dl-kind y "symbolp")))
-         (cx (cf-complex-restricted-kind x)) (cy (cf-complex-restricted-kind y)))
+         (cx (cf-complex-resolved-restricted-kind s x)) (cy (cf-complex-resolved-restricted-kind s y)))
     (cond
       ((or (< (size args) 2) (> (size args) 3)) (ci-bad s "subtypep"))
       ((or (ci-eql x y) (ci-null x) (= (tag y) "t")
