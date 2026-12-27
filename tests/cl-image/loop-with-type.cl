@@ -15,4 +15,12 @@
 (assert (= (loop with x of-type fixnum repeat 0 finally (return x)) 0))
 (assert (eql (loop with x of-type double-float repeat 0 finally (return x)) 0d0))
 (assert (equal (loop with (a b) = '(4 5) repeat 0 finally (return (list a b))) '(4 5)))
+(assert (eql (loop repeat 0 when nil sum 1 of-type short-float) 0.0))
+(assert (eql (loop repeat 0 sum 1 of-type (complex double-float)) #c(0d0 0d0)))
+(assert (eql (loop for x in '(1 2 3)
+                   if (oddp x) sum x into total of-type double-float
+                   else count x into total of-type double-float
+                   finally (return total))
+             5d0))
+(assert (= (loop for x in '(5 -1 9) minimizing x of-type integer) -1))
 t

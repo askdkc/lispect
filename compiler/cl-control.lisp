@@ -509,6 +509,14 @@
 (defun co-iteration-scope ((s node) (env node) (key str) (value node) (specials node)) node
   (ce-special-scope (ce-let-bind s env key value specials) specials))
 (defun co-peek ((p node)) str (ci-name (ci-car (at p 0))))
+; A LOOP type is syntax, not a form to evaluate.
+(defun co-optional-type ((s node) (p node) (clause str)) node
+  (let ((name (co-peek p)))
+    (cond ((= name "of-type") (ci-pop p)
+           (if (ci-more p) (ci-pop p) (ci-bad s (cat "missing LOOP type for " clause))))
+          ((ci-has " t bit fixnum bignum signed-byte unsigned-byte integer ratio rational real float short-float single-float double-float long-float complex number symbol list character string vector " name)
+           (ci-pop p))
+          (else (missing)))))
 ; A DO/DOING clause owns every consecutive compound form. The next
 ; non-compound token belongs to the surrounding LOOP grammar.
 (defun co-do-forms ((p node) (first node)) node
@@ -537,14 +545,6 @@
       (ci-pop p) (push! act (co-branch-actions s p)) (progn0))
     (when (and (ci-ok s) (= (co-peek p) "end")) (ci-pop p) (progn0))
     act))
-(defun co-numeric-accumulator? ((a node)) bool
-  (let ((op (tag a)))
-    (cond ((= op "branch-actions")
-           (fold (i 0 (size a)) (yes false) (or yes (co-numeric-accumulator? (at a i)))))
-          ((co-conditional-action? op)
-           (or (co-numeric-accumulator? (at a 1))
-               (and (= (size a) 3) (co-numeric-accumulator? (at a 2)))))
-          (else (or (begins op "sum") (begins op "count"))))))
 (defun co-action-core ((s node) (p node)) node
   (let* ((op (ci-name (ci-pop p))) (form (ci-pop p)))
     (cond
@@ -552,6 +552,8 @@
        (co-conditional-action s p op form))
       ((or (= op "do") (= op "doing"))
        (one "do-body" (co-do-forms p form)))
+      ((= op "minimizing") (one "minimize" form))
+      ((= op "maximizing") (one "maximize" form))
       ((ci-has " collect collecting sum summing count counting append appending nconc nconcing while until return always never thereis minimize maximize " op)
        (one op form))
       (else (ci-unsupported s (cat "loop action " op))))))
@@ -562,27 +564,42 @@
         ((or (= op "minimize") (= op "maximize")) "extreme")
         (else "")))
 (defun co-action ((s node) (p node)) node
-  (let ((a (co-action-core s p)))
-    (if (and (ci-ok s) (= (co-peek p) "into"))
-      (let ((kind (co-accumulator-kind (tag a))))
-        (ci-pop p)
-        (let ((target (ci-pop p)))
-          (if (or (= kind "") (/= (tag target) "sym") (ci-keyword? target))
-            (ci-bad s "invalid LOOP INTO")
-            (two "into" a target))))
-      a)))
-; Register shared accumulators before iteration, including unvisited branches.
-(defun co-collector-state ((kind str)) node
-  (two kind (node "args") (if (= kind "number") (iv-num 0) (ci-nil))))
-(defun co-register-collectors ((s node) (scope node) (names node) (states node) (a node)) unit
+  (let* ((a (co-action-core s p)) (op (tag a)) (kind (co-accumulator-kind op))
+         (target (if (and (ci-ok s) (= (co-peek p) "into"))
+                     (progn (ci-pop p) (ci-pop p)) (missing))))
+    (if (and (found target) (or (= kind "") (/= (tag target) "sym") (ci-keyword? target)))
+      (ci-bad s "invalid LOOP INTO")
+      (progn
+        (when (and (ci-ok s) (or (= kind "number") (= kind "extreme")))
+          (let ((type (co-optional-type s p op)))
+            (when (found type) (push! a type))))
+        (if (found target) (two "into" a target) a)))))
+; SUM and COUNT start with an additive identity of the declared float format.
+; Unrestricted COMPLEX starts at exact zero so addition preserves exact parts.
+(defun co-accumulator-zero ((s node) (action node)) node
+  (let ((zero (iv-num 0)) (type (if (> (size action) 1) (at action 1) (missing))))
+    (if (or (not (found type)) (ci-null type)) zero
+      (let* ((parts (cf-complex-restricted-kind type))
+             (scalar (if (= parts "") type (node parts)))
+             (kind (cond
+                     ((dl-truth (dl-primary (cf-subtypep s (two "args" scalar (node "double-float"))))) "double")
+                     ((dl-truth (dl-primary (cf-subtypep s (two "args" scalar (node "float"))))) "single")
+                     (else ""))))
+        (if (= kind "") zero
+          (let ((value (dl-to-float zero kind)))
+            (if (= parts "") value (dl-complex value value))))))))
+; Register accumulators before iteration, including unvisited branches.
+(defun co-register-collectors ((s node) (scope node) (names node) (states node) (state node) (a node)) unit
   (let ((op (tag a)))
     (cond ((= op "branch-actions")
-           (each a (lambda ((part node)) unit (co-register-collectors s scope names states part))))
+           (each a (lambda ((part node)) unit
+             (when (ci-ok s) (co-register-collectors s scope names states state part)))))
           ((co-conditional-action? op)
-           (co-register-collectors s scope names states (at a 1))
-           (when (= (size a) 3) (co-register-collectors s scope names states (at a 2))))
+           (co-register-collectors s scope names states state (at a 1))
+           (when (and (ci-ok s) (= (size a) 3))
+             (co-register-collectors s scope names states state (at a 2))))
           ((= op "into")
-           (let* ((target (at a 1)) (key (ci-key target)) (kind (co-accumulator-kind (tag (at a 0))))
+           (let* ((action (at a 0)) (key (ci-key (at a 1))) (kind (co-accumulator-kind (tag action)))
                   (prior (lookup states key)))
              (cond ((found prior)
                     (let ((sub (at prior 0)))
@@ -590,11 +607,15 @@
                         (push! a sub))))
                    ((found (lookup names key)) (ci-bad s "repeated LOOP accumulator variable") (progn0))
                    (else
-                    (let ((sub (co-collector-state kind)))
+                    (let* ((initial (if (= kind "number") (co-accumulator-zero s action) (ci-nil)))
+                           (sub (two kind (node "args") initial)))
                       (push! states (one key sub))
                       (put names key)
-                      (dl-store scope (ci-env (at scope 0) key (at sub 1)))
+                      (dl-store scope (ci-env (at scope 0) key initial))
                       (push! a sub))))))
+          ((= (co-accumulator-kind op) "number")
+           (unless (dl-numeric? (at state 1))
+             (set-at! state 1 (co-accumulator-zero s a))))
           (else (progn0)))))
  ; Parse the arithmetic clauses in source order; evaluation order is
  ; independent of their keyword order. Keep one driver representation.
@@ -792,13 +813,6 @@
 ; SBCL src/code/loop.lisp LOOP-OPTIONAL-TYPE and LOOP-DO-WITH.
 ; The type form is syntax, not an initializer. WITH ... AND evaluates
 ; the initializers in the same incoming scope; separate WITHs are sequential.
-(defun co-with-type ((s node) (p node)) node
-  (let ((name (co-peek p)))
-    (cond ((= name "of-type") (ci-pop p)
-           (if (ci-more p) (ci-pop p) (ci-bad s "missing LOOP WITH type")))
-          ((ci-has " t fixnum integer float single-float double-float real number symbol list character string vector " name)
-           (ci-pop p))
-          (else (missing)))))
 (defun co-with-default ((s node) (type node)) node
   (cond ((or (not (found type)) (ci-null type)) (ci-nil))
         ((cf-type s (ci-nil) type) (ci-nil))
@@ -814,7 +828,7 @@
     (while (and (ci-ok s) (found more))
       (let ((var (ci-pop p)))
         (co-loop-variable s names var 0)
-        (let* ((type (co-with-type s p))
+        (let* ((type (co-optional-type s p "WITH"))
                (v (if (= (co-peek p) "=")
                     (progn (ci-pop p) (ce-one s env (ci-pop p)))
                     (co-with-default s type))))
@@ -845,11 +859,10 @@
           (else
             (let ((a (co-action s p)))
               (when (or (= op "never") (= op "always")) (set-at! state 1 (ci-yes)))
-              (when (co-numeric-accumulator? a) (set-at! state 1 (iv-num 0)))
               (push! actions a))))))
     (let ((states (node "")))
       (each actions (lambda ((a node)) unit
-        (when (ci-ok s) (co-register-collectors s e names states a)))))
+        (when (ci-ok s) (co-register-collectors s e names states state a)))))
     (if (and (ci-null (at label 0)) (ci-null (at finish 0)) (= (pos limit) -1)
              (co-hash-pair-collect? s (at e 0) drivers actions))
       (co-hash-pair-collect s (at drivers 0))
