@@ -7242,13 +7242,22 @@
     (put parts "Answer the question in its original language. Check that parentheses balance. Respond with (answer ...), no code fences.")
     (cat (join parts "\n") "\n")))
 
-(defun reason-generate ((cmd node) (prompt str)) str
-  (let ((r (run-process cmd prompt)))
-    (require (not (or (= (tag r) "127") (= (tag r) "126")))
-             (cat "E_MODEL: cannot run timeout or " (get cmd 1)))
-    (require (= (tag r) "0")
-      (cat4 "E_MODEL: " (get cmd 1) " failed, exit " (tag r)))
-    (require (<= (bytes (get r 0)) 65536) "E_MODEL: response exceeds 64 KiB")
+(defun reason-history-json ((prover str) (history node) (ok bool) (failure str)) str
+  (cat4 (cat3 "{\"prover\":\"" prover "\",\"scope\":\"listed_formulas\",\"task_completion_checked\":false,\"ok\":")
+        (if ok "true" "false")
+        (if (= failure "") ""
+          (cat4 ",\"failed_round\":" (decimal (size history)) ",\"error\":" (dialect-literal failure)))
+        (cat3 ",\"rounds\":[" (join history ",") "]}")))
+(defun reason-generate ((cmd node) (prompt str) (prover str) (history node) (json bool)) str
+  (let* ((r (run-process cmd prompt))
+         (failure (cond
+           ((or (= (tag r) "127") (= (tag r) "126")) (cat "E_MODEL: cannot run timeout or " (get cmd 1)))
+           ((/= (tag r) "0") (cat4 "E_MODEL: " (get cmd 1) " failed, exit " (tag r)))
+           ((> (bytes (get r 0)) 65536) "E_MODEL: response exceeds 64 KiB")
+           (else ""))))
+    (when (/= failure "")
+      (when json (print (reason-history-json prover history false failure)))
+      (error failure))
     (reason-response (get r 0))))
 (defun reason-response ((raw str)) str
   ; Small models sometimes repeat the final delimiter. Remove only one
@@ -7262,7 +7271,8 @@
   (let ((draft (node "")) (feedback (node "")) (history (node "")) (last (node "")))
     (unless json (console "stderr" "Checking listed formulas only. Review the text for omissions and mismatches.\n"))
     (fold (i 0 (+ loops 1)) (k 0)
-      (set-tag! draft (reason-generate cmd (reason-prompt question (tag draft) (tag feedback) i)))
+      (set-tag! draft (reason-generate cmd (reason-prompt question (tag draft) (tag feedback) i)
+                                       prover history json))
       (let ((report (reason-review (tag draft) prover (node ""))))
         (set-tag! feedback (reason-feedback (at report 1)))
         (set-tag! last (tag report))
@@ -7273,8 +7283,7 @@
             (when (and (= i loops) (/= (tag report) "invalid")) (print (get report 0)))))
         0))
     (when json
-      (print (cat4 (cat3 "{\"prover\":\"" prover "\",\"scope\":\"listed_formulas\",\"task_completion_checked\":false,\"ok\":") (if (= (tag last) "proved") "true" "false")
-                   ",\"rounds\":[" (cat (join history ",") "]}"))))
+      (print (reason-history-json prover history (= (tag last) "proved") "")))
     (require (/= (tag last) "invalid") "E_MODEL: invalid final response")
     (require (= (tag last) "proved") "E_PROOF: final answer has unverified claims")))
 

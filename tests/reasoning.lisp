@@ -157,6 +157,29 @@
   (t-fail (t-isolated "reasoning --model m --prover fake q") "E_USAGE")
   (t-fail (t-isolated "reasoning --model m --model-command model q") "E_USAGE")
   (t-fail (t-isolated "reasoning --model-command missing q") "E_MODEL")
+  (t-section "model failures retain completed rounds only")
+  (let ((r (t-isolated "--json reasoning --model-command missing q")))
+    (t-fail r "E_MODEL")
+    (t-has (get r 0) "\"failed_round\":0")
+    (t-has (get r 0) "\"rounds\":[]"))
+  (t-reason-exe "model" "
+    case $(/bin/cat) in
+      *'Revision 1'*) echo partial-output; exit 124 ;;
+      *) echo '(answer \"four\" (= (+ 2 2) 4) (premise \"sum\" (= (+ 2 2) 4)))' ;;
+    esac")
+  (let* ((r (t-isolated "--json reasoning --model-command model q")) (out (get r 0)))
+    (t-fail r "E_MODEL")
+    (t-has out "\"ok\":false")
+    (t-has out "\"failed_round\":1")
+    (t-has out "\"error\":\"E_MODEL: model failed, exit 124\"")
+    (t-equal (decimal (t-count out "\"round\":")) "1")
+    (t-has out "\"round\":0,\"answer\":\"four\",\"status\":\"proved\"")
+    (assert (not (repl-contains out "partial-output"))))
+  (t-reason-exe "model" "/bin/cat >/dev/null; printf '%65537s' x")
+  (let ((r (t-isolated "--json reasoning --model-command model q")))
+    (t-fail r "E_MODEL")
+    (t-has (get r 0) "response exceeds 64 KiB")
+    (t-has (get r 0) "\"rounds\":[]"))
   (t-section "malformed drafts, unsupported input and unverified revisions")
   (t-reason-exe "model" "
     case $(/bin/cat) in

@@ -152,6 +152,13 @@ checks the final response. There are N+1 program invocations. These options
 manage rounds automatically and cannot be combined with `--round`.
 JSON mode includes all rounds and `ok` reflects the final round.
 
+If the model command fails or its response exceeds 64 KiB, the CLI exits
+with status 1. Read JSON from stdout even on failure. It includes `ok: false`,
+the zero-based `failed_round`, an `error` message and all completed `rounds`.
+For example, if the first revision times out, `failed_round` is 1 and
+`rounds[0]` still contains the draft and its checks. The failed command's
+partial output is excluded. Diagnostics also go to stderr.
+
 Small models can switch languages, produce an unbalanced expression or
 omit the premise list. Lispect tolerates one extra closing parenthesis
 at the end of an otherwise valid expression. If the last round reports
