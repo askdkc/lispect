@@ -424,12 +424,13 @@ CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c
+CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
 	cd "$(EMACS_SOURCE)/src" && shasum -a 256 -c "$(CURDIR)/bench/emacs/core/source.sha256"
 	mkdir -p "$(CORE_GEN)"
+	"$(CORE_TOOL)" font-lock "$(EMACS_SOURCE)/lisp/font-lock.el" > "$(CORE_GEN)/font-lock.el"
 	"$(CORE_TOOL)" translate "$(EMACS_SOURCE)/src" "$$(xcrun --show-sdk-path)/System/Library/Frameworks/AppKit.framework/Headers" > "$(CORE_GEN)/core.lisp"
 	"$(CORE_TOOL)" header "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/lispect-core.h"
 	"$(CORE_TOOL)" assembly "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/core.s"
@@ -493,10 +494,16 @@ build-emacs-core: test-emacs-core
 	  --prefix="$$work/prefix" CFLAGS=-O2 > ../configure.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) > ../build.log 2>&1; $(MAKE) install > ../install.log 2>&1; \
 	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
+	cp "$$work/generated/font-lock.el" lisp/font-lock.el; \
 	for f in $(CORE_FILES) lispect-core.h; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	$(MAKE) -C src -W pdumper.c -W alloc.c -j2 CFLAGS="-O2 -flto=thin" alloc.o pdumper.o > ../mark-build.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
 	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \
+	cp lisp/font-lock.elc "$$work/Lispect.app/Contents/Resources/lisp/"; \
+	gzip -nc lisp/font-lock.el > "$$work/Lispect.app/Contents/Resources/lisp/font-lock.el.gz"; \
+	for eln in native-lisp/*/preloaded/font-lock-????????-????????.eln; do \
+	  cp "$$eln" "$$work/Lispect.app/Contents/Frameworks/$$eln"; \
+	done; \
 	cp src/emacs "$$work/Lispect.app/Contents/MacOS/Emacs"; \
 	cp src/emacs.pdmp "$$work/Lispect.app/Contents/MacOS/libexec/Emacs.pdmp"; \
 	for v in Standard Lispect; do \
@@ -509,6 +516,7 @@ check-emacs-apps:
 	for app in Standard Lispect; do \
 	  exe="$(CORE_WORK)/$$app.app/Contents/MacOS/Emacs"; \
 	  "$$exe" -Q --batch -l bench/emacs/core/heap.el; \
+	  "$$exe" -Q --batch -l bench/emacs/core/font-lock-check.el; \
 	  "$$exe" -Q --batch -l bench/emacs/core/stress.el; \
 	  "$$exe" -Q --batch -l bench/emacs/core/buffer.el > "$(CORE_WORK)/$$app.buffer"; \
 	  "$$exe" -Q --batch -l bench/emacs/core/ert.el > "$(CORE_WORK)/$$app.ert" 2>&1; \

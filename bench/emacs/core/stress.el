@@ -42,3 +42,16 @@
   (cl-loop for i from offset below (length lc-roots) by 48
            do (cl-assert (equal (aref lc-roots i) (list (vector i) (number-to-string i))))))
 (princ "GC graph checks passed\n")
+
+;; Every possible first heap reference around the short-vector threshold
+;; and the last-marked ring wrap. Keep it reachable only through the vector.
+(let (roots)
+  (dolist (n '(15 16 17 19 20 31 32 33 63 64 65 511 512 513))
+    (dotimes (i n)
+      (let ((v (make-vector n most-negative-fixnum)))
+        (aset v i (list n i (number-to-string i)))
+        (push (cons i v) roots))))
+  (garbage-collect)
+  (dolist (entry roots)
+    (let ((v (cdr entry)) (i (car entry)))
+      (cl-assert (equal (aref v i) (list (length v) i (number-to-string i)))))))

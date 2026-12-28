@@ -131,7 +131,7 @@
     (hp-action ops "pop-one" "obj = e->u.value; --mark_stk.sp;")
     (hp-action ops "skip"
 "if (e->n < 0 || !e->u.values) emacs_abort ();
-if (e->n >= 64 && (e->n & 3) == 0
+if (e->n >= 16 && FIXNUMP (e->u.values[0])
     && lp_fixnums (XLI (e->u.values[0]), XLI (e->u.values[1]),
                    XLI (e->u.values[2]), XLI (e->u.values[3])))
   lp_skip_immediates (e);")

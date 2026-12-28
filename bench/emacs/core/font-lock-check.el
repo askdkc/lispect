@@ -1,0 +1,16 @@
+;;; font-lock-check.el --- Check ordinary and anchored keyword paths -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(require 'font-lock)
+(defun lp-highlight-check (rules)
+  (with-temp-buffer
+    (insert "price total\n")
+    (let ((font-lock-keywords (list t nil rules))
+          (font-lock-multiline nil))
+      (font-lock-fontify-keywords-region (point-min) (point-max))
+      (cl-assert (eq (get-text-property 7 'face) 'font-lock-keyword-face))
+      (let ((before (nth 2 (memory-use-counts))))
+        (dotimes (_ 1000)
+          (font-lock-fontify-keywords-region (point-min) (point-max)))
+        (princ (format "%d vector cells\n" (- (nth 2 (memory-use-counts)) before)))))))
+(lp-highlight-check '("total" (0 font-lock-keyword-face)))
+(lp-highlight-check '("price" ("total" nil nil (0 font-lock-keyword-face))))

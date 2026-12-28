@@ -1,9 +1,10 @@
 # Emacs core on Apple silicon
 
 This experiment compares two Cocoa applications built from the supplied
-GNU Emacs 31.1.90 tree. Both use the same preloaded Emacs Lisp, including
-the original native-compiled commands. It measures changes to the C and
-Objective-C paths in isolation. The [ELN experiment](../native/README.md)
+GNU Emacs 31.1.90 tree. The candidate rebuilds the preloaded Font Lock
+library with a lazy marker alongside the C and Objective-C changes.
+See the [redisplay comparison](redraw.md), [PHP follow-up](php-tail.md)
+and [daily workloads](daily.md). The [ELN experiment](../native/README.md)
 measures a separate change and its speedups cannot simply be added to these.
 
 ## Scope of translation
@@ -32,6 +33,9 @@ their calls directly into the pinned C allocation sites.
 | character.c | Count high bytes and skip complete ASCII blocks with NEON. Keep Emacs decoding and overflow checks. |
 | search.c, xdisp.c | Count newlines in 64-byte contiguous blocks. Leave the block containing the requested newline to Emacs. |
 | xdisp.c | Extract the per-glyph hash expression, preserving unsigned 32-bit truncation after each update. |
+| xdisp.c, bidi.c, dispnew.c | Check plain truncated lines, reuse resolved direction classes and assign equal suffix rows at matching positions. |
+| frame.c | Read the Cocoa client parameter directly from the frame alist on mode-line updates. |
+| font-lock.el | Create the position marker on the first anchored keyword. |
 | macfont.m | Use stack storage for up to 64 glyphs and positions, with the original allocation path for larger draws. |
 | alloc.c | Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
 | process.c | Translate the non-keyboard read predicate. Enumerate active descriptors when checking buffered TLS input, preserving descriptor order. No changes to the execution thread of filters or callbacks. |

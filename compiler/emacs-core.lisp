@@ -718,8 +718,93 @@ lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multiby
              "    positions = local_run ? lp_positions : xmalloc (sizeof (CGPoint) * len);")))
     (cc-replace s "  xfree (glyphs);\n  xfree (positions);"
       "  if (!local_run) { xfree (glyphs); xfree (positions); }")))
+(defun cc-frame-parameter ((s str)) str
+  ; mode-line-client asks for this on every redraw. Neither frame-parameters
+  ; nor gui_report_frame_params synthesizes client in the pinned source.
+  ; Match the name to avoid interning during display. Fassq still uses the
+  ; actual symbol, including for uninterned symbols with the same name.
+  (cc-replace s "else if (EQ (parameter, Qdisplay_type)"
+"else if ((FRAME_NS_P (f) && SBYTES (SYMBOL_NAME (parameter)) == 6
+                && !memcmp (SDATA (SYMBOL_NAME (parameter)), \"client\", 6))
+               || EQ (parameter, Qdisplay_type)"))
+
+(defun cc-font-lock ((s str)) str
+  ; Anchored matchers can edit the buffer. Ordinary highlights never use POS.
+  (let* ((s (cc-replace s "(pos (make-marker))" "(pos nil)"))
+         (s (cc-replace s "(set-marker pos (point))"
+            "(unless pos (setq pos (make-marker)))\n            (set-marker pos (point))")))
+    (cc-replace s "(set-marker pos nil)))" "(when pos (set-marker pos nil))))")))
+
+(defun cc-repeat-edit ((s str) (from str) (to str) (n i64)) str
+  (if (= n 0) s (cc-repeat-edit (cc-replace s from to) from to (- n 1))))
+
+(defun cc-bidi ((s str)) str
+  ; FSI is rewritten to LRI/RLI. All three are isolates, never explicit
+  ; embedding controls. Overrides also preserve the five controls.
+  (let* ((s (cc-edit s "bidi_explicit_dir_char (int ch)" "  return (ch_type == LRE"
+                "lp_explicit_type (bidi_type_t ch_type)\n{\n"))
+         (s (cc-repeat-edit s "bidi_explicit_dir_char (next_char)" "lp_explicit_type (type_of_next)" 2))
+         (s (cc-replace s "bidi_explicit_dir_char (ch)" "lp_explicit_type (chtype)")))
+    (cc-repeat-edit s "bidi_explicit_dir_char (bidi_it->ch)" "lp_explicit_type (bidi_it->orig_type)" 4)))
+
+(defun cc-rows ((s str)) str
+  ; Reuse the already compared suffix like the prefix. Never swap rows
+  ; across indices or through an overlap or a periodic fringe.
+  (cc-replace s "    --i, --j;\n  last_new = i;"
+"    {
+      --i, --j;
+      struct glyph_row *c = MATRIX_ROW (current_matrix, j);
+      struct glyph_row *d = MATRIX_ROW (desired_matrix, i);
+      if (i == j && !c->overlapped_p && !d->overlapped_p
+          && !d->fringe_bitmap_periodic_p && !c->redraw_fringe_bitmaps_p)
+        {
+          assign_row (c, d);
+          d->enabled_p = false;
+        }
+    }
+  last_new = i;"))
+
 (defun cc-display ((s str)) str
-  (let* ((s (cc-replace s "base = (cursor = BYTE_POS_ADDR (start_byte));"
+  (let* ((s (cc-replace s "/* Move IT to the next line start."
+"/* The visible prefix alone cannot rule out directional controls or a
+   composition later in the row. Bound both scans, including long lines
+   without a newline, and defer all unfamiliar characters to Emacs. */
+static bool
+lp_plain_line (ptrdiff_t pos)
+{
+  ptrdiff_t start = pos;
+  while (start > BEGV_BYTE && FETCH_BYTE (start - 1) != 10)
+    if (pos - --start > 1024) return false;
+  for (ptrdiff_t p = start; p < ZV_BYTE && p - start < 4096; )
+    {
+      int c = FETCH_CHAR (p);
+      if (c == 10) return true;
+      if (32 <= c && c <= 126) ++p;
+      else if ((0x3041 <= c && c <= 0x3096) || (0x30a1 <= c && c <= 0x30fa)
+               || (0x4e00 <= c && c <= 0x9fff) || c == 0x3001 || c == 0x3002)
+        p += 3;
+      else return false;
+    }
+  return false;
+}
+
+/* Move IT to the next line start."))
+         (s (cc-replace s "  const int MAX_NEWLINE_DISTANCE = 500;"
+"  /* For a plain truncated buffer, enter the existing newline shortcut
+     immediately. A caller requesting the previous bidi state must walk.
+     Keep the original iterator for strings, display substitutions, text
+     properties, overlays, selective display and non-base direction. */
+  const int MAX_NEWLINE_DISTANCE =
+    (!bidi_it_prev && it->line_wrap == TRUNCATE && !it->selective
+     && it->method == GET_FROM_BUFFER && !it->sp && !it->dp && !it->dpvec
+     && NILP (it->string) && !it->s && !buffer_has_overlays ()
+     && !buffer_intervals (current_buffer)
+     && (!it->bidi_p || (it->bidi_it.scan_dir == 1
+                         && it->bidi_it.paragraph_dir == L2R
+                         && BIDI_AT_BASE_LEVEL (it->bidi_it)))
+     && lp_plain_line (IT_BYTEPOS (*it)))
+    ? 0 : 500;"))
+         (s (cc-replace s "base = (cursor = BYTE_POS_ADDR (start_byte));"
 "base = (cursor = BYTE_POS_ADDR (start_byte));
           if (!selective_display && count >= 8)
             cursor += lp_skip_lines (cursor, ceiling_addr - cursor, &count);"))
@@ -785,7 +870,7 @@ lp_skip_immediates (struct mark_entry *lp_entry)
 {
       _Static_assert (Lisp_Int0 == 2 && Lisp_Int1 == 6 && GCTYPEBITS == 3, \"unexpected tag layout\");
           const Lisp_Object *p = lp_entry->u.values;
-          ptrdiff_t count = 0;
+          ptrdiff_t count = 4; /* Caller proved this first group. */
           _Static_assert (sizeof *p == 8, \"unexpected Lisp_Object size\");
           /* Leave at least one value to the ordinary pop. */
           while (lp_entry->n - count > 16 && lp_immediate16 (p + count))
@@ -827,6 +912,9 @@ lp_skip_immediates (struct mark_entry *lp_entry)
             ((= file "insdel.c") (cc-buffer s))
             ((= file "character.c") (cc-characters s))
             ((= file "search.c") (cc-search s))
+            ((= file "frame.c") (cc-frame-parameter s))
+            ((= file "dispnew.c") (cc-rows s))
+            ((= file "bidi.c") (cc-bidi s))
             ((= file "xdisp.c") (cc-display s))
             ((= file "nsterm.m") (cc-ns s))
             ((= file "macfont.m") (cc-font s))
@@ -863,6 +951,7 @@ lp_skip_immediates (struct mark_entry *lp_entry)
          (print text)))
       ((= op "header") (cc-header (read-file file)) (print (cc-span-code)))
       ((= op "assembly") (cc-assembly (read-file file)))
+      ((= op "font-lock") (write (cc-font-lock (read-file file))))
       ((= op "adapt") (write (cc-adapt file (arg 2))))
       (else (error "expected convert, build, translate, function, header, assembly or adapt")))))
 (cc-main)
