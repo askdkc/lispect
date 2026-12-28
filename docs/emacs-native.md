@@ -82,9 +82,17 @@ checks the compiler, target ABI, Clang configuration and output digests.
 Changing a sibling `.el` file invalidates the directory because local
 `require` forms can import macro and structure definitions. Use
 `EMACS_INCREMENTAL=0` to force a rebuild after external SDK or toolchain
-changes. Only consume `manifest.tsv` after a successful run. Old files
-may remain on disk after a deletion or a failed build. Run
-`make test-emacs-tree` to check isolation, invalidation and recovery.
+changes.
+
+After deletion, rename or conversion to bytecode, the next successful
+build removes an obsolete ELN only if its previous `manifest.tsv` row
+matches `.eln-build.json` and its digest still matches. A companion log
+also needs its own matching digest. Older caches lack log digests, so
+those logs stay in place. The driver stages batches before publication
+and rolls back file replacements on publication errors. This does not
+provide crash recovery. Only consume `manifest.tsv` after a successful
+run. Run `make test-emacs-tree` to check isolation, invalidation, removal
+and recovery.
 
 ## Implementation
 

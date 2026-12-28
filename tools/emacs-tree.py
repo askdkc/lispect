@@ -4,6 +4,8 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -57,6 +59,83 @@ def valid_row(path, row):
             and all(v.isdecimal() for v in fields[1:]))
 
 
+def regular(path):
+    try:
+        return stat.S_ISREG(path.lstat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+
+
+def artifact(out, source, checked):
+    dest = out / source.with_suffix(".eln")
+    # Even an in-tree symlink could redirect removal to another unit.
+    if dest.parent not in checked:
+        if dest.parent.resolve() != dest.parent:
+            raise ValueError(f"redirected output directory: {dest}")
+        checked.add(dest.parent)
+    return dest
+
+
+def obsolete(out, previous, records, logs):
+    stale = previous.keys() - records.keys()
+    manifest = out / "manifest.tsv"
+    if not stale or not regular(manifest):
+        return
+    try:
+        rows = set(manifest.read_text().splitlines())
+    except UnicodeError:
+        return
+    checked = set()
+    for name in stale:
+        source = Path(name)
+        entry = previous[name]
+        if (source.is_absolute() or ".." in source.parts or str(source) != name
+                or not name.endswith(".el") or any(c in name for c in "\0\r\n\t")
+                or not isinstance(entry, list) or len(entry) != 3
+                or not valid_row(source, entry[2]) or entry[2] not in rows):
+            continue
+        try:
+            dest = artifact(out, source, checked)
+        except (ValueError, RuntimeError, OSError):
+            continue
+        if regular(dest) and digest(dest) == entry[1]:
+            yield dest
+            log = dest.with_suffix(".eln.log")
+            if name in logs and regular(log) and digest(log) == logs[name]:
+                yield log
+
+
+def publish(out, changes):
+    # Single writer. Keep the previous generation until both indexes are in place.
+    backup = Path(tempfile.mkdtemp(dir=out, prefix=".eln-backup-"))
+    undo = []
+    try:
+        for dest, incoming in changes:
+            if incoming is not None:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+            saved = None
+            if dest.is_symlink() or dest.exists():
+                if not regular(dest):
+                    raise ValueError(f"unsafe output: {dest}")
+                saved = backup / dest.relative_to(out)
+                saved.parent.mkdir(parents=True, exist_ok=True)
+                dest.replace(saved)
+            undo.append((dest, saved))
+            if incoming is not None:
+                incoming.replace(dest)
+    except BaseException:
+        # Leave the backup for manual recovery if the filesystem also fails
+        # during rollback.
+        for dest, saved in reversed(undo):
+            if saved is None:
+                dest.unlink(missing_ok=True)
+            else:
+                saved.replace(dest)
+        shutil.rmtree(backup)
+        raise
+    shutil.rmtree(backup)
+
+
 def build(tool, target, out, batch):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         args = [tool, "eln-batch", target]
@@ -68,19 +147,16 @@ def build(tool, target, out, batch):
             sys.stderr.buffer.write(result.stderr)
             raise RuntimeError(f"ELN batch failed for {batch}")
         records = {}
+        log_hash = sha256(result.stderr).hexdigest()
         for i, (path, row) in enumerate(zip(batch, rows)):
             if not valid_row(path, row):
                 raise ValueError(row)
             dest = out / path.with_suffix(".eln")
-            if out not in dest.parent.resolve().parents and dest.parent.resolve() != out:
-                raise ValueError(f"output directory escapes build tree: {dest}")
             dest.parent.mkdir(parents=True, exist_ok=True)
             obj = Path(tmp, f"{i}.eln")
-            records[str(path)] = [digest(obj), row]
+            records[str(path)] = (digest(obj), row, log_hash)
             obj.replace(dest)
-            log = Path(tmp, "warnings")
-            log.write_bytes(result.stderr)
-            log.replace(str(dest) + ".log")
+            dest.with_suffix(".eln.log").write_bytes(result.stderr)
         return records
 
 
@@ -95,44 +171,57 @@ def main(tool, target, root, out, jobs, incremental):
     os.chdir(root)
     profile = identity(tool, target)
     cache = out / ".eln-build.json"
-    old = {}
-    if incremental == "1" and cache.is_file():
+    previous, logs, old = {}, {}, {}
+    if regular(cache):
         try:
             saved = json.loads(cache.read_text())
-            if saved["profile"] == profile and isinstance(saved["units"], dict):
-                old = saved["units"]
+            if isinstance(saved["units"], dict) and isinstance(saved["profile"], list):
+                previous = saved["units"]
+                if isinstance(saved.get("logs"), dict):
+                    logs = saved["logs"]
+                if incremental == "1" and saved["profile"] == profile:
+                    old = previous
         except (KeyError, TypeError, ValueError):
             pass
     files = dict(inputs())
     records, pending, rows = {}, [], []
+    checked = set()
     for path, key in files.items():
         with path.open("rb") as f:
             if f.read(4) == b";ELC":
                 rows.append("BYTECODE\t./" + str(path))
                 continue
-        dest = out / path.with_suffix(".eln")
+        dest = artifact(out, path, checked)
         entry = old.get(str(path))
         if (isinstance(entry, list) and len(entry) == 3 and entry[0] == key and valid_row(path, entry[2])
-                and dest.is_file() and not dest.is_symlink() and digest(dest) == entry[1]):
+                and regular(dest) and digest(dest) == entry[1]):
             records[str(path)] = entry
         else:
             pending.append(path)
     # Spread small trees across workers. Large trees amortize Emacs startup.
     width = min(16, max(1, (len(pending) + jobs - 1) // jobs))
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        batches = (pending[i:i+width] for i in range(0, len(pending), width))
-        for batch in pool.map(lambda b: build(tool, target, out, b), batches):
-            for name, record in batch.items():
-                records[name] = [files[Path(name)], *record]
-    if pending and (dict(inputs()) != files or identity(tool, target) != profile):
-        raise RuntimeError("ELN inputs changed during build")
-    rows.extend(entry[2] for entry in records.values())
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        for name, data in [("manifest.tsv", "".join(row + "\n" for row in sorted(rows))),
-                           (cache.name, json.dumps(dict(profile=profile, units=records)))]:
-            path = Path(tmp, name)
-            path.write_text(data)
-            path.replace(out / name)
+        stage = Path(tmp)
+        new_logs = {name: logs[name] for name in records if name in logs}
+        replacements = []
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            batches = (pending[i:i+width] for i in range(0, len(pending), width))
+            for batch in pool.map(lambda b: build(tool, target, stage, b), batches):
+                for name, (checksum, row, log_hash) in batch.items():
+                    records[name] = [files[Path(name)], checksum, row]
+                    new_logs[name] = log_hash
+                    dest = out / Path(name).with_suffix(".eln")
+                    replacements.extend((dest, dest.with_suffix(".eln.log")))
+        removals = list(obsolete(out, previous, records, logs))
+        if (pending or removals) and (dict(inputs()) != files or identity(tool, target) != profile):
+            raise RuntimeError("ELN inputs changed during build")
+        rows.extend(entry[2] for entry in records.values())
+        (stage / "manifest.tsv").write_text("".join(row + "\n" for row in sorted(rows)))
+        (stage / cache.name).write_text(json.dumps(dict(profile=profile, units=records, logs=new_logs)))
+        replacements.extend((out / "manifest.tsv", cache))
+        changes = [(dest, None) for dest in removals]
+        changes.extend((dest, stage / dest.relative_to(out)) for dest in replacements)
+        publish(out, changes)
     counts = [entry[2].split("\t") for entry in records.values()]
     print(f"{len(records)} modules, {len(pending)} built, {len(records)-len(pending)} reused, "
           f"{len(files)-len(records)} binary files skipped, "
