@@ -376,7 +376,7 @@ static inline __attribute__((unused)) uint64_t lp_signed_div (int64_t a, int64_t
         (print (cat ".globl _rt_" (get d 1)))
         (if (and (= (get d 1) "lp_ns_key") (= (head (at d 4)) "cond"))
           (cc-key-assembly d) (rt-function c d))))
-      (when (repl-contains src "(defun lp_storage_bytes ") (hp-memory-native (pos c))))))
+      (when (repl-contains src "(defun lp_storage_bytes ") (hp-memory-native (pos c) (hp-memory-source) true false)))))
 ; The scanner receives one contiguous read-only borrow and never calls back.
 ; Leave the block containing the target to the original scalar search.
 (defun cc-span-code () str
@@ -915,22 +915,39 @@ lp_next_ready (const fd_set *set, int start)
 (defun cc-gc ((s str)) str
   (let ((s (cc-replace s "/* Pop and return a value from the mark stack"
            "#if USE_LSB_TAG
-NO_INLINE static void
-lp_skip_immediates (struct mark_entry *lp_entry)
+void lp_host_skip (struct mark_entry *);
+NO_INLINE void
+lp_host_skip (struct mark_entry *lp_entry)
 {
       _Static_assert (Lisp_Int0 == 2 && Lisp_Int1 == 6 && GCTYPEBITS == 3, \"unexpected tag layout\");
           const Lisp_Object *p = lp_entry->u.values;
-          ptrdiff_t count = 4; /* Caller proved this first group. */
-          _Static_assert (sizeof *p == 8, \"unexpected Lisp_Object size\");
-          /* Leave at least one value to the ordinary pop. */
-          while (lp_entry->n - count > 16 && lp_immediate16 (p + count))
-            count += 16;
-          while (lp_entry->n - count > 4
-                 && lp_fixnums (XLI (p[count]), XLI (p[count+1]),
-                                XLI (p[count+2]), XLI (p[count+3])))
-            count += 4;
-          while (lp_entry->n - count > 1 && FIXNUMP (p[count]))
-            ++count;
+          _Static_assert (sizeof *p == 8 && Lisp_Float == 7, \"unexpected Lisp_Object layout\");
+          ptrdiff_t count = 0;
+          /* The empty hash slot is the null float sentinel. Nil is a
+             symbol and must be visited normally until marked this cycle. */
+          if (NILP (p[0]) || hash_unused_entry_key_p (p[0]))
+            {
+              bool skip_nil = symbol_marked_p (XBARE_SYMBOL (Qnil));
+              while (count < lp_entry->n - 1
+                     && ((skip_nil && NILP (p[count]))
+                         || hash_unused_entry_key_p (p[count])
+                         || FIXNUMP (p[count])))
+                ++count;
+            }
+          else
+            {
+              if (!lp_fixnums (XLI (p[0]), XLI (p[1]), XLI (p[2]), XLI (p[3])))
+                return;
+              count = 4;
+              while (lp_entry->n - count > 16 && lp_immediate16 (p + count))
+                count += 16;
+              while (lp_entry->n - count > 4
+                     && lp_fixnums (XLI (p[count]), XLI (p[count+1]),
+                                    XLI (p[count+2]), XLI (p[count+3])))
+                count += 4;
+              while (lp_entry->n - count > 1 && FIXNUMP (p[count]))
+                ++count;
+            }
           if (count)
             {
 #if GC_REMEMBER_LAST_MARKED
@@ -999,6 +1016,10 @@ lp_skip_immediates (struct mark_entry *lp_entry)
               (def (cc-body (arg 3) env (cc-routine src sig))) (text (iv-text def)))
          (compile-file text (read-all text) "check" (compiler-options false))
          (print text)))
+      ((= op "heap-ir") (write (cat (flow-header) (cc-adapt file "alloc.c"))))
+      ((= op "mark-ir") (ml-mark))
+      ((or (= op "emacs-object") (= op "emacs-base")) (hp-emacs-object))
+      ((= op "check-memory") (hp-memory-native 0 (read-file file) false false))
       ((= op "header") (cc-header (read-file file)) (print (cc-span-code)))
       ((= op "assembly") (cc-assembly (read-file file)))
       ((= op "font-lock") (write (cc-font-lock (read-file file))))

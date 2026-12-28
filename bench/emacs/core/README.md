@@ -16,14 +16,27 @@ of the source, guarded by [source fingerprints](source.sha256). The rest
 of the editor, AppKit objects and foreign calls still use the original
 toolchain. This does not convert a complete C or Objective-C project.
 
-The translator produces 9 definitions from source and 25 additional
+The [allocator and GC scanner](../../../emacs/alloc.lisp),
+[region cache](../../../emacs/region-cache.lisp),
+[allocation registry](../../../emacs/registry.lisp) and
+[mark stack](../../../emacs/mark-stack.lisp) implement 34 Emacs entry
+points directly in Lispect. The build installs 26 ARM64 definitions
+from `generated/emacs.o` as `src/lispect-port.o`. The eight mark-stack
+entry points are compiled into `alloc.o` with the object visitor. The
+candidate excludes `region-cache.o` from the link. The original C cache is still built for the reference application.
+The candidate removes the corresponding allocator and scanner bodies from
+its copy of `alloc.c`. Thin host accessors supply Emacs-specific macros,
+SIMD scanning, error exits and the per-object visitor. The initial
+source tree is unchanged.
+
+The translator also generates scalar definitions from source and
 Lispect helpers for the optimized paths. It emits a Darwin ARM64 object
 through the [bootstrap compiler](../../../bootstrap/native.lisp) and the
 system assembler. The Cocoa key lookup and fullscreen predicate call
 that object. For small kernels in hot loops, it emits inline expressions
 from the same typed Lispect definitions for Clang to optimize with their
-callers. The heap also uses 19 typed control functions. The translator specializes
-their calls directly into the pinned C allocation sites.
+callers. For the heap the compiler emits a control graph over typed host
+operations and joins it to the visitor at the LLVM level.
 
 | Input | Changes |
 |---|---|
@@ -37,7 +50,8 @@ their calls directly into the pinned C allocation sites.
 | frame.c | Read the Cocoa client parameter directly from the frame alist on mode-line updates. |
 | font-lock.el | Create the position marker on the first anchored keyword. |
 | macfont.m | Use stack storage for up to 64 glyphs and positions, with the original allocation path for larger draws. |
-| alloc.c | Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
+| region-cache.c | Replace all six public operations, including deferred invalidation and forward/backward boundary search. |
+| alloc.c | Replace the seven x-allocator functions, four string/environment routines, `lisp_malloc`, `lisp_free`, the heap registry, table storage, mark stack, `mark_object`, `mark_objects` and `mark_memory` with native Lispect. Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
 | process.c | Translate the non-keyboard read predicate. Enumerate active descriptors when checking buffered TLS input, preserving descriptor order. No changes to the execution thread of filters or callbacks. |
 
 ## Use the translator
@@ -130,7 +144,23 @@ the calls at build time. Only direct nullary calls, sequences, branches
 and loops are accepted. Each callback must match a named operation and
 its result type. The generated code runs on the Emacs stack without
 allocating Lispect closures or starting another collector. Search the
-generated `alloc.c` for `Lispect: heap-` to inspect the 61 specialized control sites.
+host fragments in `generated/alloc-host.c` for `Lispect: heap-`.
+The production [flow compiler](../../../compiler/emacs-flow.lisp) assigns
+successors for all 43 control sites. It uses a temporary switch and
+numbered edges so Clang can lower individual host operations with the
+original headers and local variables. The [IR adapter](../../../tools/emacs-flow.py)
+replaces these markers with 383 direct control transfers on the pinned
+build. No dispatch functions are linked. The separate `generated/alloc.c`
+is the C expansion used only for the small standalone test fixtures.
+
+The [mark compiler](../../../compiler/emacs-llvm.lisp) emits LLVM IR from
+the checked Lispect mark stack. [ABI primitives](../../../compiler/emacs-mark.ll)
+expose the host operations and eight Emacs entry points. The build uses
+Apple Clang 21 with named LLVM registers, disabled frontend optimization
+and no lifetime markers before stitching. The subsequent optimization
+runs the LLVM verifier after each pass. A changed IR spelling can require
+an adapter update. The host still supplies the object-specific visitor,
+SIMD scanner, resource callbacks and other C code in `alloc.c`.
 
 * The allocator checks array products, growth limits, vector sizes and
   string extents. A zero-byte request gets a one-byte backing allocation.
@@ -178,6 +208,76 @@ generated `alloc.c` for `Lispect: heap-` to inspect the 61 specialized control s
   callbacks are detached before being called. Generated branches always
   have braces so nested conditions cannot capture an outer else.
 
+### Native Emacs object
+
+`lispect-core emacs-object -` emits a standalone ARM64 variant of all
+34 symbols. Production uses `emacs-base -` with `mark-ir -` to allow the
+mark-stack operations to be optimized with their callers. Both variants
+need `core.o` and the Emacs host symbols at link time.
+The same address checker runs before lowering both objects. The
+`managed` owner type requires deregistration before the allocation is
+returned to the system. A cache owns its boundary array. A borrow of
+that array prevents another access to the cache header that could resize
+or release the array.
+
+The registry stores a black sentinel, the root, two conservative address
+bounds and table storage usage in a private zero-initialized ARM64 data
+section. Compile-time assertions in the adapted Emacs source pin each
+record field to its ABI offset. A record reference expires on deletion
+because the successor's payload can move. A table buffer cannot be
+released through the ordinary managed allocation interface.
+
+The mark stack holds tagged words and borrowed ranges. Its entry type is
+valid only until the stack changes. The compiler rejects use of a popped
+entry and holding a reference across growth or a visitor call. The C
+visitor still interprets object layouts and the C SIMD helper still
+coalesces runs of immediate values. The [stack test](registry-check.c)
+forces multiple growth steps, preserves 20,000 entries across nested
+visitors and checks both input order and underflow rejection.
+
+### Automatic and forced collection
+
+`make check-emacs-eln-gc` compiles [three functions](eln-gc.el) with
+`eln-strict`. The [driver](eln-gc-check.el) verifies the loaded compilation
+unit, warms the function, collects once before measurement, and reads
+`gcs-done` immediately before and after the call. It also reports the cons
+counter delta, including measurement overhead, and the batch GC settings.
+All five launches per case on the clean build agreed. The empty control
+and million-iteration fixnum loop each recorded 15 conses and zero GCs.
+Building and returning a million-element list recorded 1,000,017 conses
+and two automatic Emacs collections. The batch thresholds were 800,000
+bytes and a heap fraction of 1.0. These counts depend on the heap and
+GC policy. The native address checker covers the Lispect heap module.
+An ELN can still call Emacs primitives that allocate traced Lisp objects.
+
+The following timings explicitly request full collections. They do not
+measure how often an ELN causes collection. [Clean build samples](llvm-speed.tsv)
+compare against stock Emacs from the same build and the earlier local
+20-entry port. Five paired launches per comparison used alternating order
+and nine timed iterations per process. Results matched. Against stock,
+median GC for a live list of one million integers went from 6.703 to
+4.401 ms. Idle GC went from 3.531 to 3.622 ms and string GC from 3.908
+to 4.432 ms. Against the earlier port, idle GC went from 3.050 to 3.904 ms.
+The two comparisons ran separately and have different sample distributions.
+
+Before LLVM integration, the [heap samples](registry-speed.tsv) compared the local 20-entry-point
+port to the 34-entry-point port, both on Darwin ARM64 with Emacs
+31.1.90. Five interleaved launches per side each report the median of
+nine measured iterations after two warmups. All observable results
+matched. Idle forced GC increased from 3.011 ms (2.978–3.041) to 5.315 ms
+(5.286–5.324). GC with a live list of one million integers increased from
+3.765 to 6.089 ms. These results cover the combined registry and stack
+changes. They do not isolate the cost of individual functions.
+
+The region cache stores transitions between known and unknown intervals.
+Lookup is logarithmic. Growth doubles the capacity. Editing can move
+or rebase a linear suffix of transitions, unlike the original gap-based
+representation. [The differential test](region-check.c) compiles a
+renamed copy of the pinned C implementation into the test executable.
+It compares both answers and next positions for both directions after
+100,000 operations, including batched invalidations and empty edits.
+The test also exercises calls with a null output pointer.
+
 ### Native memory boundary
 
 [emacs-memory.lisp](../../../compiler/emacs-memory.lisp) is embedded in
@@ -190,17 +290,51 @@ both offsets and rejects aliased handles before clearing either field.
 Both fields are cleared before the first callback. The arena owner word
 must agree with the independent registry record before dereference.
 
-The scalar runtime represents addresses as integers. Its bounds checks
-require a live base, an accurate capacity and a valid callback supplied
-by the caller. They cannot establish those facts from an address alone.
-C still supplies layouts, registry links, stack capture, tag checks,
+The [native checker](../../../compiler/emacs-memory-check.lisp) runs
+before header and ARM64 generation. It uses Lispect's move tokens, loan
+origins, branch joins and loop checks. It handles this module's restricted
+native language. It does not infer pointer types in arbitrary C or numeric
+Lispect programs.
+
+* `owned` permits transfer with `move!`. A moved binding cannot be read,
+  borrowed or freed again. `arena` has its own release protocol. A failed
+  resize leaves the original allocation with the C caller. Within the
+  native function the old token is consumed on either path.
+* `(borrow cap)` and `(borrow-mut cap)` tie the view to its capacity
+  parameter. A word or byte range inherits the source view's permissions.
+  A helper cannot substitute a different capacity. A size-less owner can
+  be released, but a memory access needs a known capacity.
+* `with-borrow` and `with-borrow-mut` end at lexical scope exit. An owner
+  cannot move during a loan. Views cannot escape by return or storage.
+  The private move and zero helpers now return success flags, keeping
+  their destination addresses inside the call.
+* `take-handle!` reads and clears a foreign handle under an exclusive
+  borrow. Calling the destructor consumes the handle. A callback invalidates
+  previously borrowed views because it may re-enter the host. The compiler
+  checks link and callback capabilities separately from numeric data.
+
+Run the checker directly on a complete memory module or run the positive
+and negative [regressions](memory-check.py) as part of the tools suite.
+
+```sh
+make test-emacs-tools
+target/arm64/lispect-core check-memory compiler/emacs-memory.lisp
+```
+
+After checking, the Darwin ABI still passes integer addresses. The caller
+must supply live allocations, accurate capacities, legal aliases and valid
+function pointers. The checker cannot detect a stale pointer reintroduced
+through that boundary, or guarantee that every allocation is eventually
+released. The scalar range predicates, fixed arena layout, foreign field
+contracts and their lowering are trusted. The standalone ARM64 code is
+outside the C sanitizers' instrumentation.
+C still supplies layouts, stack capture, tag checks,
 dump metadata, object-specific visitors, thread cleanup, buffer teardown
 and error handling. Darwin and the external libraries still implement
 their own allocation and destruction primitives. The ordinary `xmalloc`
-family is outside the
-managed registry. The stack walker relies on the caller supplying a
-readable address range. Emacs disables ASan on that function because
-the conservative scan spans stack redzones.
+family is outside the managed registry. The native stack walker relies on the caller supplying a
+readable range and scans only whole words. Its ARM64 loads can cross
+stack redzones during conservative tracing.
 The signed size checks assume valid Emacs metadata and the pinned ABI.
 A slot mask cannot distinguish a stale reference after the same address
 has been issued again. The control program passes ordinary type checking.
@@ -215,12 +349,12 @@ transitions, unrelated slots, span bounds, zero-size backing, 16-byte
 array arithmetic, complete bitmap words, bounded list batches, region
 ordering, release permissions, stack word bounds, initialized cells,
 weak-table probes, aligned cursor movement, bucket sizes, exact storage
-release, native address overflow, word alignment and request sizes. The [allocator harness](heap-check.c) tests generated C
+release, native address overflow, word alignment and request sizes. The [allocator harness](heap-check.c) tests native entry points and generated C
 with a test registry, all 65,536 masks and invalid slot indices. It compares
 the inline and ARM64 size calculations against a 128-bit reference and
 tests failed growth, double release and retirement of interleaved arenas.
-The [registry harness](registry-check.c) compiles the actual generated
-registry and stack walk. It checks ordering, parent links, black heights,
+The [registry harness](registry-check.c) links the native registry,
+mark stack and stack walk. It checks ordering, parent links, black heights,
 red children, family tags and counts after each of 16,384 mutations.
 It also tests intersecting ranges, wrong-family frees, interior addresses,
 partial stack words, both stack orientations, stale vector ranges, table
@@ -277,7 +411,7 @@ for suite in heap stress buffer ert; do
 done
 ```
 
-This instruments the nine adapted translation units and the portable dumper. The remaining
+This instruments the merged mark-stack IR, the twelve adapted translation units and the portable dumper. The remaining
 Emacs objects and standalone ARM64 code are outside sanitizer coverage.
 
 ### Weak keys inside one table

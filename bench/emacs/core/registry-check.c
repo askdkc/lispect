@@ -12,7 +12,14 @@ static jmp_buf failed;
 static void reject(void) { longjmp(failed, 1); }
 #define emacs_abort() reject()
 #define REJECT(expr) do { if (!setjmp(failed)) { expr; assert(false); } } while (0)
-#define memory_full(n) abort()
+#define TEST_STACK
+#include "port-host.h"
+void memory_full(size_t n) { abort(); }
+void lp_host_probe(size_t n) {}
+uint64_t lp_host_dumped(void *p) { return 0; }
+ptrdiff_t lp_host_end(void *p) { abort(); }
+void mark_memory(const void *, const void *);
+void lp_host_invalid(void) { reject(); }
 #define MALLOC_PROBE(n) ((void) 0)
 struct Lisp_Finalizer {
   uintptr_t header, function;
@@ -33,15 +40,56 @@ enum { PVEC_FINALIZER = 5, Lisp_Vectorlike = 7 };
 static char lispsym[8];
 static uintptr_t words[] = {0, 7, UINTPTR_MAX, INT64_MAX};
 static unsigned seen;
-static void mark_maybe_pointer(void *p, bool symbol) {
+uintptr_t lp_host_symbols(void) { return (uintptr_t)lispsym; }
+void lp_host_mark(uintptr_t p, uintptr_t symbol) {
   assert(seen < 8 && symbol == (seen % 2));
   assert((uintptr_t)p == words[seen / 2] + (symbol ? (uintptr_t)lispsym : 0));
   ++seen;
 }
-static ptrdiff_t hash_table_allocated_bytes, charged;
-static void tally_consing(ptrdiff_t n) { charged += n; }
+extern void mark_stack_push_value(uintptr_t);
+extern void mark_stack_push_values(uintptr_t *, ptrdiff_t);
+extern uintptr_t mark_stack_pop(void);
+extern bool mark_stack_empty_p(void);
+extern void mark_objects(uintptr_t *, ptrdiff_t);
+extern void mark_object(uintptr_t);
+static uintptr_t visited[32];
+static int visits;
+void lp_host_skip(void *entry) { (void)entry; }
+void lp_host_visit(uintptr_t word) {
+  assert(visits < 32);
+  visited[visits++] = word;
+  if (word == 5) mark_object(99);
+}
+static void check_mark_stack(void) {
+  uintptr_t values[20];
+  for (int i = 0; i < 20; i++) values[i] = i;
+  assert(mark_stack_empty_p());
+  REJECT(mark_stack_pop());
+  REJECT(mark_stack_push_values(NULL, 1));
+  REJECT(mark_stack_push_values(values, -1));
+  REJECT(mark_stack_push_values(values, PTRDIFF_MAX));
+  mark_stack_push_values(NULL, 0);
+  for (int i = 0; i < 20000; i++) mark_stack_push_value(i);
+  mark_objects(values, 20);
+  assert(visits == 21 && visited[6] == 99);
+  for (int i = 0; i < 20; i++) assert(visited[i + (i > 5)] == i);
+  for (int i = 20000; i-- > 0;) assert(mark_stack_pop() == (uintptr_t)i);
+  assert(mark_stack_empty_p());
+  puts("20000 mark stack entries, nested visitors and invalid ranges passed");
+}
+static ptrdiff_t charged;
+extern ptrdiff_t rt_lp_rb_usage_for_gc(void);
+#define hash_table_allocated_bytes (rt_lp_rb_usage_for_gc())
+extern void *hash_table_alloc_bytes(ptrdiff_t);
+extern void hash_table_free_bytes(void *, ptrdiff_t);
+extern struct mem_node *rt_lp_rb_storage_valid(void *, ptrdiff_t);
+#define lp_storage_valid rt_lp_rb_storage_valid
+void lp_host_tally(ptrdiff_t n) { charged += n; }
 struct Lisp_Vector;
 #include "registry-under-test.inc"
+extern struct mem_node *rt_lp_rb_root_for_audit(void);
+#define mem_root (rt_lp_rb_root_for_audit())
+#define mem_z lp_mem_z
 
 static void check_finalizers(void) {
   static struct Lisp_Finalizer node = {.header = PVEC_FINALIZER};
@@ -164,6 +212,7 @@ static int audit(struct mem_node *p, struct mem_node *parent,
   unsigned char *a = p->start, *b = p->end;
   assert(lo <= a && a < b && b <= hi);
   assert((int)p->owner == ((a - space) / 16) % 3);
+  assert((void *)p->arena == (void *)a);
   if (p->color == MEM_RED)
     assert(p->left->color == MEM_BLACK && p->right->color == MEM_BLACK);
   int l = audit(p->left, p, lo, a);
@@ -179,6 +228,7 @@ static void check(unsigned n) {
 }
 int main(void) {
   check_links();
+  check_mark_stack();
   for (int width = 8; width <= 64; width += 8)
     for (int used = -1; used <= 33; ++used)
       for (int d = -1; d <= 32 * width; ++d) {
@@ -198,7 +248,9 @@ int main(void) {
   lisp_free(p);
   lisp_free(lisp_malloc(0, false, MEM_TYPE_STRING));
   check(0);
+  REJECT(mem_delete(NULL));
   REJECT(mem_delete(MEM_NIL));
+  assert(mem_find((void *)UINTPTR_MAX) == MEM_NIL);
   REJECT(mem_insert(space, space, MEM_TYPE_STRING, LP_VECTOR));
   REJECT(mem_insert(space + 1, space, MEM_TYPE_STRING, LP_VECTOR));
   for (unsigned round = 0; round < 16; ++round) {
@@ -206,6 +258,7 @@ int main(void) {
       unsigned j = (i * (1 + 34 * round) + round) % N;
       unsigned char *a = space + j * 16;
       struct mem_node *m = mem_insert(a, a + 16, MEM_TYPE_STRING, j % 3);
+      m->arena = (void *)a;  /* Track payload identity across successor replacement. */
       assert(mem_find(a) == m && mem_find(a + 15) == m && mem_find(a + 16) != m);
       check(i + 1);
     }

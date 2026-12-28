@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lispect-core.h"
+#include "port-host.h"
 #define BLOCK_ALIGN (1 << 15)
 #define BLOCK_PADDING 0
 #define BLOCK_BYTES (BLOCK_ALIGN - sizeof (struct ablocks *))
@@ -47,10 +48,22 @@ static void reject(int code) {
   longjmp(failure, code);
 }
 #define emacs_abort() reject(1)
-#define memory_full(n) reject(2)
+void memory_full(size_t n) { reject(2); }
+void lp_host_probe(size_t n) {}
+uint64_t lp_host_dumped(void *p) { return 0; }
+ptrdiff_t lp_host_end(void *p) { return *(ptrdiff_t *)p; }
+extern void *xmalloc(size_t);
+extern void *xzalloc(size_t);
+extern void *xrealloc(void *, size_t);
+extern void *xnmalloc(ptrdiff_t, ptrdiff_t);
+extern void *xnrealloc(void *, ptrdiff_t, ptrdiff_t);
+extern void *xpalloc(void *, ptrdiff_t *, ptrdiff_t, ptrdiff_t, ptrdiff_t);
+extern void xfree(void *);
+extern char *xstrdup(const char *);
+extern char *xlispstrdup(struct test_text *);
+extern void dupstring(char **, const char *);
 #define pdumper_object_p(p) false
 #define REJECTS(code, call) do { expected = code; if (!setjmp(failure)) { call; assert(0); } expected = 0; } while (0)
-static void *
 #include "heap-under-test.inc"
 
 /* Use a short last word and an intentionally wrapping debug ring. */
@@ -198,9 +211,9 @@ static void native_memory(void) {
   assert(!rt_lp_mem_move(base, 64, 0, base, 64, 57, 8));
   assert(!rt_lp_mem_move(base, 64, 57, base, 64, 0, 8));
   assert(rt_lp_mem_read(base, 64, 56) == 57);
-  assert(rt_lp_mem_move(base, 64, 8, base, 64, 0, 56) == base + 8);
+  assert(rt_lp_mem_move(base, 64, 8, base, 64, 0, 56) == 1);
   assert(rt_lp_mem_read(base, 64, 56) == 49);
-  assert(rt_lp_mem_zero(base, 64, 8, 56) == base + 8);
+  assert(rt_lp_mem_zero(base, 64, 8, 56) == 1);
   assert(rt_lp_mem_read(base, 64, 0) == 1 && !rt_lp_mem_read(base, 64, 8));
   rt_lp_os_free(base);
 
@@ -224,6 +237,15 @@ static void native_memory(void) {
 
 int main(void) {
   native_memory();
+  char *copy = xstrdup("abcdef");
+  dupstring(&copy, copy + 2);
+  assert(strcmp(copy, "cdef") == 0);
+  dupstring(&copy, NULL);
+  assert(!copy);
+  struct test_text text = {3, "a\0b"};
+  copy = xlispstrdup(&text);
+  assert(!memcmp(copy, text.bytes, 4));
+  xfree(copy);
   check_mark_word(1);
   check_mark_word(-1);
   sizes();

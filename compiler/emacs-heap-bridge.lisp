@@ -36,7 +36,8 @@
         (require (and (found b) (iv-arity sig "fn" 2) (group? (at sig 1))
                       (= (size (at sig 1)) 0) (= (get sig 2) (get b 0)))
                  (cat "heap: missing or invalid capability " (head p))))))
-    (cat4 "/* Lispect: " name " */\n" (hp-seq ops d 4))))
+    (cat4 "/* Lispect: " name " */\n"
+      (if (= (arg 0) "heap-ir") (flow-program d ops) (hp-seq ops d 4)))))
 (defun hp-program () node
   (let* ((src (hp-source)) (forms (read-all src)) (defs (node "")))
     (compile-file src forms "check" (compiler-options false))
@@ -45,60 +46,39 @@
       (push! defs (one (get d 1) d))))
     defs))
 
-; The allocation result stays local until the failure and registration
-; checks have run. Reallocation never publishes a failed replacement.
-(defun hp-allocate ((defs node) (zero str) (raw str) (tracked str) (record str)) str
-  (let ((ops (node "")))
-    (hp-test ops "zero" zero)
-    (hp-action ops "clear" "val = (void *) rt_lp_os_alloc (size, 1);")
-    (hp-action ops "raw" raw)
-    (hp-test ops "failed" "!val")
-    (hp-action ops "oom" "memory_full (size);")
-    (hp-test ops "tracked" tracked)
-    (hp-action ops "register" record)
-    (hp-action ops "probe" "MALLOC_PROBE (size);")
-    (cat3 "  void *val;\n\n" (hp-code defs "heap-allocate" ops) "\n  return val;")))
-(defun hp-release ((defs node) (managed bool)) str
-  (let ((ops (node "")))
-    (hp-test ops "owned" "block && !pdumper_object_p (block)")
-    (hp-action ops "lookup-block" (if managed "m = mem_find (block); if (m == MEM_NIL || !lp_can_release ((uintptr_t) block, (uintptr_t) m->start, m->owner, LP_MALLOC)) emacs_abort ();" ""))
-    (hp-action ops "release" "rt_lp_os_free ((uintptr_t) block);")
-    (hp-action ops "forget" (if managed "mem_delete (m);" ""))
-    (cat (if managed "  struct mem_node *m;\n" "") (hp-code defs "heap-release" ops))))
-(defun hp-allocators ((s str) (defs node)) str
+(defun hp-allocators ((s str)) str
   (let* ((s (cc-replace s "void *p = malloc (SPARE_MEMORY);" "void *p = (void *) rt_lp_os_alloc (SPARE_MEMORY, 0);"))
          (s (cc-replace s "  free (p);" "  rt_lp_os_free ((uintptr_t) p);"))
          (s (cc-replace s "  free (spare_memory[i]);" "  rt_lp_os_free ((uintptr_t) spare_memory[i]);"))
          (s (cc-replace s "spare_memory[0] = malloc (SPARE_MEMORY);" "spare_memory[0] = (void *) rt_lp_os_alloc (SPARE_MEMORY, 0);"))
-         (s (cc-edit-body s "\nxmalloc (size_t size)" (hp-allocate defs "false" "val = (void *) rt_lp_os_alloc (size, 0);" "false" "")))
-         (s (cc-edit-body s "\nxzalloc (size_t size)" (hp-allocate defs "true" "val = (void *) rt_lp_os_alloc (size, 0);" "false" "")))
-         (s (cc-edit-body s "\nxrealloc (void *block," (hp-allocate defs "false" "val = (void *) rt_lp_os_resize ((uintptr_t) block, size);" "false" "")))
-         (s (cc-edit-body s "\nxfree (void *block)" (hp-release defs false)))
-         (s (cc-edit-body s "\nlisp_malloc (size_t nbytes," (cat
+         (s (cc-edit s "/* Like malloc but check for no memory" "/* Return a newly allocated memory block of SIZE bytes, remembering"
+"/* Emacs ABI accessors for the native Lispect implementation. */
+void lp_host_probe (size_t);
+uint64_t lp_host_dumped (void *);
+ptrdiff_t lp_host_end (struct buffer *);
+ptrdiff_t lp_host_sbytes (Lisp_Object);
+const char *lp_host_sdata (Lisp_Object);
+ptrdiff_t lp_host_sbytes (Lisp_Object s) { return SBYTES (s); }
+const char *lp_host_sdata (Lisp_Object s) { return SSDATA (s); }
+
+void lp_host_probe (size_t size) { MALLOC_PROBE (size); }
+uint64_t lp_host_dumped (void *p) { return pdumper_object_p (p); }
+ptrdiff_t lp_host_end (struct buffer *buf) { return BUF_Z (buf); }
+
+"))
+         (s (cc-edit s "static void *\nlisp_malloc (size_t nbytes," "/*****  Allocation of aligned blocks"
 "#if !USE_LSB_TAG || defined GC_MALLOC_CHECK
 # error unsupported Lispect heap configuration
 #endif
-  static_assert (SIZE_MAX == UINT64_MAX && PTRDIFF_MAX == INT64_MAX);
-  size_t size = nbytes;
-" (hp-allocate defs "clearit" "val = (void *) rt_lp_os_alloc (size, 0);" "true"
-                "mem_insert (val, (char *) val + lp_storage_bytes (size), type, LP_MALLOC);"))))
-         (s (cc-edit-body s "\nlisp_free (void *block)" (hp-release defs true)))
-         (s (cc-replace s "  eassert (0 < len && len <= VECTOR_ELTS_MAX);\n  ptrdiff_t nbytes = header_size + len * word_size;"
+static_assert (SIZE_MAX == UINT64_MAX && PTRDIFF_MAX == INT64_MAX);
+extern void *lisp_malloc (size_t, bool, enum mem_type);
+extern void lisp_free (void *);
+static_assert (LP_MALLOC == 0 && LP_TABLE == 3 && MEM_TYPE_NON_LISP == 0);
+
+")))
+    (cc-replace s "  eassert (0 < len && len <= VECTOR_ELTS_MAX);\n  ptrdiff_t nbytes = header_size + len * word_size;"
              "  ptrdiff_t nbytes = (int64_t) lp_vector_bytes (len, VECTOR_ELTS_MAX, header_size, word_size);
-  if (nbytes < 0) memory_full (SIZE_MAX);"))
-         (array "  ptrdiff_t nbytes = (int64_t) lp_array_bytes (nitems, item_size);
-  if (nbytes < 0) memory_full (SIZE_MAX);
-  return ")
-         (s (cc-edit-body s "\nxnmalloc (" (cat array "xmalloc (nbytes);")))
-         (s (cc-edit-body s "\nxnrealloc (" (cat array "xrealloc (pa, nbytes);"))))
-    (cc-edit-body s "\nxpalloc (void *pa,"
-"  ptrdiff_t old = *nitems;
-  if (!pa) *nitems = 0;
-  ptrdiff_t n = (int64_t) lp_capacity (old, nitems_incr_min, nitems_max, item_size);
-  if (n < 0) memory_full (SIZE_MAX);
-  void *next = xnrealloc (pa, n, item_size);
-  *nitems = n;
-  return next;")))
+  if (nbytes < 0) memory_full (SIZE_MAX);")))
 
 ; Keep the target's ASAN hooks, tag construction, block initialization
 ; and field writes. Lispect chooses reuse, refill and checked bump allocation.
@@ -116,39 +96,18 @@
     (hp-action ops "claim" (cc-between body "\n\t}\n" "\n    }\n\n"))
     (cc-edit s first end (cat (hp-code defs "heap-slot" ops) "\n"))))
 
-(defun hp-push ((defs node) (many bool)) str
-  (let ((ops (node "")))
-    (hp-test ops "full" "mark_stk.sp == mark_stk.size")
-    (hp-action ops "grow" "grow_mark_stack ();")
-    (hp-test ops "room" "mark_stk.stack && mark_stk.sp >= 0 && mark_stk.sp < mark_stk.size")
-    (hp-action ops "bad" "emacs_abort ();")
-    (hp-action ops "publish" (if many
-      "mark_stk.stack[mark_stk.sp++] = (struct mark_entry){.n = n, .u.values = values};"
-      "mark_stk.stack[mark_stk.sp++] = (struct mark_entry){.n = 0, .u.value = value};"))
-    (cat (if many "  if (!n) return;\n  if (!values || n < 0 || n > PTRDIFF_MAX / sizeof *values) emacs_abort ();\n" "")
-         (hp-code defs "heap-push" ops))))
-(defun hp-stack ((s str) (defs node)) str
-  (let* ((ops (node ""))
-         (s (cc-edit-body s "\nmark_stack_push_value (" (hp-push defs false)))
-         (s (cc-edit-body s "\nmark_stack_push_values (" (hp-push defs true))))
-    (hp-test ops "single" "e->n == 0")
-    (hp-action ops "pop-one" "obj = e->u.value; --mark_stk.sp;")
-    (hp-action ops "skip"
-"if (e->n < 0 || !e->u.values) emacs_abort ();
-if (e->n >= 16 && FIXNUMP (e->u.values[0])
-    && lp_fixnums (XLI (e->u.values[0]), XLI (e->u.values[1]),
-                   XLI (e->u.values[2]), XLI (e->u.values[3])))
-  lp_skip_immediates (e);")
-    (hp-test ops "valid" "e->n > 0")
-    (hp-action ops "bad" "emacs_abort ();")
-    (hp-action ops "take" "obj = *e->u.values++; --e->n;")
-    (hp-test ops "empty" "e->n == 0")
-    (hp-action ops "drop" "--mark_stk.sp;")
-    (cc-edit-body s "\nmark_stack_pop (void)"
-      (cat3 "  if (mark_stk.sp <= 0 || mark_stk.sp > mark_stk.size) emacs_abort ();
-  struct mark_entry *e = &mark_stk.stack[mark_stk.sp - 1];
-  Lisp_Object obj;
-" (hp-code defs "heap-pop" ops) "\n  return obj;"))))
+(defun hp-stack ((s str)) str
+  (let* ((s (cc-replace s "static inline bool mark_stack_empty_p (void);"
+                         "extern bool mark_stack_empty_p (void);"))
+         (s (cc-edit s "/* This stack is used during marking for traversing"
+                       "#if USE_LSB_TAG\nvoid lp_host_skip"
+"static_assert (sizeof (struct mark_entry) == 16 && offsetof (struct mark_entry, u) == 8);
+extern void mark_stack_push_value (Lisp_Object);
+extern void mark_stack_push_values (Lisp_Object *, ptrdiff_t);
+
+")))
+    (cc-edit s "/* Pop and return a value from the mark stack"
+               "/* When GC_CHECK_MARKED_OBJECTS is set" "")))
 
 ; Commit only after proving the entire word is one connected chain.
 ; Inspect each cell only after checking the edge to it. No speculative
@@ -238,8 +197,6 @@ left -= n;")
          (record (cc-replace visit "void *po = XPNTR" "po = XPNTR"))
          (visitor (cc-between (cat body "\n") "      switch (XTYPE (obj))" "\n    }\n"))
          (other (cc-edit visitor "\tcase Lisp_Cons:" "\tcase Lisp_Float:" "")))
-    (hp-test ops "pending" "mark_stk.sp > base_sp")
-    (hp-action ops "pop" "obj = mark_stack_pop (); done = false;")
     (hp-action ops "visit" record)
     (hp-test ops "cons-cell" "!done && CONSP (obj)")
     (hp-test ops "group" "lp_mark_run (&obj)")
@@ -258,16 +215,18 @@ last_marked_index &= LAST_MARKED_SIZE - 1;
     (hp-action ops "head" (cat "obj = XCAR (obj);" record))
     (hp-action ops "finish" "done = true;")
     (hp-action ops "other" (cat "if (!done) switch (XTYPE (obj))" other))
-    (cc-edit-body (cc-replace s "/* Traverse and mark objects on the mark stack"
-                    (cat (hp-run-helper) "/* Traverse and mark objects on the mark stack"))
-                  "\nprocess_mark_stack (ptrdiff_t base_sp)"
-      (cat3 "  static_assert (!GC_CDR_COUNT);
-  if (base_sp < 0 || base_sp > mark_stk.sp) emacs_abort ();
-  Lisp_Object obj;
-  bool done;
+    (cc-edit (cc-replace s "/* Traverse and mark objects on the mark stack"
+               (cat (hp-run-helper) "/* Traverse and mark objects on the mark stack"))
+             "static void\nprocess_mark_stack (ptrdiff_t base_sp)"
+             "/* Mark the Lisp pointers in the terminal objects."
+             (cat3 "void lp_host_visit (Lisp_Object);
+void
+lp_host_visit (Lisp_Object obj)
+{
+  static_assert (!GC_CDR_COUNT);
+  bool done = false;
   void *po;
-" (hp-code defs "heap-mark" ops)
-"\n  if (mark_stk.sp != base_sp) emacs_abort ();"))))
+" (hp-code defs "heap-mark" ops) "\n}\n\n"))))
 
 (defun hp-weak ((s str) (defs node)) str
   (let ((ops (node "")))
@@ -363,13 +322,13 @@ ASAN_POISON_FLOAT (float_free_list);")))
 
 (defun hp-adapt ((s str)) str
   (let* ((defs (hp-program))
-         (s (hp-pool (hp-allocators s defs) defs))
+         (s (hp-pool (hp-allocators s) defs))
          (s (hp-slot s defs "cons" "CONS_BLOCK_SIZE" "  XSETCAR (val, car);"))
          (s (hp-slot s defs "float" "FLOAT_BLOCK_SIZE" "  XFLOAT_INIT (val, float_value);"))
          (s (hp-slot s defs "symbol" "SYMBOL_BLOCK_SIZE" "  init_symbol (val, name);"))
          (s (hp-slot s defs "interval" "INTERVAL_BLOCK_SIZE" "  tally_consing (sizeof (struct interval));"))
          (s (hp-fill s defs))
-         (s (hp-stack s defs))
+         (s (hp-stack s))
          (s (hp-mark s defs))
          (s (hp-vector-addresses (hp-vector-sweep (hp-vector s defs) defs)))
          (s (hp-recycle-cons s defs))
@@ -795,128 +754,6 @@ if (!rt_lp_mem_move ((uintptr_t) tb, SBLOCK_SIZE, (uintptr_t) to - (uintptr_t) t
   ptrdiff_t nbytes, extent;
 " (hp-code defs "heap-compact" ops)))))
 
-(defun hp-find-region ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "outside" "key < min_heap_address || key >= max_heap_address")
-    (hp-action ops "miss" "return MEM_NIL;")
-    (hp-test ops "present" "p != MEM_NIL")
-    (hp-test ops "before" "key < (uintptr_t) p->start")
-    (hp-action ops "left" "p = p->left;")
-    (hp-test ops "after" "key >= (uintptr_t) p->end")
-    (hp-action ops "right" "p = p->right;")
-    (hp-action ops "hit" "return p;")
-    (cat3 "  uintptr_t key = (uintptr_t) start;\n  struct mem_node *p = mem_root;\n" (hp-code defs "heap-find-region" ops) "")))
-
-(defun hp-insert-region ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "invalid" "!lo || hi <= lo || hi > INT64_MAX")
-    (hp-action ops "reject" "emacs_abort ();")
-    (hp-test ops "present" "p != MEM_NIL")
-    (hp-action ops "remember" "parent = p; side = (int64_t) lp_region_side (lo, hi, (uintptr_t) p->start, (uintptr_t) p->end);")
-    (hp-test ops "before" "side < 0")
-    (hp-test ops "after" "side > 0")
-    (hp-action ops "left" "p = p->left;")
-    (hp-action ops "right" "p = p->right;")
-    (hp-action ops "create" "x = xmalloc (sizeof *x);\nx->start = start; x->end = end; x->type = type; x->owner = owner; x->arena = NULL;\nx->left = x->right = MEM_NIL; x->parent = parent; x->color = MEM_RED;")
-    (hp-test ops "below" "!min_heap_address || lo < min_heap_address")
-    (hp-action ops "lower" "min_heap_address = lo;")
-    (hp-test ops "higher" "hi > max_heap_address")
-    (hp-action ops "raise" "max_heap_address = hi;")
-    (hp-test ops "child" "parent != NULL")
-    (hp-test ops "first" "lo < (uintptr_t) parent->start")
-    (hp-action ops "link-left" "parent->left = x;")
-    (hp-action ops "link-right" "parent->right = x;")
-    (hp-action ops "root" "mem_root = x;")
-    (hp-action ops "balance" "mem_insert_fixup (x);")
-    (cat3 "  uintptr_t lo = (uintptr_t) start, hi = (uintptr_t) end;\n  int64_t side;\n  struct mem_node *p = mem_root, *parent = NULL, *x;\n" (hp-code defs "heap-insert-region" ops) "\n  return x;")))
-
-(defun hp-remove-region ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "invalid" "!z || z == MEM_NIL")
-    (hp-action ops "reject" "emacs_abort ();")
-    (hp-test ops "fork" "z->left != MEM_NIL && z->right != MEM_NIL")
-    (hp-action ops "right" "y = z->right;")
-    (hp-test ops "smaller" "y->left != MEM_NIL")
-    (hp-action ops "left" "y = y->left;")
-    (hp-action ops "take-left" "x = y->left;")
-    (hp-action ops "take-right" "x = y->right;")
-    (hp-action ops "parent" "x->parent = y->parent;")
-    (hp-test ops "child" "y->parent != NULL")
-    (hp-test ops "first" "y == y->parent->left")
-    (hp-action ops "link-left" "y->parent->left = x;")
-    (hp-action ops "link-right" "y->parent->right = x;")
-    (hp-action ops "root" "mem_root = x;")
-    (hp-test ops "moved" "y != z")
-    (hp-action ops "move" "z->start = y->start; z->end = y->end; z->type = y->type; z->owner = y->owner; z->arena = y->arena;")
-    (hp-test ops "black" "y->color == MEM_BLACK")
-    (hp-action ops "balance" "mem_delete_fixup (x);")
-    (hp-action ops "release" "mem_z.parent = NULL; xfree (y);")
-    (cat3 "  struct mem_node *x, *y = z;\n" (hp-code defs "heap-remove-region" ops) "")))
-
-(defun hp-repair-insert ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "conflict" "x != mem_root && x->parent->color == MEM_RED")
-    (hp-action ops "orient" "grand = x->parent->parent;\nleft = x->parent == grand->left;\nuncle = left ? grand->right : grand->left;")
-    (hp-test ops "red" "uncle->color == MEM_RED")
-    (hp-action ops "recolor" "x->parent->color = uncle->color = MEM_BLACK;\ngrand->color = MEM_RED;")
-    (hp-action ops "ascend" "x = grand;")
-    (hp-test ops "inside" "x == (left ? x->parent->right : x->parent->left)")
-    (hp-action ops "straighten" "x = x->parent; (left ? mem_rotate_left : mem_rotate_right) (x);")
-    (hp-action ops "paint" "x->parent->color = MEM_BLACK; grand->color = MEM_RED;")
-    (hp-action ops "rotate" "(left ? mem_rotate_right : mem_rotate_left) (grand);")
-    (hp-action ops "finish" "mem_root->color = MEM_BLACK;")
-    (cat3 "  bool left;\n  struct mem_node *uncle, *grand;\n" (hp-code defs "heap-repair-insert" ops) "")))
-
-(defun hp-repair-delete ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "deficit" "x != mem_root && x->color == MEM_BLACK")
-    (hp-action ops "orient" "left = x == x->parent->left;")
-    (hp-action ops "sibling" "w = left ? x->parent->right : x->parent->left;")
-    (hp-test ops "missing" "w == MEM_NIL")
-    (hp-action ops "reject" "emacs_abort ();")
-    (hp-test ops "red" "w->color == MEM_RED")
-    (hp-action ops "swap" "w->color = MEM_BLACK; x->parent->color = MEM_RED;")
-    (hp-action ops "rotate" "(left ? mem_rotate_left : mem_rotate_right) (x->parent);")
-    (hp-test ops "both" "w->left->color == MEM_BLACK && w->right->color == MEM_BLACK")
-    (hp-action ops "ascend" "w->color = MEM_RED; x = x->parent;")
-    (hp-test ops "far-black" "(left ? w->right : w->left)->color == MEM_BLACK")
-    (hp-action ops "paint" "(left ? w->left : w->right)->color = MEM_BLACK; w->color = MEM_RED;")
-    (hp-action ops "turn" "(left ? mem_rotate_right : mem_rotate_left) (w);")
-    (hp-action ops "restore" "w->color = x->parent->color; x->parent->color = MEM_BLACK;\n(left ? w->right : w->left)->color = MEM_BLACK;")
-    (hp-action ops "done" "x = mem_root;")
-    (hp-action ops "finish" "x->color = MEM_BLACK;")
-    (cat3 "  bool left;\n  struct mem_node *w;\n" (hp-code defs "heap-repair-delete" ops) "")))
-
-(defun hp-rotate ((defs node) (left bool)) str
-  (let ((ops (node "")))
-    (hp-test ops "invalid" "y == MEM_NIL")
-    (hp-action ops "reject" "emacs_abort ();")
-    (hp-action ops "transfer" (if left "x->right = y->left;" "x->left = y->right;"))
-    (hp-test ops "subtree" (if left "y->left != MEM_NIL" "y->right != MEM_NIL"))
-    (hp-action ops "adopt" (if left "y->left->parent = x;" "y->right->parent = x;"))
-    (hp-action ops "parent" "y->parent = x->parent;")
-    (hp-test ops "child" "x->parent != NULL")
-    (hp-test ops "first" "x == x->parent->left")
-    (hp-action ops "link-left" "x->parent->left = y;")
-    (hp-action ops "link-right" "x->parent->right = y;")
-    (hp-action ops "root" "mem_root = y;")
-    (hp-action ops "attach" (if left "y->left = x; x->parent = y;" "y->right = x; x->parent = y;"))
-    (cat3 (if left "  struct mem_node *y = x->right;\n" "  struct mem_node *y = x->left;\n") (hp-code defs "heap-rotate" ops) "")))
-
-(defun hp-scan-roots ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "reverse" "hi < lo")
-    (hp-action ops "swap" "uintptr_t tmp = lo; lo = hi; hi = tmp;")
-    (hp-test ops "invalid" "(lo & 7) || hi > INT64_MAX || (!lo && hi)")
-    (hp-action ops "reject" "emacs_abort ();")
-    (hp-test ops "whole" "lp_extent (lo, 8, hi)")
-    (hp-action ops "read" "word = rt_lp_mem_read (lo, hi - lo, 0);")
-    (hp-action ops "mark" "mark_maybe_pointer ((void *) word, false);")
-    (hp-action ops "unmask" "ckd_add (&symbol, (intptr_t) word, (intptr_t) lispsym);")
-    (hp-action ops "mark-symbol" "mark_maybe_pointer ((void *) symbol, true);")
-    (hp-action ops "advance" "lo += sizeof word;")
-    (cat3 "  static_assert (USE_LSB_TAG && GC_POINTER_ALIGNMENT == sizeof (void *) && sizeof (void *) == 8);\n  uintptr_t lo = (uintptr_t) start, hi = (uintptr_t) end, word;\n  intptr_t symbol;\n" (hp-code defs "heap-scan-roots" ops) "")))
-
 (defun hp-queue-finalizers ((defs node)) str
   (let ((ops (node "")))
     (hp-test ops "more" "p != src")
@@ -966,25 +803,43 @@ if (!rt_lp_mem_move ((uintptr_t) tb, SBLOCK_SIZE, (uintptr_t) to - (uintptr_t) t
     (cat3 "  struct sblock *p = large_sblocks, *next, *live = NULL;\n" (hp-code defs "heap-sweep-large-strings" ops) "")))
 
 (defun hp-registry-and-roots ((s str) (defs node)) str
-  (let* ((s (cc-replace s "static void *min_heap_address, *max_heap_address;"
-                          "static uintptr_t min_heap_address, max_heap_address;"))
-         (s (cc-replace s "  enum mem_type type;\n};"
-                          "  enum mem_type type;\n  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR, LP_TABLE } owner;\n  struct ablocks *arena;\n};"))
-         (s (cc-replace s "mem_insert (void *, void *, enum mem_type);"
-                          "mem_insert (void *, void *, enum mem_type, enum lp_owner);"))
-         (s (cc-replace s "mem_insert (void *start, void *end, enum mem_type type)"
-                          "mem_insert (void *start, void *end, enum mem_type type, enum lp_owner owner)"))
+  (let* ((s (cc-edit s "  enum mem_type type;\n};\n\n/* Root of the tree"
+                     "/* Addresses of staticpro'd variables."
+"  enum mem_type type;
+  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR, LP_TABLE } owner;
+  struct ablocks *arena;
+};
+static_assert (sizeof (struct mem_node) == 64 && MEM_BLACK == 0 && MEM_RED == 1);
+static_assert (offsetof (struct mem_node, left) == 0 && offsetof (struct mem_node, right) == 8
+               && offsetof (struct mem_node, parent) == 16 && offsetof (struct mem_node, start) == 24
+               && offsetof (struct mem_node, end) == 32 && offsetof (struct mem_node, color) == 40
+               && offsetof (struct mem_node, type) == 44 && offsetof (struct mem_node, owner) == 48
+               && offsetof (struct mem_node, arena) == 56);
+static_assert (sizeof (enum mem_type) == 4 && sizeof (enum lp_owner) == 4);
+extern struct mem_node lp_mem_z;
+#define MEM_NIL (&lp_mem_z)
+extern void mem_init (void);
+extern struct mem_node *mem_insert (void *, void *, enum mem_type, enum lp_owner);
+extern void mem_delete (struct mem_node *);
+extern struct mem_node *mem_find (void *);
+
+"))
          (s (cc-replace s "      MEM_TYPE_VECTOR_BLOCK);" "      MEM_TYPE_VECTOR_BLOCK, LP_VECTOR);"))
-         (s (cc-edit-body s "\nmem_find (void *start)" (hp-find-region defs)))
-         (s (cc-edit-body s "\nmem_insert (void *start," (hp-insert-region defs)))
-         (s (cc-edit-body s "\nmem_delete (struct mem_node *z)" (hp-remove-region defs)))
-         (s (cc-edit-body s "\nmem_insert_fixup (struct mem_node *x)" (hp-repair-insert defs)))
-         (s (cc-edit-body s "\nmem_delete_fixup (struct mem_node *x)" (hp-repair-delete defs)))
-         (s (cc-edit-body s "\nmem_rotate_left (struct mem_node *x)" (hp-rotate defs true)))
-         (s (cc-edit-body s "\nmem_rotate_right (struct mem_node *x)" (hp-rotate defs false)))
+         (s (cc-edit s "/* Initialize this part of alloc.c.  */\n\nstatic void\nmem_init (void)"
+                     "/* If P is a pointer into a live Lisp string object" ""))
          (s (cc-edit-body s "\nmark_maybe_pointer (void *p," (hp-candidate defs)))
          (s (cc-edit-body s "\nlive_small_vector_holding (struct mem_node *m," (hp-find-vector defs)))
-         (s (cc-edit-body s "\nmark_memory (void const *start," (hp-scan-roots defs)))
+         (s (cc-edit s "void ATTRIBUTE_NO_SANITIZE_ADDRESS\nmark_memory (void const *start,"
+                     "#ifndef HAVE___BUILTIN_UNWIND_INIT"
+"static_assert (USE_LSB_TAG && GC_POINTER_ALIGNMENT == 8 && sizeof (void *) == 8);
+void lp_host_mark (uintptr_t, uintptr_t);
+uintptr_t lp_host_symbols (void);
+void lp_host_invalid (void);
+void lp_host_mark (uintptr_t p, uintptr_t symbol) { mark_maybe_pointer ((void *) p, symbol != 0); }
+uintptr_t lp_host_symbols (void) { return (uintptr_t) lispsym; }
+void lp_host_invalid (void) { emacs_abort (); }
+
+"))
          (s (cc-edit-body s "\nqueue_doomed_finalizers (struct Lisp_Finalizer *dest," (hp-queue-finalizers defs)))
          (s (cc-edit-body s "\nmark_finalizer_list (struct Lisp_Finalizer *head)" (hp-mark-finalizers defs)))
          (s (cc-edit-body s "\nrun_finalizers (struct Lisp_Finalizer *finalizers)" (hp-run-finalizers defs)))
@@ -1032,7 +887,7 @@ if (!rt_lp_mem_move ((uintptr_t) tb, SBLOCK_SIZE, (uintptr_t) to - (uintptr_t) t
     (hp-action ops "miss" "return NULL;")
     (hp-action ops "check" "return live_vector_pointer (v, p);")
     (hp-action ops "advance" "v = next;")
-    (cat3 "  struct vector_block *block = m->start;\n  struct Lisp_Vector *v = (struct Lisp_Vector *) block->data, *next;\n" (hp-code defs "heap-find-vector" ops) "")))
+    (cat3 "  struct vector_block *block = m->start;\n  struct Lisp_Vector *v = (struct Lisp_Vector *) block->data, *next;\n" (hp-code defs "heap-find-vector" ops) "\n  return NULL;")))
 
 ; Derive the dereferenced pointer from the registered allocation, never
 ; from the untrusted stack word. The field list follows the pinned ABI.
@@ -1100,33 +955,6 @@ i = h->index[bucket]; probes = h->count;")
     (cat "  ptrdiff_t capacity = HASH_TABLE_SIZE (h), slot = 0, i, probes, remaining = h->count;
   Lisp_Object key;
 " (hp-code defs "heap-follow-links" ops))))
-
-; A table allocation has its own registry family. A resize can drop a
-; borrowed pointer into the dump, but must never free or debit that image.
-(defun hp-table-storage ((defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "present" "p && !pdumper_object_p (p)")
-    (hp-test ops "owned" "(entry = lp_storage_valid (p, bytes)) != NULL")
-    (hp-action ops "bad" "emacs_abort ();")
-    (hp-action ops "forget" "mem_delete (entry);")
-    (hp-action ops "debit" "hash_table_allocated_bytes -= bytes;")
-    (hp-action ops "release" "xfree (p);")
-    (cat3 "static struct mem_node *
-lp_storage_valid (void *p, ptrdiff_t bytes)
-{
-  struct mem_node *m = mem_find (p);
-  return m != MEM_NIL && m->owner == LP_TABLE
-    && lp_storage_owner ((uintptr_t) p, (uintptr_t) m->start,
-                         (uintptr_t) m->end, bytes, hash_table_allocated_bytes) ? m : NULL;
-}
-
-static void
-lp_storage_release (void *p, ptrdiff_t bytes)
-{
-  struct mem_node *entry;
-" (hp-code defs "heap-release-storage" ops) "
-}
-")))
 
 (defun hp-dispose-table ((defs node)) str
   (let ((ops (node "")))
@@ -1286,20 +1114,22 @@ o->buckets = NULL; o->count = o->size_bits = 0;" "lp_storage_release (buckets, b
          (sig "cleanup_vector (struct Lisp_Vector *vector, ptrdiff_t bytes)")
          (s (cc-replace s "cleanup_vector (struct Lisp_Vector *vector)" sig))
          (s (cc-edit-body s sig (hp-destructor defs)))
+         (s (cc-replace s "static ptrdiff_t hash_table_allocated_bytes = 0;"
+"extern ptrdiff_t rt_lp_rb_usage_for_gc (void);
+#define hash_table_allocated_bytes (rt_lp_rb_usage_for_gc ())"))
          (s (cc-replace s "/* Release extra resources still in use by VECTOR,"
-                          (cat (hp-table-storage defs) "\n/* Release extra resources still in use by VECTOR,")))
-         (s (cc-edit-body s "\nhash_table_alloc_bytes (ptrdiff_t nbytes)"
-"  if (!nbytes) return NULL;
-  if (!lp_extent (hash_table_allocated_bytes, nbytes, PTRDIFF_MAX)) memory_full (SIZE_MAX);
-  void *p = xmalloc (nbytes);
-  mem_insert (p, (char *) p + nbytes, MEM_TYPE_NON_LISP, LP_TABLE);
-  hash_table_allocated_bytes += nbytes;
-  tally_consing (nbytes);
-  return p;")))
-    (cc-edit-body s "\nhash_table_free_bytes (void *p, ptrdiff_t nbytes)"
-"  if (nbytes < 0 || (!p && nbytes)) emacs_abort ();
-  lp_storage_release (p, nbytes);
-  tally_consing (-nbytes);")))
+"extern struct mem_node *rt_lp_rb_storage_valid (void *, ptrdiff_t);
+extern void rt_lp_rb_storage_release (void *, ptrdiff_t);
+#define lp_storage_valid rt_lp_rb_storage_valid
+#define lp_storage_release rt_lp_rb_storage_release
+
+/* Release extra resources still in use by VECTOR,")))
+    (cc-edit s "/* Like xmalloc, but makes allocation count toward the total consing"
+               "/* Put an entry in staticvec,"
+"void lp_host_tally (ptrdiff_t);
+void lp_host_tally (ptrdiff_t bytes) { tally_consing (bytes); }
+
+")))
 
 (defun hp-recycle-cons ((s str) (defs node)) str
   (let ((ops (node "")))
@@ -1367,31 +1197,123 @@ init_finalizer_list ("))))
 
 ; The fixed imports are only visible to the embedded memory module.
 ; User-supplied scalar programs never share this instruction table.
-(defun hp-memory-native ((labels i64)) unit
-  (let* ((bindings (node "")) (decls (node "")) (src (hp-memory-source))
-         (defs (read-all src)))
+(defun hp-memory-native ((labels i64) (source str) (emit bool) (port bool)) unit
+  (let* ((bindings (node "")) (decls (node "")) (defs (nm-checked source))
+         (pieces (node "")))
     (rt-bindings bindings decls (rt-math) "math")
     (rt-bindings bindings decls
       (read-all "(malloc 1) (calloc 2) (realloc 2) (free 1) (aligned_alloc 2)
-                 (abort 0) (memmove 3) (memset 3)") "sys")
+                 (abort 0)") "sys")
+    ; A failed span calculation returns zero. Keep the guard at the
+    ; instruction itself, including when a source-level guard is omitted.
     (rt-bindings bindings decls
-      (read-all "(ld 1 \"ldr x0,[x0]\") (st 2 \"str x1,[x0]\")
-                 (drop_one 2 \"blr x1\")") "op")
-    (let ((checked (cat3 (join decls "\n") "\n" src)))
+      (read-all "(gc_size 0 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nldr x0,[x9,#8]\")
+                 (gc_depth 0 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nldr x0,[x9,#16]\")
+                 (gc_set_depth 1 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nstr x0,[x9,#16]\")
+                 (gc_take_buffer 0 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nldr x0,[x9]\")
+                 (gc_install 2 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nstp x0,x1,[x9]\")
+                 (gc_slot 1 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nldp x10,x11,[x9]\\ncbz x10,1f\\ncmp x0,x11\\nb.lo 2f\\n1: bl _lp_host_invalid\\n2: add x0,x10,x0,lsl #4\")
+                 (gc_finish 2 \"adrp x9,_lp_mark_stk@PAGE\\nadd x9,x9,_lp_mark_stk@PAGEOFF\\nstr x1,[x9,#16]\")
+                 (gc_count 1 \"ldr x0,[x0]\")
+                 (gc_value 1 \"ldr x0,[x0,#8]\")
+                 (gc_set_count 2 \"str x1,[x0]\")
+                 (gc_set_value 2 \"str x1,[x0,#8]\")
+                 (gc_load_word 1 \"ldr x0,[x0,#8]\\nldr x0,[x0]\")
+                 (gc_skip 1 \"bl _lp_host_skip\")
+                 (gc_visit 1 \"bl _lp_host_visit\")
+                 (rb_nil 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nmov x0,x9\")
+                 (rb_null 0 \"mov x0,#0\")
+                 (rb_allocate 0 \"mov x0,#64\\nbl _rt_lp_xmalloc\")
+                 (rb_retire 1 \"bl _rt_lp_xfree\")
+                 (host_bad_registry 0 \"bl _lp_host_invalid\")
+                 (rb_left 1 \"ldr x0,[x0,#0]\")
+                 (rb_set_left 2 \"str x1,[x0,#0]\")
+                 (rb_right 1 \"ldr x0,[x0,#8]\")
+                 (rb_set_right 2 \"str x1,[x0,#8]\")
+                 (rb_parent 1 \"ldr x0,[x0,#16]\")
+                 (rb_set_parent 2 \"str x1,[x0,#16]\")
+                 (rb_start 1 \"ldr x0,[x0,#24]\")
+                 (rb_set_start 2 \"str x1,[x0,#24]\")
+                 (rb_end 1 \"ldr x0,[x0,#32]\")
+                 (rb_set_end 2 \"str x1,[x0,#32]\")
+                 (rb_color 1 \"ldr w0,[x0,#40]\")
+                 (rb_set_color 2 \"str w1,[x0,#40]\")
+                 (rb_type 1 \"ldr w0,[x0,#44]\")
+                 (rb_set_type 2 \"str w1,[x0,#44]\")
+                 (rb_owner 1 \"ldr w0,[x0,#48]\")
+                 (rb_set_owner 2 \"str w1,[x0,#48]\")
+                 (rb_arena 1 \"ldr x0,[x0,#56]\")
+                 (rb_set_arena 2 \"str x1,[x0,#56]\")
+                 (rb_root 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#64]\")
+                 (rb_set_root 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#64]\")
+                 (rb_low 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#72]\")
+                 (rb_set_low 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#72]\")
+                 (rb_high 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#80]\")
+                 (rb_set_high 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#80]\")
+                 (host_oom 1 \"bl _memory_full\")
+                 (host_mark 2 \"bl _lp_host_mark\")
+                 (host_symbols 0 \"bl _lp_host_symbols\")
+                 (host_bad_stack 0 \"bl _lp_host_invalid\")
+                 (host_strlen 1 \"bl _strlen\")
+                 (host_putenv 1 \"bl _putenv\\nsxtw x0,w0\")
+                 (host_sbytes 1 \"bl _lp_host_sbytes\")
+                 (host_sdata 1 \"bl _lp_host_sdata\")
+                 (rb_address 1 \"\")
+                 (rb_manage 1 \"\")
+                 (rb_unmanage 1 \"\")
+                 (rb_table 1 \"\")
+                 (rb_untable 1 \"\")
+                 (rb_usage 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#88]\")
+                 (rb_set_usage 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#88]\")
+                 (host_tally 1 \"bl _lp_host_tally\")
+                 (host_probe 1 \"bl _lp_host_probe\")
+                 (host_dumped 1 \"bl _lp_host_dumped\")
+                 (host_end 1 \"bl _lp_host_end\")
+                 (host_capacity 4 \"bl _rt_lp_capacity\")
+                 (host_array_bytes 2 \"bl _rt_lp_array_bytes\")
+                 (ld 1 \"cbnz x0,1f\\nbl _abort\\n1: ldr x0,[x0]\")
+                 (st 2 \"cbnz x0,1f\\nbl _abort\\n1: str x1,[x0]\")
+                 (take_word 1 \"cbnz x0,1f\\nbl _abort\\n1: ldr x1,[x0]\\nstr xzr,[x0]\\nmov x0,x1\")
+                 (drop_one 2 \"cbnz x1,1f\\nbl _abort\\n1: blr x1\")
+                 (sys_memmove 3 \"cbz x0,1f\\ncbnz x1,2f\\n1: bl _abort\\n2: bl _memmove\")
+                 (sys_memset 3 \"cbnz x0,1f\\nbl _abort\\n1: bl _memset\")") "op")
+    (each defs (lambda ((d node)) unit (put pieces (iv-text d))))
+    (let ((checked (cat3 (join decls "\n") "\n" (join pieces "\n"))))
       (compile-file checked (read-all checked) "check" (compiler-options false)))
     (each defs (lambda ((d node)) unit
       (require (and (= (head d) "defun") (begins (get d 1) "lp_")
                     (= (get d 3) "i64") (<= (size (at d 2)) 8)) "memory ABI")
       (push! bindings (two (get d 1) (iv-num (size (at d 2))) (node (cat "bl _rt_" (get d 1)))))))
-    (let ((c (rt-context bindings 0)))
-      (move c labels)
-      (print ".text\n.p2align 2")
-      (each defs (lambda ((d node)) unit
-        (print (cat ".private_extern _rt_" (get d 1)))
-        (rt-function c d))))))
+    (when emit
+      (let ((c (rt-context bindings 0)))
+        (move c labels)
+        (print ".text\n.p2align 2")
+        (let ((first (if port (size (read-all (hp-memory-source))) 0)))
+          (fold (i first (size defs)) (k 0)
+            (let ((d (at defs i)))
+              (unless (and (= (arg 0) "emacs-base") (ml-mark? (get d 1)))
+                (print (cat ".private_extern _rt_" (get d 1)))
+                (rt-function c d))) 0)
+          (progn0))))))
+
+(defun hp-emacs-object () unit
+  (hp-memory-native 0 (cat3 (hp-memory-source) "\n" (hp-emacs-source)) true true)
+  ; One 64-byte black leaf followed by root, low, high and table bytes.
+  (print ".private_extern _lp_mem_z\n.zerofill __DATA,__bss,_lp_mem_z,96,3\n.text\n.p2align 2")
+  (unless (= (arg 0) "emacs-base") (print ".private_extern _lp_mark_stk\n.zerofill __DATA,__bss,_lp_mark_stk,24,3\n.text\n.p2align 2"))
+  (each (read-all "mark_object mark_objects process_mark_stack grow_mark_stack mark_stack_empty_p
+                   mark_stack_push_value mark_stack_push_values mark_stack_pop
+                   mem_init mem_find mem_insert mem_delete hash_table_alloc_bytes hash_table_free_bytes
+                   xmalloc xzalloc xrealloc xfree xnmalloc xnrealloc xpalloc
+                   xstrdup xlispstrdup dupstring xputenv mark_memory lisp_malloc lisp_free
+                   new_region_cache free_region_cache invalidate_region_cache
+                   know_region_cache region_cache_forward region_cache_backward")
+    (lambda ((name node)) unit
+      (unless (and (= (arg 0) "emacs-base") (ml-mark? (cat "lp_" (tag name))))
+        (print (cat4 ".globl _" (tag name) "\n_" (cat3 (tag name) ":\nb _rt_lp_" (tag name))))))))
 
 (defun hp-memory-header () unit
-  (each (read-all (hp-memory-source)) (lambda ((d node)) unit
+  (each (nm-checked (hp-memory-source)) (lambda ((d node)) unit
     (let ((params (node "")))
       (each (at d 2) (lambda ((p node)) unit
         (require (= (get p 1) "i64") "memory parameter")

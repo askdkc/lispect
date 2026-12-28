@@ -400,6 +400,8 @@ test-emacs-editor: emacs-editor
 # Exercise both compiler frontends without an Emacs installation or source tree.
 .PHONY: test-emacs-tools
 test-emacs-tools: emacs-module emacs-core
+	python3 bench/emacs/core/flow-check.py
+	python3 bench/emacs/core/memory-check.py $(ARM_OUT)/lispect-core
 	cat compiler/emacs-heap.lisp bench/emacs/core/heap-control.lisp | $(ARM_OUT)/lispect run -
 	@set -eu; dir=$$(mktemp -d "$(abspath $(ARM_OUT))/emacs.XXXXXXXX"); \
 	trap 'rm -rf "$$dir"' EXIT; \
@@ -409,7 +411,7 @@ test-emacs-tools: emacs-module emacs-core
 
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core
-$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
+$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
 	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '(defun hp-source () str "' >> $(ARM_OUT)/core-tool.lisp
@@ -418,7 +420,10 @@ $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/em
 	printf '%s\n' '(defun hp-memory-source () str "' >> $(ARM_OUT)/core-tool.lisp
 	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-memory.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
-	cat compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
+	printf '%s\n' '(defun hp-emacs-source () str "' >> $(ARM_OUT)/core-tool.lisp
+	sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp >> $(ARM_OUT)/core-tool.lisp
+	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
+	cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
 
 # Regenerate the optimized translation units in an isolated directory.
@@ -438,6 +443,14 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" header "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/lispect-core.h"
 	"$(CORE_TOOL)" assembly "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/core.s"
 	as -arch arm64 -o "$(CORE_GEN)/core.o" "$(CORE_GEN)/core.s"
+	"$(CORE_TOOL)" emacs-base - > "$(CORE_GEN)/emacs.s"
+	"$(CORE_TOOL)" mark-ir - > "$(CORE_GEN)/lispect-mark.ll"
+	"$(CORE_TOOL)" heap-ir "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/alloc-host.c"
+	cp compiler/emacs-mark.ll tools/emacs-flow.py "$(CORE_GEN)/"
+	cp tools/emacs-alloc.mk "$(CORE_GEN)/lispect-alloc.mk"
+	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" compiler/emacs-mark.ll > "$(CORE_GEN)/mark-check.ll"
+	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-check.ll" -o "$(CORE_GEN)/mark-check.o"
+	as -arch arm64 -o "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/emacs.s"
 	@export tool="$(CORE_TOOL)" src="$(EMACS_SOURCE)/src" gen="$(CORE_GEN)"; \
 	printf '%s\n' $(CORE_FILES) | xargs -n 1 -P $(CORE_JOBS) sh -c '\
 	  "$$tool" adapt "$$src" "$$1" > "$$gen/$$1"' adapt
@@ -462,22 +475,24 @@ verify-emacs-heap: prepare-emacs-core
 
 sanitize-emacs-core: test-emacs-core
 	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/heap-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/heap-san"
 	"$(CORE_GEN)/heap-san"
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/registry-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/registry-san"
 	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	awk '/^  ptrdiff_t capacity = HASH_TABLE_SIZE/ { emit=1 } emit && /^h = h->next_weak;/ { exit } emit { print }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/links-under-test.inc"
 	awk -f bench/emacs/core/registry.awk "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/registry-under-test.inc"
-	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/registry-check"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/registry-check"
 	"$(CORE_GEN)/registry-check"
 	sed -n '/^lp_mark_run (Lisp_Object /,/^\/\* Traverse and mark objects/{ /^\/\* Traverse and mark objects/!p; }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/mark-under-test.inc"
-	sed -n -e '/^xmalloc (size_t size)/,/^\/\* Like strdup/{ /^\/\* Like strdup/!p; }' \
-	  -e '/^#if !HAVE_ALIGNED_ALLOC/,/^\/\* Number of intervals allocated/{ /^\/\* Number of intervals allocated/!p; }' \
+	sed -n '/^#if !HAVE_ALIGNED_ALLOC/,/^\/\* Number of intervals allocated/{ /^\/\* Number of intervals allocated/!p; }' \
 	  "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/heap-under-test.inc"
-	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/heap-check"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/heap-check"
 	"$(CORE_GEN)/heap-check"
+	sed '/^#include/d' "$(EMACS_SOURCE)/src/region-cache.c" > "$(CORE_GEN)/region-original.inc"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" -I"$(EMACS_SOURCE)/src" bench/emacs/core/region-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/region-check"
+	"$(CORE_GEN)/region-check"
 	$(ARM_OUT)/emacs-core-check "$(EMACS_SOURCE)/src" "$(CORE_GEN)" > "$(CORE_GEN)/check.m"
 	cd "$(CORE_GEN)" && clang -arch arm64 -O2 check.m core.o -o check && ./check
 	printf '%s\n' 'long span(long a, long b) { if (a>b) return a-b; return b-a; }' \
@@ -499,7 +514,12 @@ build-emacs-core: test-emacs-core
 	$(MAKE) -j$(CORE_JOBS) > ../build.log 2>&1; $(MAKE) install > ../install.log 2>&1; \
 	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
 	cp "$$work/generated/font-lock.el" lisp/font-lock.el; \
-	for f in $(CORE_FILES) lispect-core.h; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	cp "$$work/generated/emacs.o" src/lispect-port.o; \
+	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o,$$(doc_obj)) lispect-port.o /' src/Makefile; \
+	grep -q '^obj = .*lispect-port.o' src/Makefile; \
+	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	cp "$$work/generated/alloc-host.c" src/alloc.c; \
+	printf '\ninclude lispect-alloc.mk\n' >> src/Makefile; \
 	$(MAKE) -C src -W pdumper.c -W alloc.c -j2 CFLAGS="-O2 -flto=thin" alloc.o pdumper.o > ../mark-build.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
 	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \
@@ -527,6 +547,17 @@ check-emacs-apps:
 	  tail -3 "$(CORE_WORK)/$$app.ert"; \
 	done
 	cmp "$(CORE_WORK)/Standard.buffer" "$(CORE_WORK)/Lispect.buffer"
+
+.PHONY: check-emacs-eln-gc
+check-emacs-eln-gc: emacs-module
+	@set -eu; exe="$(abspath $(CORE_WORK))/Lispect.app/Contents/MacOS/Emacs"; \
+	file="$(abspath $(CORE_WORK))/gc.eln"; \
+	$(ARM_OUT)/lispect-emacs eln-strict bench/emacs/core/eln-gc.el "$$file" "--emacs=$$exe"; \
+	for run in 1 2 3 4 5; do \
+	  for fn in lp-gc-control lp-gc-integers lp-gc-list; do \
+	    "$$exe" -Q --batch -l bench/emacs/core/eln-gc-check.el "$$file" "$$fn" 1000000; \
+	  done; \
+	done
 
 .PHONY: benchmark-emacs-scans benchmark-emacs-heap benchmark-emacs-weak benchmark-emacs-links
 CORE_REFERENCE ?= Standard

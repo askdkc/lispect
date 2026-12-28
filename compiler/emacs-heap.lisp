@@ -3,22 +3,6 @@
 ; The Emacs backend specializes these calls at build time so a collection
 ; needs neither a Lispect heap nor a second garbage collector.
 
-(defun heap-allocate ((zero (fn () bool)) (clear (fn () unit))
-                      (raw (fn () unit)) (failed (fn () bool))
-                      (oom (fn () unit)) (tracked (fn () bool))
-                      (register (fn () unit)) (probe (fn () unit))) unit
-  (if (funcall zero) (funcall clear) (funcall raw))
-  (when (funcall failed) (funcall oom))
-  (when (funcall tracked) (funcall register))
-  (funcall probe))
-
-(defun heap-release ((owned (fn () bool)) (lookup-block (fn () unit))
-                     (release (fn () unit)) (forget (fn () unit))) unit
-  (when (funcall owned)
-    (funcall lookup-block)
-    (funcall forget)
-    (funcall release)))
-
 (defun heap-slot ((reusable (fn () bool)) (take (fn () unit))
                   (full (fn () bool)) (refill (fn () unit))
                   (valid (fn () bool)) (abort-slot (fn () unit))
@@ -30,58 +14,35 @@
         (unless (funcall valid) (funcall abort-slot))
         (funcall claim))))
 
-(defun heap-push ((full (fn () bool)) (grow (fn () unit))
-                  (room (fn () bool)) (bad (fn () unit))
-                  (publish (fn () unit))) unit
-  (when (funcall full) (funcall grow))
-  (unless (funcall room) (funcall bad))
-  (funcall publish))
-
-(defun heap-pop ((single (fn () bool)) (pop-one (fn () unit))
-                 (skip (fn () unit)) (valid (fn () bool))
-                 (bad (fn () unit)) (take (fn () unit))
-                 (empty (fn () bool)) (drop (fn () unit))) unit
-  (if (funcall single)
-      (funcall pop-one)
-      (progn
-        (funcall skip)
-        (unless (funcall valid) (funcall bad))
-        (funcall take)
-        (when (funcall empty) (funcall drop)))))
-
 ; Never cross a quit checkpoint or allocate while publishing a fresh run.
 (defun heap-fill ((more (fn () bool)) (fresh (fn () bool))
                   (fill (fn () unit)) (one (fn () unit))) unit
   (while (funcall more)
     (if (funcall fresh) (funcall fill) (funcall one))))
 
-; Keep each nested mark request above its caller's stack watermark.
 ; Follow cons edges in depth-first order without recursion.
-(defun heap-mark ((pending (fn () bool)) (pop (fn () unit))
-                  (visit (fn () unit)) (cons-cell (fn () bool))
-                  (group (fn () bool)) (marked (fn () bool)) (mark (fn () unit))
-                  (immediate (fn () bool)) (remember (fn () unit))
-                  (has-tail (fn () bool)) (push-tail (fn () unit))
-                  (tail (fn () unit)) (head (fn () unit))
-                  (finish (fn () unit)) (other (fn () unit))) unit
-  (while (funcall pending)
-    (funcall pop)
-    (funcall visit)
-    (while (funcall cons-cell)
-      (if (funcall group)
-          (if (funcall has-tail) (funcall tail) (funcall finish))
-          (if (funcall marked)
-              (funcall finish)
-              (progn
-                (funcall mark)
-                (if (funcall immediate)
-                    (progn
-                      (funcall remember)
-                      (if (funcall has-tail) (funcall tail) (funcall finish)))
-                    (progn
-                      (when (funcall has-tail) (funcall push-tail))
-                      (funcall head)))))))
-    (funcall other)))
+(defun heap-mark ((visit (fn () unit)) (cons-cell (fn () bool))
+                (group (fn () bool)) (marked (fn () bool)) (mark (fn () unit))
+                (immediate (fn () bool)) (remember (fn () unit))
+                (has-tail (fn () bool)) (push-tail (fn () unit))
+                (tail (fn () unit)) (head (fn () unit))
+                (finish (fn () unit)) (other (fn () unit))) unit
+  (funcall visit)
+  (while (funcall cons-cell)
+    (if (funcall group)
+        (if (funcall has-tail) (funcall tail) (funcall finish))
+        (if (funcall marked)
+            (funcall finish)
+            (progn
+              (funcall mark)
+              (if (funcall immediate)
+                  (progn
+                    (funcall remember)
+                    (if (funcall has-tail) (funcall tail) (funcall finish)))
+                  (progn
+                    (when (funcall has-tail) (funcall push-tail))
+                    (funcall head)))))))
+  (funcall other))
 
 ; Marking can prepend more weak tables. Drain just the new prefix before
 ; restarting the full pass. Only an unchanged full pass permits pruning.
@@ -281,158 +242,6 @@
     (while (funcall block) (funcall release)))
   (funcall commit))
 
-; Region keys are half-open ranges. A lookup never modifies the sentinel.
-
-(defun heap-find-region
-    ((outside (fn () bool))
-     (miss (fn () unit))
-     (present (fn () bool))
-     (before (fn () bool))
-     (left (fn () unit))
-     (after (fn () bool))
-     (right (fn () unit))
-     (hit (fn () unit))) unit
-  (when (funcall outside) (funcall miss))
-  (while (funcall present)
-    (if (funcall before) (funcall left) (if (funcall after) (funcall right) (funcall hit))))
-  (funcall miss))
-
-(defun heap-insert-region
-    ((invalid (fn () bool))
-     (reject (fn () unit))
-     (present (fn () bool))
-     (remember (fn () unit))
-     (before (fn () bool))
-     (after (fn () bool))
-     (left (fn () unit))
-     (right (fn () unit))
-     (create (fn () unit))
-     (below (fn () bool))
-     (lower (fn () unit))
-     (higher (fn () bool))
-     (raise (fn () unit))
-     (child (fn () bool))
-     (first (fn () bool))
-     (link-left (fn () unit))
-     (link-right (fn () unit))
-     (root (fn () unit))
-     (balance (fn () unit))) unit
-  (when (funcall invalid) (funcall reject))
-  (while (funcall present)
-    (funcall remember)
-    (if (funcall before) (funcall left) (if (funcall after) (funcall right) (funcall reject))))
-  (funcall create)
-  (when (funcall below) (funcall lower))
-  (when (funcall higher) (funcall raise))
-  (if (funcall child) (if (funcall first) (funcall link-left) (funcall link-right)) (funcall root))
-  (funcall balance))
-
-(defun heap-remove-region
-    ((invalid (fn () bool))
-     (reject (fn () unit))
-     (fork (fn () bool))
-     (right (fn () unit))
-     (smaller (fn () bool))
-     (left (fn () unit))
-     (take-left (fn () unit))
-     (take-right (fn () unit))
-     (parent (fn () unit))
-     (child (fn () bool))
-     (first (fn () bool))
-     (link-left (fn () unit))
-     (link-right (fn () unit))
-     (root (fn () unit))
-     (moved (fn () bool))
-     (move (fn () unit))
-     (black (fn () bool))
-     (balance (fn () unit))
-     (release (fn () unit))) unit
-  (when (funcall invalid) (funcall reject))
-  (when (funcall fork) (funcall right) (while (funcall smaller) (funcall left)))
-  (if (funcall smaller) (funcall take-left) (funcall take-right))
-  (funcall parent)
-  (if (funcall child) (if (funcall first) (funcall link-left) (funcall link-right)) (funcall root))
-  (when (funcall moved) (funcall move))
-  (when (funcall black) (funcall balance))
-  (funcall release))
-
-(defun heap-repair-insert
-    ((conflict (fn () bool))
-     (orient (fn () unit))
-     (red (fn () bool))
-     (recolor (fn () unit))
-     (ascend (fn () unit))
-     (inside (fn () bool))
-     (straighten (fn () unit))
-     (paint (fn () unit))
-     (rotate (fn () unit))
-     (finish (fn () unit))) unit
-  (while (funcall conflict)
-    (funcall orient)
-    (if (funcall red) (progn (funcall recolor) (funcall ascend))
-      (progn (when (funcall inside) (funcall straighten)) (funcall paint) (funcall rotate))))
-  (funcall finish))
-
-(defun heap-repair-delete
-    ((deficit (fn () bool))
-     (orient (fn () unit))
-     (sibling (fn () unit))
-     (missing (fn () bool))
-     (reject (fn () unit))
-     (red (fn () bool))
-     (swap (fn () unit))
-     (rotate (fn () unit))
-     (both (fn () bool))
-     (ascend (fn () unit))
-     (far-black (fn () bool))
-     (paint (fn () unit))
-     (turn (fn () unit))
-     (restore (fn () unit))
-     (done (fn () unit))
-     (finish (fn () unit))) unit
-  (while (funcall deficit)
-    (funcall orient) (funcall sibling) (when (funcall missing) (funcall reject))
-    (when (funcall red) (funcall swap) (funcall rotate) (funcall sibling) (when (funcall missing) (funcall reject)))
-    (if (funcall both) (funcall ascend)
-      (progn
-        (when (funcall far-black) (funcall paint) (funcall turn) (funcall sibling) (when (funcall missing) (funcall reject)))
-        (funcall restore) (funcall rotate) (funcall done))))
-  (funcall finish))
-
-(defun heap-rotate
-    ((invalid (fn () bool))
-     (reject (fn () unit))
-     (transfer (fn () unit))
-     (subtree (fn () bool))
-     (adopt (fn () unit))
-     (parent (fn () unit))
-     (child (fn () bool))
-     (first (fn () bool))
-     (link-left (fn () unit))
-     (link-right (fn () unit))
-     (root (fn () unit))
-     (attach (fn () unit))) unit
-  (when (funcall invalid) (funcall reject))
-  (funcall transfer) (when (funcall subtree) (funcall adopt))
-  (funcall parent)
-  (if (funcall child) (if (funcall first) (funcall link-left) (funcall link-right)) (funcall root))
-  (funcall attach))
-
-(defun heap-scan-roots
-    ((reverse (fn () bool))
-     (swap (fn () unit))
-     (invalid (fn () bool))
-     (reject (fn () unit))
-     (whole (fn () bool))
-     (read (fn () unit))
-     (mark (fn () unit))
-     (unmask (fn () unit))
-     (mark-symbol (fn () unit))
-     (advance (fn () unit))) unit
-  (when (funcall reverse) (funcall swap))
-  (when (funcall invalid) (funcall reject))
-  (while (funcall whole) (funcall read) (funcall mark) (funcall unmask) (funcall mark-symbol) (funcall advance)))
-
 (defun heap-queue-finalizers
     ((more (fn () bool))
      (save (fn () unit))
@@ -607,15 +416,6 @@
   (unless (funcall consistent) (funcall bad))
   (funcall prepare)
   (funcall publish))
-
-(defun heap-release-storage ((present (fn () bool)) (owned (fn () bool))
-                             (bad (fn () unit)) (forget (fn () unit))
-                             (debit (fn () unit)) (release (fn () unit))) unit
-  (when (funcall present)
-    (unless (funcall owned) (funcall bad))
-    (funcall forget)
-    (funcall debit)
-    (funcall release)))
 
 ; Select the resource protocol once, from the saved header tag.
 (defun heap-destroy

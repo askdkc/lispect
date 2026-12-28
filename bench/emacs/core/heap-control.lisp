@@ -4,18 +4,6 @@
 (defun heap-never () unit (error "unexpected heap operation"))
 (defun heap-record ((trace node) (event str)) unit (push! trace (node event)))
 (let ((log (node "")))
-  (heap-allocate (function heap-true)
-                 (lambda () unit (heap-record log "clear")) (function heap-never)
-                 (function heap-false) (function heap-never) (function heap-true)
-                 (lambda () unit (heap-record log "register"))
-                 (lambda () unit (heap-record log "probe")))
-  (heap-release (function heap-true)
-                (lambda () unit (heap-record log "lookup"))
-                (lambda () unit (heap-record log "free"))
-                (lambda () unit (heap-record log "forget")))
-  (assert (= (join log " ") "clear register probe lookup forget free")))
-
-(let ((log (node "")))
   (heap-collect (lambda () unit (heap-record log "roots"))
                 (lambda () unit (heap-record log "fonts"))
                 (lambda () unit (heap-record log "undo"))
@@ -50,7 +38,7 @@
     (lambda () unit (heap-record log "prefix") (set-tag! cursor "ready"))
     (function heap-false) (function heap-never) (function heap-never))
   (assert (= (join log " ") "full visit prefix visit prefix visit full visit")))
-(print "Lispect allocation, finalization and weak traversal order passed")
+(print "Lispect finalization and weak traversal order passed")
 
 (let ((events (node "")))
   (heap-dispose-table

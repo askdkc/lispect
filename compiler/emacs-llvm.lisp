@@ -1,0 +1,95 @@
+; Lower checked mark-stack Lispect directly to LLVM. Named SSA values
+; avoid collisions with anonymous temporaries in the host translation unit.
+; Alloca slots for value-producing branches are promoted by LLVM.
+(defun ml-id ((c node)) str
+  (move c (+ (pos c) 1)) (cat "v" (tag c)))
+(defun ml-out ((c node) (line0 str)) unit (put (at c 0) line0))
+(defun ml-value ((c node) (rhs str)) str
+  (let ((v (cat "%" (ml-id c))))
+    (ml-out c (cat3 v " = " rhs)) v))
+(defun ml-test ((c node) (v str)) str
+  (ml-value c (cat3 "icmp ne i64 " v ", 0")))
+(defun ml-seq ((c node) (env node) (x node) (start i64)) str
+  (fold (i start (size x)) (last "0") (ml-expr c env (at x i))))
+(defun ml-branch ((c node) (env node) (x node)) str
+  (let* ((op (head x)) (yes (ml-id c)) (no (ml-id c)) (end (ml-id c))
+         (slot (cat "%" (ml-id c)))
+         (test (ml-test c (ml-expr c env (at x 1)))))
+    (put (at c 1) (cat slot " = alloca i64, align 8"))
+    (ml-out c (cat4 "br i1 " test ", label %" (cat3 yes ", label %" no)))
+    (ml-out c (cat yes ":"))
+    (let ((v (cond ((= op "unless") "0") ((= op "when") (ml-seq c env x 2))
+                   (else (ml-expr c env (at x 2))))))
+      (ml-out c (cat4 "store i64 " v ", ptr " slot)))
+    (ml-out c (cat "br label %" end))
+    (ml-out c (cat no ":"))
+    (let ((v (cond ((= op "when") "0") ((= op "unless") (ml-seq c env x 2))
+                   (else (ml-expr c env (at x 3))))))
+      (ml-out c (cat4 "store i64 " v ", ptr " slot)))
+    (ml-out c (cat "br label %" end))
+    (ml-out c (cat end ":"))
+    (ml-value c (cat "load i64, ptr " slot))))
+
+(defun ml-call ((c node) (env node) (x node)) str
+  (let* ((op (head x)) (args (node "")) (typed (node ""))
+         (binary (lookup (at c 2) op)))
+    (fold (i 1 (size x)) (k 0)
+      (let ((v (ml-expr c env (at x i))))
+        (put args v) (put typed (cat "i64 " v))) 0)
+    (if (found binary)
+      (let ((v (ml-value c (cat4 (get binary 0) " i64 " (get args 0) (cat ", " (get args 1))))))
+        (if (begins (get binary 0) "icmp") (ml-value c (cat3 "zext i1 " v " to i64")) v))
+      (let ((fn (if (begins op "lp_") (cat "ml_" op) op)))
+        (ml-value c (cat4 "call i64 @" fn "(" (cat (join typed ", ") ")")))))))
+
+(defun ml-expr ((c node) (env node) (x node)) str
+  (let ((op (head x)))
+    (cond ((integer? (tag x)) (tag x))
+          ((not (group? x)) (get (lookup env (tag x)) 0))
+          ((= op "progn") (ml-seq c env x 1))
+          ((= op "let*")
+           (let ((scope0 (copy env)))
+             (each (at x 1) (lambda ((b node)) unit
+               (let ((rhs (ml-expr c scope0 (at b 1)))) (push! scope0 (one (head b) (node rhs))))))
+             (ml-seq c scope0 x 2)))
+          ((or (= op "when") (= op "unless") (= op "if")) (ml-branch c env x))
+          ((or (= op "and") (= op "or"))
+           (let ((tree (fold (j 2 (size x)) (rhs (at x (- (size x) 1)))
+             (let ((test (at x (- (size x) j))))
+               (if (= op "and") (iv-if test rhs (node "0")) (iv-if test (node "1") rhs))))))
+             (ml-expr c env tree)))
+          ((= op "while")
+           (let ((loop0 (ml-id c)) (body (ml-id c)) (end (ml-id c)))
+             (ml-out c (cat "br label %" loop0)) (ml-out c (cat loop0 ":"))
+             (let ((test (ml-test c (ml-expr c env (at x 1)))))
+               (ml-out c (cat4 "br i1 " test ", label %" (cat3 body ", label %" end))))
+             (ml-out c (cat body ":")) (ml-seq c env x 2)
+             (ml-out c (cat "br label %" loop0)) (ml-out c (cat end ":")) "0"))
+          (else (ml-call c env x)))))
+
+(defun ml-function ((d node)) unit
+  (let* ((env (node "")) (args (node "")) (ops (node ""))
+         (c (add (two "0" (node "") (node "")) ops)))
+    (each (read-all "(+ add) (- sub) (* mul) (shr ashr) (logand and)
+                     (= eq) (/= ne) (< slt) (<= sle) (> sgt) (>= sge)")
+      (lambda ((pair node)) unit
+        (let ((op (head pair)))
+          (push! ops (one op (node (if (or (iv-compare? op) (= op "=") (= op "/=")) (cat "icmp " (get pair 1)) (get pair 1))))))))
+    (each (at d 2) (lambda ((arg0 node)) unit
+      (let ((v (cat "%p_" (head arg0))))
+        (put args (cat "i64 " v)) (push! env (one (head arg0) (node v))))))
+    (let ((v (ml-seq c env d 4)))
+      (print (cat4 "define internal i64 @ml_" (get d 1) "("
+                   (cat (join args ", ") ") alwaysinline {")))
+      (print (join (at c 1) "\n"))
+      (print (join (at c 0) "\n"))
+      (print (cat3 "ret i64 " v "\n}")))))
+
+(defun ml-mark? ((name str)) bool
+  (or (= name "lp_grow_mark_stack") (= name "lp_process_mark_stack")
+      (and (begins name "lp_mark_") (/= name "lp_mark_memory"))))
+
+(defun ml-mark () unit
+  (let ((defs (nm-checked (cat3 (hp-memory-source) "\n" (hp-emacs-source)))))
+    (each defs (lambda ((d node)) unit
+      (when (ml-mark? (get d 1)) (ml-function d))))))

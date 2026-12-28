@@ -1,0 +1,12 @@
+;;; -*- lexical-binding: t; -*-
+(defun lp-gc-control (n) n)
+(defun lp-gc-integers (n)
+  (let ((i 0))
+    (while (< i n) (setq i (1+ i)))
+    i))
+(defun lp-gc-list (n)
+  (let ((xs nil))
+    (while (> n 0)
+      (setq xs (cons n xs))
+      (setq n (1- n)))
+    xs))
