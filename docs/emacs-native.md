@@ -1,12 +1,13 @@
 # Direct Emacs compilation units
 
 This experimental compiler supports an audited Apple silicon layout for
-GNU Emacs 31.1.90. It runs the selected executable with `-Q --batch` and
+GNU Emacs 31.1.90 on Darwin 27.2.0 and 27.3.0. It runs the selected
+executable with `-Q --batch` and
 reads its native compilation ABI hash. It checks the Emacs version, target
 triple, fixnum limit, native compilation availability, normalized build flags
 and a SHA-256 digest of the ordered primitive names and arities.
-Installation prefixes can differ. The two local builds returned `329cd220`
-and `3a589975`. Each needs its own compilation unit.
+Installation prefixes can differ. Local builds returned `329cd220`,
+`3a589975` and `50322fb1`. Each needs its own compilation unit.
 
 ```sh
 make emacs-module

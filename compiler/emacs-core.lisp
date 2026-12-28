@@ -363,7 +363,7 @@
     (rt-bindings table (node "") (rt-math) "math")
     (each defs (lambda ((d node)) unit
       (push! table (two (get d 1) (iv-num (size (at d 2))) (node (cat "bl _rt_" (get d 1)))))))
-    (let ((c (add (two "0" (node "") (name-index table)) (iv-num 0))))
+    (let ((c (rt-context table 0)))
       (print ".text\n.p2align 2")
       (each defs (lambda ((d node)) unit
         (print (cat ".globl _rt_" (get d 1)))

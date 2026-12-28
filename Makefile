@@ -52,7 +52,7 @@ test-hosted:
 TEST_SOURCES = tests/harness.lisp tests/repl.lisp tests/proofs.lisp tests/cli.lisp tests/dialects.lisp tests/tail.lisp \
                tests/translation.lisp tests/validation.lisp tests/reasoning.lisp tests/backends.lisp tests/suite.lisp
 ifneq ($(APPLE_ARM64),)
-test: arm64
+test: arm64 test-emacs-tools
 TEST_HOST = $(ARM_OUT)/lispect
 else
 test: bootstrap
@@ -276,7 +276,7 @@ native-kit: arm64
 	COPYFILE_DISABLE=1 tar -C "$$dir" -czf "$$dir/kit.tar.gz" lispect-native; \
 	mv "$$dir/kit.tar.gz" $(ARM_OUT)/lispect-native.tar.gz
 
-test-arm64: arm64 check-kernel
+test-arm64: arm64 check-kernel test-emacs-tools
 	$(call run_suite,tests/harness.lisp tests/arm64.lisp,$(ARM_OUT)/lispect)
 
 stress-gc-arm64: arm64
@@ -389,6 +389,15 @@ emacs-editor: emacs-module
 test-emacs-editor: emacs-editor
 	emacs -Q --batch -l tests/emacs-editor.el
 	emacs -Q --batch -l bench/emacs/editor-driver.el
+
+# Exercise both compiler frontends without an Emacs installation or source tree.
+.PHONY: test-emacs-tools
+test-emacs-tools: emacs-module emacs-core
+	@set -eu; dir=$$(mktemp -d "$(abspath $(ARM_OUT))/emacs.XXXXXXXX"); \
+	trap 'rm -rf "$$dir"' EXIT; \
+	printf '%s\n' 'long span(long a,long b){if(a>b)return a-b;return b-a;}' > "$$dir/span.c"; \
+	$(ARM_OUT)/lispect-core build "$$dir/span.c" -o "$$dir/span.o"; \
+	nm -gU "$$dir/span.o" | grep -q ' _rt_lp_span$$'
 
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core

@@ -93,7 +93,9 @@
         (let ((params (fold (i 0 n) (s "")
                  (cat4 s "(a" (decimal i) (if (= name "addr") " str)" " i64)")))))
           (put decls (cat4 "(defun " name " (" (cat params ") i64 0)")))))))))
-; A lowering context owns output, labels, the symbol table and stack extent.
+; The tag counts labels. A zero entry limit disables the runtime frame fast path.
+(defun rt-context ((table node) (limit i64)) node
+  (add (add (two "0" (node "") (name-index table)) (node "0")) (iv-num limit)))
 (defun rt-out ((c node) (s str)) unit (put (at c 0) s))
 (defun rt-label ((c node)) str (move c (+ (pos c) 1)) (cat "L" (tag c)))
 (defun rt-slot ((c node) (slot i64)) str
@@ -393,8 +395,7 @@ Lrt_entry_slow:"))))
           (push! table (two name (node (decimal (size (at d 2)))) (node (if (= code "") (cat "bl _rt_" name) code))))))))
     (let ((checked (cat3 (join decls "\n") "\n" src)))
       (compile-file checked (read-all checked) "check" (compiler-options false)))
-    (let ((c (add (add (two "0" (node "") (name-index table)) (node "0"))
-                  (iv-num (rt-entry-limit defs state-access)))))
+    (let ((c (rt-context table (rt-entry-limit defs state-access))))
       (print ".text\n.p2align 2\n.globl _main\n_main:\nb _rt_start")
       (each defs (lambda ((d node)) unit (rt-function c d)))
       (print ".zerofill __DATA,__bss,_state,256,4\n.section __DATA_CONST,__const\n.p2align 3\n_services:")

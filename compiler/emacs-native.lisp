@@ -31,7 +31,8 @@
                     (and ok (or (= i 2) (= i 3) (= (get row i) "\"")))))
              "E_ABI: invalid Emacs probe response")
     (require (and (= (get (at row 0) 0) "31.1.90")
-                  (= (get (at row 1) 0) "aarch64-apple-darwin27.2.0")
+                  (or (= (get (at row 1) 0) "aarch64-apple-darwin27.2.0")
+                      (= (get (at row 1) 0) "aarch64-apple-darwin27.3.0"))
                   (= (get row 2) "2305843009213693951") (= (get row 3) "t")
                   (= (get (at row 5) 0) "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
                   (= (get (at row 6) 0) "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib"))
@@ -854,7 +855,7 @@ static int lp_preloaded(V sym,V unit_file){
               (iv-arity (at eqn 2) "match-end" 1) (= (get (at eqn 2) 1) "0")))))
 (defun en-ordinary ((b node)) str (if (> (size b) 1) (cat "!" (get b 1)) "1"))
 (defun en-batch-search ((f node) (env node) (test node) (counter node)) unit
-  (let* ((pair (iv-arity test "and" 2)) (call (if pair (at test 2) test)))
+  (let* ((pair (iv-arity test "and" 2)) (call (if pair (at test 2) (share test))))
     (when (and (iv-arity call "re-search-forward" 3) (= (get call 3) "t")
                (or (not pair) (and (iv-arity (at test 1) "<" 2) (iv-arity (at (at test 1) 1) "point" 0)
                                    (= (get (at test 1) 2) (get call 2)))))
