@@ -595,3 +595,21 @@ actual input costs before running the batch. A 256-call probe won 11
 cases. Harmonic remains on the generic floating-point path. The two
 native regression files passed on df666b35. This candidate has not
 yet undergone the final ANSI run.
+
+### 2026-12-28 — seven further runtime passes
+
+- Installed 18a0da5 passed all 21,951 entries with matching names and
+  order in 3,414.73 seconds. Its harmonic run used four calls per trial.
+- 6829aa8 was installed after the third pass. The new driver now runs
+  256 calls for every case on both systems, nine rotated trials. Results
+  in target/repeat.jXZVvLjX use p1/long and p2 through p7/log (pN is
+  a path file). All 108 checksums match SBCL 2.6.11 in each pass.
+- First lower a range-checked binary64 progression, then project the
+  primary in higher-order additions. Direct calls retain the remainder.
+  Next retain scalar state in registers, emit integer MADD and CSINC,
+  and compose constant and periodic masked affine maps. MADD alone
+  showed only a small difference. Multiplication modulo a power of two
+  allows composition without relying on floating-point reassociation.
+- After adding a guard for atomic assignments, candidate 2fe27ead passed
+  native-double, native-iteration, native-reductions and float. Check
+  the final ANSI result separately from the timing comparisons.

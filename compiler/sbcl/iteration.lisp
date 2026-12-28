@@ -6,7 +6,8 @@
            (if (and (sr-constant y) (>= k -62) (<= k 0))
              (dt-int (iv-bin "shr" a (iv-num (- k))) 0 (shr (dt-hi x) (- k))) (missing)))
           ((< k 0) (missing))
-          ((= op "logand") (dt-int (iv-bin op a b) 0 (if (sr-constant x) (dt-hi x) (dt-hi y))))
+          ((= op "logand") (if (sr-constant x) (dt-int (iv-bin op b a) 0 (dt-hi x))
+             (dt-int (iv-bin op a b) 0 (dt-hi y))))
           (else
             (let ((hi (fold (j 0 6) (mask (dt-max (dt-hi x) (dt-hi y)))
                         (logior mask (shr mask (shl 1 j))))))
@@ -22,12 +23,39 @@
   (arm-patch f skip (s64-branch 1409286144 skip (arm-pc f) true)))
 ; Keep the old state live until the last instruction. Address state
 ; and induction operands in place instead of copying through scratch.
+; The interval checker has already proved both integer operations.
+; MADD is exact here. Never combine floating-point operations.
+(defun ui-madd? ((x node)) bool
+  (and (iv-arity x "+" 2) (iv-arity (at x 1) "*" 2)))
+(defun ui-madd ((f node) (x node) (dest i64) (r i64)) bool
+  (if (> r 12) false
+    (let* ((mul (at x 1)) (a (ui-operand f (at mul 1) r))
+           (b (ui-operand f (at mul 2) (+ r 1))) (c (ui-operand f (at x 2) (+ r 2))))
+      (if (and (>= a 0) (>= b 0) (>= c 0))
+        (progn (arm-word f (s64-madd false true dest a b c)) true) false))))
 (defun ui-operand ((f node) (x node) (r i64)) i64
   (cond ((= (tag x) "state") 2) ((= (tag x) "index") 3)
-        ((= (tag x) "bound") 1) ((ur-register-tree f x r) r)
+        ((= (tag x) "bound") 1)
+        ((ui-madd? x) (if (ui-madd f x r r) r -1))
+        ((ur-register-tree f x r) r)
         (else -1)))
+; Combine the boolean projection and addition into CSINC. Avoid
+; executing either arm speculatively for a general IF.
+(defun ui-count? ((x node)) bool
+  (and (iv-arity x "+" 2) (= (get x 1) "state")
+       (let ((delta (at x 2)))
+         (and (iv-arity delta "if" 3) (iv-arity (at delta 1) "<" 2)
+              (= (get delta 2) "1") (= (get delta 3) "0")))))
+(defun ui-count ((f node) (test node)) bool
+  (let ((a (ui-operand f (at test 1) 4)) (b (ui-operand f (at test 2) 5)))
+    (if (and (>= a 0) (>= b 0))
+      (progn (arm-word f (s64-alu "subs" true 31 a b))
+             (arm-word f (+ (fu64-csel 2 2 2 10) 1024)) true)
+      false)))
 (defun ui-store-state ((f node) (x node)) bool
-  (cond ((and (= (size x) 3) (ci-has " + - * logand logior logxor " (head x)))
+  (cond ((ui-count? x) (ui-count f (at (at x 2) 1)))
+        ((ui-madd? x) (ui-madd f x 2 4))
+        ((and (= (size x) 3) (ci-has " + - * logand logior logxor " (head x)))
          (let ((a (ui-operand f (at x 1) 4)) (b (ui-operand f (at x 2) 5)))
            (if (and (>= a 0) (>= b 0))
              (progn (arm-word f (s64-alu (head x) true 2 a b)) true) false)))
@@ -68,7 +96,7 @@
              (next (sr-value ctx (add (copy env) (one id (dt-int (node "state") 0 hi))) expr)))
         (cond ((and (sr-int next) (>= (dt-lo next) 0) (<= (dt-hi next) hi)
                     (<= hi 4611686018427387903))
-               (ui-transition s deps seed (at next 0) 1000000))
+               (ui-bounded s deps seed (at next 0) ctx env expr))
               ((and (iv-arity expr "+" 2) (= (get expr 1) id)
                     (= (sr-occurrences (at expr 2) id) 0))
                (let ((delta (sr-value ctx env (at expr 2))))
@@ -347,3 +375,80 @@
   (let ((exp (- (logand (shr raw 52) 2047) 1023)))
     (if (< exp 0) 0
       (shr (logior (shl 1 52) (logand raw 4503599627370495)) (- 52 exp)))))
+
+; Compose x -> a*x+b modulo 2^k by repeated squaring. The low k bits
+; are invariant under reduction modulo 2^64 at intermediate steps.
+; x1 = remaining repetitions, x2 = state, x3/x4 = current map.
+(defun ui-power ((f node) (a i64) (b i64)) unit
+  (arm-imm f 3 a) (arm-imm f 4 b) (arm-imm f 5 1)
+  (let ((pc (arm-pc f)))
+    (arm-word f (s64-alu "ands" true 31 1 5))
+    (arm-word f (s64-madd false true 6 2 3 4))
+    (arm-word f (fu64-csel 2 2 6 0))
+    (arm-word f (s64-madd false true 4 4 3 4))
+    (arm-word f (s64-alu "*" true 3 3 3))
+    (arm-word f (s64-alu "lsr" true 1 1 5))
+    (arm-word f (s64-alu "subs" true 31 1 31))
+    (arm-word f (s64-branch 1409286145 (arm-pc f) pc true))))
+; Split a finite periodic input into complete maps and an ordered
+; prefix. x7 keeps the remainder across ui-power. The projection must
+; be indexed solely by the induction variable modulo a positive period.
+(defun ui-period ((ctx node) (env node) (expr node) (code node)) node
+  (let* ((sum (if (ui-madd? (at expr 1)) (at expr 1) (at expr 2)))
+         (v (if (ui-madd? sum) (sr-value ctx env (at sum 2)) (missing))))
+    (if (and (sr-int v) (= (size v) 5) (= (repl-text (at v 0)) (repl-text code)))
+      (let* ((idx (at v 3)) (table (at v 4))
+             (n (if (and (= (size idx) 3) (= (get idx 1) "index") (integer? (get idx 2)))
+                  (cond ((iv-arity idx "fast-rem" 2) (pos (at idx 2)))
+                        ((and (iv-arity idx "logand" 2) (>= (pos (at idx 2)) 0)
+                              (< (pos (at idx 2)) 64)
+                              (= (logand (pos (at idx 2)) (+ 1 (pos (at idx 2)))) 0))
+                         (+ 1 (pos (at idx 2))))
+                        (else 0)) 0)))
+        (if (and (> n 0) (<= n 64) (<= n (size table)))
+          (fold (i 0 n) (items (node "cycle")) (add items (at table i)))
+          (missing)))
+      (missing))))
+(defun ui-cycle ((f node) (mask i64) (a i64) (items node)) unit
+  (let* ((n (size items)) (coefficient (logand a mask))
+         (factor (fold (i 0 n) (m 1) (logand mask (* m coefficient))))
+         (bias (fold (i 0 n) (b 0) (logand mask (+ (* b coefficient) (pos (at items i)))))))
+    (arm-imm f 5 n)
+    (arm-word f (s64-alu "udiv" true 6 1 5))
+    (arm-word f (s64-madd true true 7 6 5 1))
+    (arm-add f 1 6 0)
+    (ui-power f factor bias)
+    (arm-imm f 3 coefficient)
+    (fold (i 0 (- n 1)) (v 0)
+      (progn
+        (arm-imm f 4 (pos (at items i)))
+        (arm-word f (s64-alu "subs" true 7 7 5))
+        (arm-word f (s64-madd false true 6 2 3 4))
+        (arm-word f (fu64-csel 2 6 2 10)) 0))
+    (progn0)))
+(defun ui-affine ((s node) (deps node) (seed i64) (mask i64) (a i64) (items node)) node
+  (let ((f (ur-leaf-start)))
+    (arm-imm f 2 seed)
+    (let ((skip (ui-start f)))
+      (if (= (size items) 1) (ui-power f a (pos (at items 0))) (ui-cycle f mask a items))
+      (arm-imm f 5 mask)
+      (arm-word f (s64-alu "logand" true 2 2 5))
+      ; The original seed need not fit the mask for zero trips.
+      (arm-patch f skip (s64-branch 1409286144 skip (arm-pc f) true)))
+    (ur-link s deps 1000000 (ur-leaf-end f))))
+(defun ui-bounded ((s node) (deps node) (seed i64) (term node)
+                   (ctx node) (env node) (expr node)) node
+  (if (and (iv-arity term "logand" 2) (integer? (get term 2))
+           (ui-madd? (at term 1)))
+    (let* ((sum (at term 1)) (mul (at sum 1)) (mask (pos (at term 2)))
+           (a (if (= (get mul 1) "state") (at mul 2) (at mul 1))) (b (at sum 2)))
+      (if (and (>= mask 0) (<= mask 4611686018427387903) (= (logand mask (+ mask 1)) 0)
+               (or (= (get mul 1) "state") (= (get mul 2) "state"))
+               (integer? (tag a)))
+        (let ((items (cond ((integer? (tag b)) (one "cycle" b))
+                           ((and (<= mask 2147483647) (iv-arity expr "logand" 2)) (ui-period ctx env expr b))
+                           (else (missing)))))
+          (if (found items) (ui-affine s deps seed mask (pos a) items)
+            (ui-transition s deps seed term 1000000)))
+        (ui-transition s deps seed term 1000000)))
+    (ui-transition s deps seed term 1000000)))
