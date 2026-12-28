@@ -1,0 +1,27 @@
+#!/bin/sh
+set -eu
+
+root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd -P)
+if [ "${1-}" != emacs ]; then
+    exec "$root/target/arm64/lispect" "$@"
+fi
+if [ "$#" -ne 2 ] || [ "$2" != build ]; then
+    echo 'Usage: lispect emacs build' >&2
+    exit 2
+fi
+if [ ! -f src/emacs.c ] || [ ! -d nextstep ]; then
+    echo 'Run lispect emacs build in the Emacs 31.1.90 source directory.' >&2
+    exit 1
+fi
+app=nextstep/Emacs.app
+if [ -e "$app" ] || [ -L "$app" ]; then
+    echo "$app already exists. Move it aside before building." >&2
+    exit 1
+fi
+
+mkdir -p "$root/target"
+work=$(mktemp -d "$root/target/emacs-core.XXXXXX")
+echo "Emacs build logs: $work"
+make -C "$root" build-emacs-core EMACS_SOURCE="$PWD" CORE_WORK="$work"
+mv "$work/Lispect.app" "$app"
+echo "Built $app"
