@@ -13,7 +13,7 @@
                 (lambda () unit (heap-record log "lookup"))
                 (lambda () unit (heap-record log "free"))
                 (lambda () unit (heap-record log "forget")))
-  (assert (= (join log " ") "clear register probe lookup free forget")))
+  (assert (= (join log " ") "clear register probe lookup forget free")))
 
 (let ((log (node "")))
   (heap-collect (lambda () unit (heap-record log "roots"))

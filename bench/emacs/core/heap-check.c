@@ -22,7 +22,7 @@
 #define MALLOC_PROBE(size) ((void) 0)
 #define MEM_NIL NULL
 enum mem_type { MEM_TYPE_NON_LISP, MEM_TYPE_CONS, MEM_TYPE_FLOAT, MEM_TYPE_SPARE };
-struct mem_node { void *start; enum mem_type type; };
+struct mem_node { void *start; enum mem_type type; enum lp_owner { LP_ARENA = 1 } owner; };
 static struct mem_node registry[512];
 static size_t tracked;
 static struct mem_node *mem_find(void *p) {
@@ -30,9 +30,9 @@ static struct mem_node *mem_find(void *p) {
     if (registry[i].start == p) return &registry[i];
   return MEM_NIL;
 }
-static void mem_insert(void *p, void *end, enum mem_type type) {
+static void mem_insert(void *p, void *end, enum mem_type type, enum lp_owner owner) {
   assert(tracked < 512 && end == (char *)p + BLOCK_BYTES && !mem_find(p));
-  registry[tracked++] = (struct mem_node){p, type};
+  registry[tracked++] = (struct mem_node){p, type, owner};
 }
 static void mem_delete(struct mem_node *p) {
   assert(p && tracked);

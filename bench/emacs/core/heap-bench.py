@@ -8,7 +8,8 @@ import tempfile
 
 
 def measure(exe, weak):
-    suite = Path(__file__).with_name("weak-chain.el" if weak else "heap-bench.el")
+    suite = Path(__file__).with_name({"--weak": "weak-chain.el",
+                                      "--links": "weak-links.el"}.get(weak, "heap-bench.el"))
     with tempfile.TemporaryFile() as out:
         proc = subprocess.Popen([exe, "-Q", "--batch", "-l", suite],
                                 stdout=out)
@@ -50,6 +51,6 @@ def compare(work, reference, weak=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--weak"):
-        sys.exit("usage: heap-bench.py WORK REFERENCE [--weak]")
-    compare(Path(sys.argv[1]), sys.argv[2], len(sys.argv) == 4)
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] not in ("--weak", "--links")):
+        sys.exit("usage: heap-bench.py WORK REFERENCE [--weak|--links]")
+    compare(Path(sys.argv[1]), sys.argv[2], sys.argv[3] if len(sys.argv) == 4 else None)

@@ -51,3 +51,29 @@
     (or (= n 0)
         (and (> n 0) (<= n left) (<= n (logand left 65535))
              (>= used 0) (>= (+ used n) used) (<= (+ used n) capacity)))))
+
+(defthm reject-overlap ((a i64) (b i64) (c i64) (d i64))
+  (implies (and (< a d) (> b c)) (= (lp_region_side a b c d) 0)))
+
+(defthm disjoint-regions ((a i64) (b i64) (c i64) (d i64))
+  (requires (and (> a 0) (> b a) (> c 0) (> d c)))
+  (and (= (= (lp_region_side a b c d) -1) (<= b c))
+       (= (= (lp_region_side a b c d) 1) (>= a d))))
+
+(defthm release-owner ((a i64) (b i64) (x i64) (y i64))
+  (implies (= (lp_can_release a b x y) 1)
+           (and (> a 0) (= a b) (= x y) (>= x 0) (< x 3))))
+
+(defthm whole-root ((lo i64) (hi i64))
+  (implies (= (lp_extent lo 8 hi) 1)
+           (and (>= lo 0) (> (+ lo 8) lo) (<= (+ lo 8) hi))))
+
+(defthm initialized-cell ((delta i64) (width i64) (slots i64) (used i64))
+  (let ((idx (lp_cell_index delta width slots used)))
+    (or (= idx -1)
+        (and (>= delta 0) (> width 0) (>= idx 0) (< idx used) (<= used slots)))))
+
+(defthm weak-access ((idx i64) (capacity i64) (probes i64))
+  (implies (= (lp_weak_slot idx capacity probes) 1)
+           (and (>= (* 2 idx) 0) (< (+ (* 2 idx) 1) (* 2 capacity))
+                (>= (- probes 1) 0) (< (- probes 1) probes))))

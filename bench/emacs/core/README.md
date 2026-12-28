@@ -126,7 +126,7 @@ the calls at build time. Only direct nullary calls, sequences, branches
 and loops are accepted. Each callback must match a named operation and
 its result type. The generated code runs on the Emacs stack without
 allocating Lispect closures or starting another collector. Search the
-generated `alloc.c` for `Lispect: heap-` to inspect the 30 call sites.
+generated `alloc.c` for `Lispect: heap-` to inspect the 51 call sites.
 
 * The allocator checks array products, growth limits, vector sizes and
   string extents. A zero-byte request gets a one-byte backing allocation.
@@ -141,10 +141,26 @@ generated `alloc.c` for `Lispect: heap-` to inspect the 30 call sites.
   and orders finalizer marking and sweeping. It coalesces dead vectors,
   recycles strings, symbols and intervals, and moves small string data
   before updating owners and retiring unused storage.
+* Lispect directs the red-black tree search, insertion, rotations, deletion
+  and rebalancing. Regions use half-open address ranges. Searches leave
+  the sentinel untouched. All `lisp_malloc` regions, including non-Lisp
+  string and interval storage, enter the registry. They remain opaque to
+  tracing when tagged non-Lisp. Release checks the base and allocator
+  family before removing the record and freeing storage. A successor
+  copied during deletion carries its allocator family with it.
+* The conservative walk scans complete words in either direction on the
+  pinned 64-bit LSB-tagged target. Lispect dispatches dump and heap
+  candidates, checks initialized cell indices and steps through bounded
+  vector extents. It also queues, marks and drains finalizers, unlinks
+  dead markers and retires large string blocks.
 
-The C boundary still includes system allocation, memory registration,
-root discovery and conservative stack scanning, object-specific visitors,
-destructors, pointer access, copies, error unwinding and finalizer execution.
+The C boundary still includes system allocation, the raw registry links,
+stack capture, memory reads, tag and layout macros, dump metadata,
+object-specific visitors, destructors, copies, error unwinding and the
+call into a finalizer. The ordinary `xmalloc` family is outside the
+managed registry. The stack walker relies on the caller supplying a
+readable address range. Emacs disables ASan on that function because
+the conservative scan spans stack redzones.
 The signed size checks assume valid Emacs metadata and the pinned ABI.
 A slot mask cannot distinguish a stale reference after the same address
 has been issued again. The control program passes ordinary type checking.
@@ -154,13 +170,20 @@ ownership checker does not verify the C operations.
 ### Reproduction and tests
 
 `make verify-emacs-heap` runs `check --safe` on the selected scalar
-functions and [heap laws](heap-laws.lisp). Twelve obligations cover mask
+functions and [heap laws](heap-laws.lisp). 23 obligations cover mask
 transitions, unrelated slots, span bounds, zero-size backing, 16-byte
-array arithmetic, complete bitmap words and bounded list batches. The [allocator harness](heap-check.c) tests generated C
+array arithmetic, complete bitmap words, bounded list batches, region
+ordering, release permissions, stack word bounds, initialized cells and weak-table probe bounds. The [allocator harness](heap-check.c) tests generated C
 with a test registry, all 65,536 masks and invalid slot indices. It compares
 the inline and ARM64 size calculations against a 128-bit reference and
 tests failed growth, double release and retirement of interleaved arenas.
-`make sanitize-emacs-core` runs the C harness under ASan and UBSan.
+The [registry harness](registry-check.c) compiles the actual generated
+registry and stack walk. It checks ordering, parent links, black heights,
+red children, family tags and counts after each of 16,384 mutations.
+It also tests intersecting ranges, wrong-family frees, interior addresses,
+partial stack words and both stack orientations. The isolated walker is
+instrumented. `make sanitize-emacs-core` runs both harnesses under ASan
+and UBSan.
 
 `make test-emacs-tools` runs [callback order checks](heap-control.lisp)
 without an Emacs tree. `make check-emacs-apps` uses the real registry and
@@ -187,7 +210,47 @@ done
 This instruments the nine adapted translation units and the portable dumper. The remaining
 Emacs objects and standalone ARM64 code are outside sanitizer coverage.
 
+### Weak keys inside one table
+
+When a normal sweep marks new objects in an `eq` weak-key table with
+at least 64 entries, Lispect follows newly marked values that are also
+keys. Each lookup uses the existing hash buckets. The loop checks the
+index before reading each collision slot, limits probes to the entry
+count and stops at an already live value. It allocates no extra index.
+Other tests, including user-defined hash functions, bypass this shortcut.
+Emacs still performs an unchanged full pass before removing entries.
+The bounds apply to the added walk. The original sweep still trusts
+Emacs table metadata.
+
+Run `make benchmark-emacs-links CORE_WORK=... CORE_REFERENCE=Registry`
+with `Registry.app` and `Lispect.app` in that directory. Registry is
+the local registry and stack port before adding `heap-follow-links`.
+The second reference is the installed build at 697469f.
+[Samples](links-speed.tsv) use five fresh launches per side in alternating
+pair order, Emacs 31.1.90 on macOS ARM64. The [links test](weak-links.el)
+times one complete GC per size, excluding construction and the subsequent
+check of every key, successor and final sentinel. All comparisons completed
+with matching outputs. Times below are medians in milliseconds.
+
+| Entries | Registry | With shortcut | Ratio |
+|---:|---:|---:|---:|
+| 16 | 3.288 | 3.253 | 1.01× |
+| 1,024 | 5.021 | 3.247 | 1.55× |
+| 4,096 | 39.390 | 3.304 | 11.92× |
+| 16,384 | 622.192 | 3.570 | 174.28× |
+| 32,768 | 2641.895 | 4.072 | 648.80× |
+
+At 32,768 entries the observed ranges were 2586.078–2717.368 and
+4.025–4.163 ms. Against 697469f the medians were 2673.265 and 4.073 ms.
+These ratios depend on the long dependency chain. The separate nested
+table test was nearly unchanged at 3.807 versus 3.828 ms. Ordinary
+million-element list GC took 3.928 versus 3.894 ms. The `make-list`
+median rose from 0.243 to 0.258 ms with overlapping sample ranges.
+The links suite peak RSS medians were 50.16 and 50.17 MiB.
+
 ### Heap optimization after the initial port
+
+The following timings predate the registry and conservative walker port.
 
 The [weak-table loop](../../../compiler/emacs-heap.lisp) uses the fact
 that marking a newly reachable table prepends it to Emacs's weak-table

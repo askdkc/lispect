@@ -459,8 +459,14 @@ sanitize-emacs-core: test-emacs-core
 	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
 	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/heap-san"
 	"$(CORE_GEN)/heap-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c -o "$(CORE_GEN)/registry-san"
+	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
+	awk '/^  ptrdiff_t capacity = HASH_TABLE_SIZE/ { emit=1 } emit && /^h = h->next_weak;/ { exit } emit { print }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/links-under-test.inc"
+	awk -f bench/emacs/core/registry.awk "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/registry-under-test.inc"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c -o "$(CORE_GEN)/registry-check"
+	"$(CORE_GEN)/registry-check"
 	sed -n '/^lp_mark_run (Lisp_Object /,/^\/\* Traverse and mark objects/{ /^\/\* Traverse and mark objects/!p; }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/mark-under-test.inc"
 	sed -n -e '/^xmalloc (size_t size)/,/^\/\* Like strdup/{ /^\/\* Like strdup/!p; }' \
 	  -e '/^#if !HAVE_ALIGNED_ALLOC/,/^\/\* Number of intervals allocated/{ /^\/\* Number of intervals allocated/!p; }' \
@@ -510,10 +516,13 @@ check-emacs-apps:
 	done
 	cmp "$(CORE_WORK)/Standard.buffer" "$(CORE_WORK)/Lispect.buffer"
 
-.PHONY: benchmark-emacs-scans benchmark-emacs-heap benchmark-emacs-weak
+.PHONY: benchmark-emacs-scans benchmark-emacs-heap benchmark-emacs-weak benchmark-emacs-links
 CORE_REFERENCE ?= Standard
 benchmark-emacs-heap:
 	python3 bench/emacs/core/heap-bench.py "$(CORE_WORK)" "$(CORE_REFERENCE)"
+
+benchmark-emacs-links:
+	python3 bench/emacs/core/heap-bench.py "$(CORE_WORK)" "$(CORE_REFERENCE)" --links
 
 benchmark-emacs-weak:
 	python3 bench/emacs/core/heap-bench.py "$(CORE_WORK)" "$(CORE_REFERENCE)" --weak
