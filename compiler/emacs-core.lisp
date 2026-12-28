@@ -740,6 +740,54 @@ lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multiby
 (defun cc-repeat-edit ((s str) (from str) (to str) (n i64)) str
   (if (= n 0) s (cc-repeat-edit (cc-replace s from to) from to (- n 1))))
 
+; In a level-zero run the sentinel is discarded immediately after a
+; strong L. Reuse upstream history maintenance so the next slow step
+; sees the same saved state, including bracket and number lookahead.
+(defun cc-bidi-run ((s str)) str
+  (let* ((history (cc-between s "  /* Record the info about the previous character.  */"
+                                "  /* If reseat()'ed, don't advance"))
+         (anchor "  /* Prepare the sentinel iterator state, and cache it.")
+         (step (cat4
+"  /* No level edge or reverse scan can be needed for L at level 0.
+     Use the live Unicode table and stay strictly before display runs. */
+  if (bidi_cache_idx == bidi_cache_start && !bidi_it->first_elt
+      && bidi_it->scan_dir == 1 && bidi_it->stack_idx == 0
+      && bidi_it->resolved_level == 0 && bidi_it->level_stack[0].level == 0
+      && OVERRIDE (bidi_it, 0) == NEUTRAL_DIR
+      && bidi_it->type == STRONG_L && bidi_it->nchars == 1
+      && (bidi_it->orig_type == STRONG_L || bidi_it->orig_type == WEAK_EN
+          || bidi_it->orig_type == NEUTRAL_WS)
+      && bidi_it->type_after_wn == bidi_it->orig_type
+      && bidi_it->bytepos >= BEGV_BYTE && bidi_it->ch_len > 0
+      && bidi_it->ch_len < ZV_BYTE - bidi_it->bytepos
+      && !bidi_it->string.s && !STRINGP (bidi_it->string.lstring)
+      && bidi_it->charpos >= BEGV && bidi_it->charpos < ZV - 1
+      && bidi_it->charpos + 1 < bidi_it->disp_pos)
+    {
+      ptrdiff_t bp = bidi_it->bytepos + bidi_it->ch_len;
+      int len;
+      int ch = string_char_and_length (BYTE_POS_ADDR (bp), &len);
+      bidi_type_t next = bidi_get_type (ch, NEUTRAL_DIR);
+      /* W7 turns EN into L after a strong L. Keep EN for the
+         next character's weak-type rules. */
+      if (ch != 10 && (next == STRONG_L
+          || (next == WEAK_EN && (bidi_it->type == bidi_it->type_after_wn
+                                  || bidi_it->last_strong.type == STRONG_L))))
+        {
+          ptrdiff_t eob = ZV;
+" history "
+          ++bidi_it->charpos;
+          bidi_it->bytepos = bp;
+          bidi_it->ch = ch;
+          bidi_it->ch_len = len;
+          bidi_it->orig_type = bidi_it->type_after_wn = next;
+          return;
+        }
+    }
+
+" anchor)))
+    (cc-replace s anchor step)))
+
 (defun cc-bidi ((s str)) str
   ; FSI is rewritten to LRI/RLI. All three are isolates, never explicit
   ; embedding controls. Overrides also preserve the five controls.
@@ -916,7 +964,7 @@ lp_skip_immediates (struct mark_entry *lp_entry)
             ((= file "search.c") (cc-search s))
             ((= file "frame.c") (cc-frame-parameter s))
             ((= file "dispnew.c") (cc-rows s))
-            ((= file "bidi.c") (cc-bidi s))
+            ((= file "bidi.c") (cc-bidi-run (cc-bidi s)))
             ((= file "xdisp.c") (cc-display s))
             ((= file "nsterm.m") (cc-ns s))
             ((= file "macfont.m") (cc-font s))

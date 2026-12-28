@@ -3,7 +3,7 @@
 This experiment compares two Cocoa applications built from the supplied
 GNU Emacs 31.1.90 tree. The candidate rebuilds the preloaded Font Lock
 library with a lazy marker alongside the C and Objective-C changes.
-See the [redisplay comparison](redraw.md), [PHP follow-up](php-tail.md)
+See [wrapped text and input latency](bidi.md), the [redisplay comparison](redraw.md), [PHP follow-up](php-tail.md)
 and [daily workloads](daily.md). The [ELN experiment](../native/README.md)
 measures a separate change and its speedups cannot simply be added to these.
 
