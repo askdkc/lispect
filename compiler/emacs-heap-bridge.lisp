@@ -20,7 +20,9 @@
           ((= op "progn") (hp-seq ops x 1))
           ((= op "if")
            (cat4 "if (" (hp-call ops (at x 1) "bool") ") "
-             (cat3 (hp-emit ops (at x 2)) " else " (hp-emit ops (at x 3)))))
+             ; An unbraced nested when/unless would capture the outer else.
+             (cat3 (cat3 "{\n" (hp-emit ops (at x 2)) "\n}") " else "
+                   (cat3 "{\n" (hp-emit ops (at x 3)) "\n}"))))
           ((or (= op "when") (= op "unless") (= op "while"))
            (cat4 (if (= op "while") "while (" (if (= op "unless") "if (!(" "if ("))
                  (hp-call ops (at x 1) "bool") (if (= op "unless") ")) " ") ")
@@ -365,13 +367,14 @@ ASAN_POISON_FLOAT (float_free_list);")))
          (s (hp-fill s defs))
          (s (hp-stack s defs))
          (s (hp-mark s defs))
-         (s (hp-vector-sweep (hp-vector s defs) defs))
+         (s (hp-vector-addresses (hp-vector-sweep (hp-vector s defs) defs)))
+         (s (hp-recycle-cons s defs))
          (s (hp-string-sweep (hp-string s defs) defs))
          (s (hp-compact (hp-string-bytes s defs) defs))
          (s (hp-fixed-cells (hp-fixed-cells s defs false) defs true))
          (s (hp-weak s defs))
          (s (hp-blocks (hp-blocks s defs true) defs false)))
-    (hp-cells (hp-registry-and-roots (hp-sweep (hp-collect s defs) defs) defs) defs)))
+    (hp-retire (hp-cells (hp-registry-and-roots (hp-sweep (hp-collect s defs) defs) defs) defs) defs)))
 
 ; Layout for the pinned aligned_alloc build. Never store links or counters
 ; in dead payloads. Each slot has a permanent owner outside its poison area.
@@ -506,6 +509,7 @@ lisp_align_free (void *block)
     (hp-test ops "exact" "vector_free_lists[index = VINDEX (nbytes)] != NULL")
     (hp-action ops "take"
 "vector = vector_free_lists[index];
+if (lp_free_vector_extent (vector) != nbytes) emacs_abort ();
 ASAN_UNPOISON_VECTOR_CONTENTS (vector, nbytes - header_size);
 vector_free_lists[index] = next_vector (vector);")
     (hp-action ops "start" "index = max (VINDEX (nbytes + VBLOCK_BYTES_MIN), last_inserted_vector_free_idx);")
@@ -514,7 +518,7 @@ vector_free_lists[index] = next_vector (vector);")
     (hp-test ops "found" "index < VECTOR_FREE_LIST_ARRAY_SIZE")
     (hp-action ops "split"
 "vector = vector_free_lists[index];
-ptrdiff_t bytes = pseudovector_nbytes (&vector->header);
+ptrdiff_t bytes = lp_free_vector_extent (vector);
 if (bytes < nbytes + VBLOCK_BYTES_MIN || bytes > VECTOR_BLOCK_BYTES
     || bytes % roundup_size) emacs_abort ();
 ASAN_UNPOISON_VECTOR_CONTENTS (vector, nbytes - header_size);
@@ -544,17 +548,19 @@ vector = (struct Lisp_Vector *) block->data; whole = false;")
     (hp-test ops "live" "XVECTOR_MARKED_P (vector)")
     (hp-action ops "retain"
 "XUNMARK_VECTOR (vector);
-ptrdiff_t bytes = lp_checked_extent (block, vector);
+ptrdiff_t bytes;
+struct Lisp_Vector *after = lp_checked_next (block, vector, &bytes);
 ++gcstat.total_vectors;
 gcstat.total_vector_slots += bytes / word_size;
-vector = ADVANCE (vector, bytes);")
+vector = after;")
     (hp-action ops "start-run" "first = vector; total = 0;")
     (hp-test ops "dead" "VECTOR_IN_BLOCK (vector, block) && !vector_marked_p (vector)")
     (hp-action ops "cleanup"
-"ptrdiff_t bytes = lp_checked_extent (block, vector);
-cleanup_vector (vector);
+"ptrdiff_t bytes;
+struct Lisp_Vector *after = lp_checked_next (block, vector, &bytes);
+cleanup_vector (vector, bytes);
 total += bytes;
-vector = ADVANCE (vector, bytes);
+vector = after;
 whole = first == (struct Lisp_Vector *) block->data && !VECTOR_IN_BLOCK (vector, block);")
     (hp-test ops "whole" "whole")
     (hp-action ops "publish"
@@ -575,16 +581,26 @@ lvprev = &lv->next;")
     (hp-action ops "drop-large" "*lvprev = lv->next; lisp_free (lv);")
     (cc-edit-body
       (cc-replace s "/* Reclaim space used by unmarked vectors.  */"
-"static inline ptrdiff_t
-lp_checked_extent (struct vector_block *block, struct Lisp_Vector *v)
+"static inline struct Lisp_Vector *
+lp_checked_next (struct vector_block *block, struct Lisp_Vector *v, ptrdiff_t *width)
 {
+  static_assert (roundup_size == 8 && header_size == 8);
   uintptr_t offset = (uintptr_t) v - (uintptr_t) block->data;
-  if (!lp_extent (offset, header_size, VECTOR_BLOCK_BYTES)) emacs_abort ();
-  ptrdiff_t bytes = vector_nbytes (v);
-  if (bytes < header_size || bytes % roundup_size
-      || !lp_extent (offset, bytes, VECTOR_BLOCK_BYTES))
+  if ((offset & 7) || !lp_extent (offset, header_size, VECTOR_BLOCK_BYTES))
     emacs_abort ();
-  return bytes;
+  ptrdiff_t size = v->header.size & ~ARRAY_MARK_FLAG;
+  if (!(size & PSEUDOVECTOR_FLAG)) {
+    if ((uintptr_t) size > VECTOR_BLOCK_BYTES / word_size) emacs_abort ();
+  } else if (PSEUDOVECTOR_TYPEP (&v->header, PVEC_BOOL_VECTOR)) {
+    if (!lp_extent (offset, bool_header_size, VECTOR_BLOCK_BYTES)) emacs_abort ();
+    EMACS_INT bits = ((struct Lisp_Bool_Vector *) v)->size;
+    if (bits < 0 || bits > VECTOR_BLOCK_BYTES * CHAR_BIT) emacs_abort ();
+  }
+  ptrdiff_t bytes = vector_nbytes (v);
+  int64_t end = (int64_t) lp_block_end (offset, bytes, VECTOR_BLOCK_BYTES);
+  if (end < 0) emacs_abort ();
+  if (width) *width = bytes;
+  return (struct Lisp_Vector *) (block->data + end);
 }")
       sig
       (cat4 init "
@@ -905,7 +921,7 @@ memmove (to, from, extent);")
 (defun hp-queue-finalizers ((defs node)) str
   (let ((ops (node "")))
     (hp-test ops "more" "p != src")
-    (hp-action ops "save" "next = p->next;")
+    (hp-action ops "save" "lp_check_link (p); next = p->next;")
     (hp-test ops "live" "vectorlike_marked_p (&p->header)")
     (hp-test ops "empty" "NILP (p->function)")
     (hp-action ops "unlink" "unchain_finalizer (p);")
@@ -916,7 +932,7 @@ memmove (to, from, extent);")
 (defun hp-mark-finalizers ((defs node)) str
   (let ((ops (node "")))
     (hp-test ops "more" "p != head")
-    (hp-action ops "mark" "set_vectorlike_marked (&p->header);")
+    (hp-action ops "mark" "lp_check_link (p); set_vectorlike_marked (&p->header);")
     (hp-action ops "trace" "mark_object (p->function);")
     (hp-action ops "advance" "p = p->next;")
     (cat3 "  struct Lisp_Finalizer *p = head->next;\n" (hp-code defs "heap-mark-finalizers" ops) "")))
@@ -954,7 +970,7 @@ memmove (to, from, extent);")
   (let* ((s (cc-replace s "static void *min_heap_address, *max_heap_address;"
                           "static uintptr_t min_heap_address, max_heap_address;"))
          (s (cc-replace s "  enum mem_type type;\n};"
-                          "  enum mem_type type;\n  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR } owner;\n};"))
+                          "  enum mem_type type;\n  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR, LP_TABLE } owner;\n};"))
          (s (cc-replace s "mem_insert (void *, void *, enum mem_type);"
                           "mem_insert (void *, void *, enum mem_type, enum lp_owner);"))
          (s (cc-replace s "mem_insert (void *start, void *end, enum mem_type type)"
@@ -1011,7 +1027,7 @@ memmove (to, from, extent);")
 (defun hp-find-vector ((defs node)) str
   (let ((ops (node "")))
     (hp-test ops "more" "VECTOR_IN_BLOCK (v, block) && (uintptr_t) v <= (uintptr_t) p")
-    (hp-action ops "measure" "next = ADVANCE (v, lp_checked_extent (block, v));")
+    (hp-action ops "measure" "next = lp_checked_next (block, v, NULL);")
     (hp-test ops "inside" "(uintptr_t) p < (uintptr_t) next")
     (hp-test ops "free" "PSEUDOVECTOR_TYPEP (&v->header, PVEC_FREE)")
     (hp-action ops "miss" "return NULL;")
@@ -1085,3 +1101,243 @@ i = h->index[bucket]; probes = h->count;")
     (cat "  ptrdiff_t capacity = HASH_TABLE_SIZE (h), slot = 0, i, probes, remaining = h->count;
   Lisp_Object key;
 " (hp-code defs "heap-follow-links" ops))))
+
+; A table allocation has its own registry family. A resize can drop a
+; borrowed pointer into the dump, but must never free or debit that image.
+(defun hp-table-storage ((defs node)) str
+  (let ((ops (node "")))
+    (hp-test ops "present" "p && !pdumper_object_p (p)")
+    (hp-test ops "owned" "(entry = lp_storage_valid (p, bytes)) != NULL")
+    (hp-action ops "bad" "emacs_abort ();")
+    (hp-action ops "forget" "mem_delete (entry);")
+    (hp-action ops "debit" "hash_table_allocated_bytes -= bytes;")
+    (hp-action ops "release" "xfree (p);")
+    (cat3 "static struct mem_node *
+lp_storage_valid (void *p, ptrdiff_t bytes)
+{
+  struct mem_node *m = mem_find (p);
+  return m != MEM_NIL && m->owner == LP_TABLE
+    && lp_storage_owner ((uintptr_t) p, (uintptr_t) m->start,
+                         (uintptr_t) m->end, bytes, hash_table_allocated_bytes) ? m : NULL;
+}
+
+static void
+lp_storage_release (void *p, ptrdiff_t bytes)
+{
+  struct mem_node *entry;
+" (hp-code defs "heap-release-storage" ops) "
+}
+")))
+
+(defun hp-dispose-table ((defs node)) str
+  (let ((ops (node "")))
+    (hp-test ops "empty" "h->table_size == 0")
+    (hp-test ops "valid" "n > 0 && h->index_bits > 0 && buckets > 0
+ && h->count >= 0 && h->count <= n
+ && index != next && index != hashes && index != pairs
+ && next != hashes && next != pairs && pairs != hashes
+ && lp_storage_valid (index, buckets) && lp_storage_valid (pairs, kv)
+ && lp_storage_valid (next, links) && lp_storage_valid (hashes, codes)
+ && buckets + kv + links + codes <= hash_table_allocated_bytes")
+    (hp-action ops "bad" "emacs_abort ();")
+    (hp-action ops "detach" "h->index = h->next = NULL;
+h->hash = NULL; h->key_and_value = NULL;
+h->table_size = h->count = h->index_bits = 0;")
+    (hp-action ops "index" "lp_storage_release (index, buckets);")
+    (hp-action ops "pairs" "lp_storage_release (pairs, kv);")
+    (hp-action ops "links" "lp_storage_release (next, links);")
+    (hp-action ops "hashes" "lp_storage_release (hashes, codes);")
+    (cat "struct Lisp_Hash_Table *h = PSEUDOVEC_STRUCT (vector, Lisp_Hash_Table);
+static_assert (sizeof (hash_idx_t) == 4 && sizeof (hash_hash_t) == 4);
+ptrdiff_t n = h->table_size;
+ptrdiff_t buckets = (int64_t) lp_bucket_bytes (h->index_bits, sizeof *h->index);
+ptrdiff_t kv = n * (2 * (ptrdiff_t) sizeof *h->key_and_value);
+ptrdiff_t links = n * (ptrdiff_t) sizeof *h->next, codes = n * (ptrdiff_t) sizeof *h->hash;
+void *index = h->index, *pairs = h->key_and_value, *next = h->next, *hashes = h->hash;
+" (hp-code defs "heap-dispose-table" ops))))
+
+(defun hp-resource ((defs node) (init str) (present str) (detach str) (dispose str)) str
+  (let ((ops (node "")))
+    (hp-test ops "present" present)
+    (hp-action ops "detach" detach)
+    (hp-action ops "dispose" dispose)
+    (cat3 init "\n" (hp-code defs "heap-dispose-resource" ops))))
+
+(defun hp-finalizer-links ((s str) (defs node)) str
+  (let ((add (node "")) (drop (node "")))
+    (hp-test add "vacant" "!finalizer->prev && !finalizer->next")
+    (hp-test add "consistent" "element->prev && element->prev->next == element")
+    (hp-action add "bad" "emacs_abort ();")
+    (hp-action add "prepare" "finalizer->prev = element->prev; finalizer->next = element;")
+    (hp-action add "publish" "element->prev->next = finalizer; element->prev = finalizer;")
+    (hp-test drop "linked" "finalizer->prev != NULL")
+    (hp-test drop "consistent" "(!finalizer->prev && !finalizer->next)
+ || (finalizer->prev && finalizer->next && finalizer->prev->next == finalizer
+     && finalizer->next->prev == finalizer)")
+    (hp-action drop "bad" "emacs_abort ();")
+    (hp-action drop "splice" "finalizer->prev->next = finalizer->next;
+finalizer->next->prev = finalizer->prev;")
+    (hp-action drop "clear" "finalizer->prev = finalizer->next = NULL;")
+    (cc-edit-body
+      (cc-edit-body s "\nfinalizer_insert (struct Lisp_Finalizer *element," (cat "  lp_check_link (finalizer); lp_check_link (element->prev);\n" (hp-code defs "heap-link" add)))
+      "\nunchain_finalizer (struct Lisp_Finalizer *finalizer)" (cat "  lp_check_link (finalizer);
+  if (finalizer->prev) lp_check_link (finalizer->prev);
+  if (finalizer->next) lp_check_link (finalizer->next);\n"
+        (hp-code defs "heap-unlink" drop)))))
+
+; Only the host actions cross the C ABI. Guard the concrete layout
+; before any cast. Module functions are opaque in alloc.c on this ABI.
+(defun hp-destructor ((defs node)) str
+  (let ((ops (node "")))
+    (hp-test ops "invalid" "kind > PVEC_TAG_MAX")
+    (hp-action ops "bad" "emacs_abort ();")
+    (hp-test ops "is-bignum" "kind == PVEC_BIGNUM")
+    (hp-action ops "drop-bignum" "if (bytes < sizeof (struct Lisp_Bignum)) emacs_abort ();
+mpz_clear (PSEUDOVEC_STRUCT (vector, Lisp_Bignum)->value);")
+    (hp-test ops "is-overlay" "kind == PVEC_OVERLAY")
+    (hp-action ops "drop-overlay" (cat "if (bytes < sizeof (struct Lisp_Overlay)) emacs_abort ();
+" (hp-resource defs "struct Lisp_Overlay *o = PSEUDOVEC_STRUCT (vector, Lisp_Overlay);
+void *interval = o->interval;" "interval != NULL" "o->interval = NULL;" "xfree (interval);")))
+    (hp-test ops "is-finalizer" "kind == PVEC_FINALIZER")
+    (hp-action ops "drop-finalizer" "if (bytes < sizeof (struct Lisp_Finalizer)) emacs_abort ();
+unchain_finalizer (PSEUDOVEC_STRUCT (vector, Lisp_Finalizer));")
+    (hp-test ops "is-font" "kind == PVEC_FONT && (vector->header.size & PSEUDOVECTOR_SIZE_MASK) == FONT_OBJECT_MAX")
+    (hp-action ops "drop-font" "if (bytes < sizeof (struct font)) emacs_abort ();
+struct font *f = PSEUDOVEC_STRUCT (vector, font);
+if (f->driver) {
+  eassert (valid_font_driver (f->driver));
+  f->driver->close_font (f);
+}")
+    (hp-test ops "is-thread" "kind == PVEC_THREAD")
+    (hp-action ops "drop-thread" "if (bytes < sizeof (struct thread_state)) emacs_abort ();
+finalize_one_thread (PSEUDOVEC_STRUCT (vector, thread_state));")
+    (hp-test ops "is-mutex" "kind == PVEC_MUTEX")
+    (hp-action ops "drop-mutex" "if (bytes < sizeof (struct Lisp_Mutex)) emacs_abort ();
+finalize_one_mutex (PSEUDOVEC_STRUCT (vector, Lisp_Mutex));")
+    (hp-test ops "is-condition" "kind == PVEC_CONDVAR")
+    (hp-action ops "drop-condition" "if (bytes < sizeof (struct Lisp_CondVar)) emacs_abort ();
+finalize_one_condvar (PSEUDOVEC_STRUCT (vector, Lisp_CondVar));")
+    (hp-test ops "is-marker" "kind == PVEC_MARKER")
+    (hp-action ops "drop-marker" "if (bytes < sizeof (struct Lisp_Marker)) emacs_abort ();
+if (PSEUDOVEC_STRUCT (vector, Lisp_Marker)->buffer) emacs_abort ();")
+    (hp-test ops "is-user" "kind == PVEC_USER_PTR")
+    (hp-action ops "drop-user" (cat "if (bytes < sizeof (struct Lisp_User_Ptr)) emacs_abort ();
+" (hp-resource defs "struct Lisp_User_Ptr *u = PSEUDOVEC_STRUCT (vector, Lisp_User_Ptr);
+void (*fn) (void *) = u->finalizer;
+void *payload = u->p;" "fn != NULL" "u->finalizer = NULL; u->p = NULL;" "fn (payload);")))
+    (hp-test ops "is-parser" "kind == PVEC_TS_PARSER")
+    (hp-action ops "drop-parser" (cat3 "#ifdef HAVE_TREE_SITTER\n" "if (bytes < sizeof (struct Lisp_TS_Parser)) emacs_abort ();
+treesit_delete_parser (PSEUDOVEC_STRUCT (vector, Lisp_TS_Parser));" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-test ops "is-query" "kind == PVEC_TS_COMPILED_QUERY")
+    (hp-action ops "drop-query" (cat3 "#ifdef HAVE_TREE_SITTER\n" "if (bytes < sizeof (struct Lisp_TS_Query)) emacs_abort ();
+treesit_delete_query (PSEUDOVEC_STRUCT (vector, Lisp_TS_Query));" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-test ops "is-module" "kind == PVEC_MODULE_FUNCTION")
+    (hp-action ops "drop-module" (cat3 "#ifdef HAVE_MODULES\n" "if (bytes < header_size + 8 * word_size) emacs_abort ();
+ATTRIBUTE_MAY_ALIAS struct Lisp_Module_Function *f = (struct Lisp_Module_Function *) vector;
+module_finalize_function (f);" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-test ops "is-unit" "kind == PVEC_NATIVE_COMP_UNIT")
+    (hp-action ops "drop-unit" (cat3 "#ifdef HAVE_NATIVE_COMP\n" "if (bytes < sizeof (struct Lisp_Native_Comp_Unit)) emacs_abort ();
+unload_comp_unit (PSEUDOVEC_STRUCT (vector, Lisp_Native_Comp_Unit));" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-test ops "is-subr" "kind == PVEC_SUBR")
+    (hp-action ops "drop-subr" (cat3 "#ifdef HAVE_NATIVE_COMP\n" (cat "if (bytes < sizeof (struct Lisp_Subr)) emacs_abort ();
+" (hp-resource defs "struct Lisp_Subr *f = PSEUDOVEC_STRUCT (vector, Lisp_Subr);
+char *name, *native;" "!NILP (f->native_comp_u)"
+      "name = (char *) f->symbol_name; native = f->native_c_name;
+if (name && name == native) emacs_abort ();
+f->symbol_name = NULL; f->native_c_name = NULL; f->native_comp_u = Qnil;"
+      "xfree (name); xfree (native);")) "\n#else\nemacs_abort ();\n#endif"))
+    (hp-test ops "is-table" "kind == PVEC_HASH_TABLE")
+    (hp-action ops "drop-table" (cat "if (bytes < sizeof (struct Lisp_Hash_Table)) emacs_abort ();
+" (hp-dispose-table defs)))
+    (hp-test ops "is-obarray" "kind == PVEC_OBARRAY")
+    (hp-action ops "drop-obarray" (cat "if (bytes < sizeof (struct Lisp_Obarray)) emacs_abort ();
+" (hp-resource defs "struct Lisp_Obarray *o = PSEUDOVEC_STRUCT (vector, Lisp_Obarray);
+void *buckets = o->buckets;
+ptrdiff_t bytes = (int64_t) lp_bucket_bytes (o->size_bits, sizeof *o->buckets);"
+      "buckets != NULL" "if (!lp_storage_valid (buckets, bytes)) emacs_abort ();
+o->buckets = NULL; o->count = o->size_bits = 0;" "lp_storage_release (buckets, bytes);")))
+    (cat "  unsigned kind = PSEUDOVECTOR_TYPE (vector);\n" (hp-code defs "heap-destroy" ops))))
+
+(defun hp-retire ((s str) (defs node)) str
+  (let* ((s (hp-check-link (hp-finalizer-links s defs) defs))
+         (sig "cleanup_vector (struct Lisp_Vector *vector, ptrdiff_t bytes)")
+         (s (cc-replace s "cleanup_vector (struct Lisp_Vector *vector)" sig))
+         (s (cc-edit-body s sig (hp-destructor defs)))
+         (s (cc-replace s "/* Release extra resources still in use by VECTOR,"
+                          (cat (hp-table-storage defs) "\n/* Release extra resources still in use by VECTOR,")))
+         (s (cc-edit-body s "\nhash_table_alloc_bytes (ptrdiff_t nbytes)"
+"  if (!nbytes) return NULL;
+  if (!lp_extent (hash_table_allocated_bytes, nbytes, PTRDIFF_MAX)) memory_full (SIZE_MAX);
+  void *p = xmalloc (nbytes);
+  mem_insert (p, (char *) p + nbytes, MEM_TYPE_NON_LISP, LP_TABLE);
+  hash_table_allocated_bytes += nbytes;
+  tally_consing (nbytes);
+  return p;")))
+    (cc-edit-body s "\nhash_table_free_bytes (void *p, ptrdiff_t nbytes)"
+"  if (nbytes < 0 || (!p && nbytes)) emacs_abort ();
+  lp_storage_release (p, nbytes);
+  tally_consing (-nbytes);")))
+
+(defun hp-recycle-cons ((s str) (defs node)) str
+  (let ((ops (node "")))
+    (hp-test ops "owned" "m != MEM_NIL && m->owner == LP_ARENA && m->type == MEM_TYPE_CONS")
+    (hp-test ops "live" "live_cons_p (m, ptr)")
+    (hp-action ops "bad" "emacs_abort ();")
+    (hp-action ops "invalidate" "ptr->u.s.car = dead_object (); ptr->u.s.u.chain = cons_free_list;")
+    (hp-action ops "publish" "cons_free_list = ptr; tally_consing (- (ptrdiff_t) sizeof *ptr);")
+    (hp-action ops "poison" "ASAN_POISON_CONS (ptr);")
+    (cc-edit-body
+      (cc-replace s "/* Explicitly free a cons cell"
+        "static bool live_cons_p (struct mem_node *, void *);\n\n/* Explicitly free a cons cell")
+      "\nfree_cons (struct Lisp_Cons *ptr)"
+      (cat "  struct mem_node *m = mem_find (ptr);\n" (hp-code defs "heap-recycle-cons" ops)))))
+
+; Return a pointer derived from the registered base, after checking that
+; the whole requested span fits. The initial zero vector has only a header.
+(defun hp-vector-addresses ((s str)) str
+  (let ((s (cc-edit-body s "\nADVANCE (struct Lisp_Vector *v, ptrdiff_t nbytes)"
+"  struct mem_node *m = mem_find (v);
+  if (m == MEM_NIL || m->owner != LP_VECTOR || m->type != MEM_TYPE_VECTOR_BLOCK)
+    emacs_abort ();
+  uintptr_t base = (uintptr_t) m->start;
+  int64_t end = (int64_t) lp_block_end ((uintptr_t) v - base, nbytes,
+                                       (uintptr_t) m->end - base);
+  if (end < 0) emacs_abort ();
+  return (struct Lisp_Vector *) ((char *) m->start + end);")))
+    (cc-replace s "/* Allocate vector from a vector block.  */"
+"static inline ptrdiff_t
+lp_free_vector_extent (struct Lisp_Vector *v)
+{
+  ADVANCE (v, header_size);
+  if (!PSEUDOVECTOR_TYPEP (&v->header, PVEC_FREE)) emacs_abort ();
+  ptrdiff_t bytes = pseudovector_nbytes (&v->header);
+  if (bytes < VBLOCK_BYTES_MIN) emacs_abort ();
+  ADVANCE (v, bytes);
+  return bytes;
+}
+
+/* Allocate vector from a vector block.  */")))
+
+(defun hp-check-link ((s str) (defs node)) str
+  (let ((ops (node "")))
+    (hp-test ops "sentinel" "p == &finalizers || p == &doomed_finalizers")
+    (hp-test ops "aligned" "p && (uintptr_t) p % alignof (struct Lisp_Finalizer) == 0")
+    (hp-test ops "dump" "pdumper_object_p (p)")
+    (hp-test ops "record" "pdumper_find_object_type (p) == Lisp_Vectorlike")
+    (hp-action ops "lookup" "m = mem_find (p);")
+    (hp-test ops "within" "m != MEM_NIL && m->owner == LP_VECTOR && m->type == MEM_TYPE_VECTOR_BLOCK
+ && lp_extent ((uintptr_t) p - (uintptr_t) m->start, sizeof *p,
+               (uintptr_t) m->end - (uintptr_t) m->start)")
+    (hp-test ops "typed" "PSEUDOVECTOR_TYPEP (&p->header, PVEC_FINALIZER)
+ && pseudovector_nbytes (&p->header) == vroundup (sizeof *p)")
+    (hp-action ops "bad" "emacs_abort ();")
+    (cc-replace s "static void\ninit_finalizer_list ("
+      (cat3 "static void
+lp_check_link (struct Lisp_Finalizer *p)
+{
+  struct mem_node *m;
+" (hp-code defs "heap-check-link" ops) "
+}
+
+static void
+init_finalizer_list ("))))

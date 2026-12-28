@@ -573,3 +573,107 @@
           (funcall lookup)
           (while (funcall collision) (funcall advance))))
       (funcall step))))
+
+; Detach all four arrays before releasing any one of them. Tree removal
+; can move a successor's record, so never retain a lookup across releases.
+(defun heap-dispose-table ((empty (fn () bool)) (valid (fn () bool))
+                           (bad (fn () unit)) (detach (fn () unit))
+                           (index (fn () unit)) (pairs (fn () unit))
+                           (links (fn () unit)) (hashes (fn () unit))) unit
+  (unless (funcall empty)
+    (unless (funcall valid) (funcall bad))
+    (funcall detach)
+    (funcall index)
+    (funcall pairs)
+    (funcall links)
+    (funcall hashes)))
+
+(defun heap-dispose-resource ((present (fn () bool)) (detach (fn () unit))
+                              (dispose (fn () unit))) unit
+  (when (funcall present)
+    (funcall detach)
+    (funcall dispose)))
+
+(defun heap-unlink ((linked (fn () bool)) (consistent (fn () bool))
+                    (bad (fn () unit)) (splice (fn () unit))
+                    (clear (fn () unit))) unit
+  (unless (funcall consistent) (funcall bad))
+  (when (funcall linked) (funcall splice) (funcall clear)))
+
+(defun heap-link ((vacant (fn () bool)) (consistent (fn () bool))
+                  (bad (fn () unit)) (prepare (fn () unit))
+                  (publish (fn () unit))) unit
+  (unless (funcall vacant) (funcall bad))
+  (unless (funcall consistent) (funcall bad))
+  (funcall prepare)
+  (funcall publish))
+
+(defun heap-release-storage ((present (fn () bool)) (owned (fn () bool))
+                             (bad (fn () unit)) (forget (fn () unit))
+                             (debit (fn () unit)) (release (fn () unit))) unit
+  (when (funcall present)
+    (unless (funcall owned) (funcall bad))
+    (funcall forget)
+    (funcall debit)
+    (funcall release)))
+
+; Select the resource protocol once, from the saved header tag.
+(defun heap-destroy
+    ((invalid (fn () bool)) (bad (fn () unit))
+     (is-bignum (fn () bool)) (drop-bignum (fn () unit))
+     (is-overlay (fn () bool)) (drop-overlay (fn () unit))
+     (is-finalizer (fn () bool)) (drop-finalizer (fn () unit))
+     (is-font (fn () bool)) (drop-font (fn () unit))
+     (is-thread (fn () bool)) (drop-thread (fn () unit))
+     (is-mutex (fn () bool)) (drop-mutex (fn () unit))
+     (is-condition (fn () bool)) (drop-condition (fn () unit))
+     (is-marker (fn () bool)) (drop-marker (fn () unit))
+     (is-user (fn () bool)) (drop-user (fn () unit))
+     (is-parser (fn () bool)) (drop-parser (fn () unit))
+     (is-query (fn () bool)) (drop-query (fn () unit))
+     (is-module (fn () bool)) (drop-module (fn () unit))
+     (is-unit (fn () bool)) (drop-unit (fn () unit))
+     (is-subr (fn () bool)) (drop-subr (fn () unit))
+     (is-table (fn () bool)) (drop-table (fn () unit))
+     (is-obarray (fn () bool)) (drop-obarray (fn () unit))) unit
+  (when (funcall invalid) (funcall bad))
+  (when (funcall is-bignum) (funcall drop-bignum))
+  (when (funcall is-overlay) (funcall drop-overlay))
+  (when (funcall is-finalizer) (funcall drop-finalizer))
+  (when (funcall is-font) (funcall drop-font))
+  (when (funcall is-thread) (funcall drop-thread))
+  (when (funcall is-mutex) (funcall drop-mutex))
+  (when (funcall is-condition) (funcall drop-condition))
+  (when (funcall is-marker) (funcall drop-marker))
+  (when (funcall is-user) (funcall drop-user))
+  (when (funcall is-parser) (funcall drop-parser))
+  (when (funcall is-query) (funcall drop-query))
+  (when (funcall is-module) (funcall drop-module))
+  (when (funcall is-unit) (funcall drop-unit))
+  (when (funcall is-subr) (funcall drop-subr))
+  (when (funcall is-table) (funcall drop-table))
+  (when (funcall is-obarray) (funcall drop-obarray)))
+
+; A cons may be explicitly recycled outside GC. Check its exact start
+; and live state before overwriting either word or publishing the link.
+(defun heap-recycle-cons ((owned (fn () bool)) (live (fn () bool))
+                          (bad (fn () unit)) (invalidate (fn () unit))
+                          (publish (fn () unit)) (poison (fn () unit))) unit
+  (unless (funcall owned) (funcall bad))
+  (unless (funcall live) (funcall bad))
+  (funcall invalidate)
+  (funcall publish)
+  (funcall poison))
+
+; Sentinels have links but no Lisp object header. A dumped finalizer
+; has a dump record instead of a live vector block registration.
+(defun heap-check-link ((sentinel (fn () bool)) (aligned (fn () bool))
+                        (dump (fn () bool)) (record (fn () bool))
+                        (lookup (fn () unit)) (within (fn () bool))
+                        (typed (fn () bool)) (bad (fn () unit))) unit
+  (unless (funcall sentinel)
+    (unless (funcall aligned) (funcall bad))
+    (if (funcall dump)
+        (unless (funcall record) (funcall bad))
+        (progn (funcall lookup) (unless (funcall within) (funcall bad))))
+    (unless (funcall typed) (funcall bad))))

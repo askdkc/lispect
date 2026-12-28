@@ -77,3 +77,20 @@
   (implies (= (lp_weak_slot idx capacity probes) 1)
            (and (>= (* 2 idx) 0) (< (+ (* 2 idx) 1) (* 2 capacity))
                 (>= (- probes 1) 0) (< (- probes 1) probes))))
+
+(defthm checked-cursor ((off i64) (n i64) (cap i64))
+  (let ((end (lp_block_end off n cap)))
+    (or (= end -1)
+        (and (>= off 0) (> end off) (<= end cap)
+             (= (- end off) n) (= (logand end 7) 0)))))
+
+(defthm bucket-limit ((bits i64) (width i64))
+  (let ((bytes0 (lp_bucket_bytes bits width)))
+    (or (= bytes0 -1)
+        (and (> bytes0 0) (<= bytes0 17179869184)
+             (>= bits 0) (<= bits 31)))))
+
+(defthm exact-release ((addr i64) (base i64) (stop i64) (n i64) (budget i64))
+  (implies (= (lp_storage_owner addr base stop n budget) 1)
+           (and (= addr base) (> n 0) (= (+ addr n) stop)
+                (>= (- budget n) 0) (< (- budget n) budget))))

@@ -51,3 +51,17 @@
     (function heap-false) (function heap-never) (function heap-never))
   (assert (= (join log " ") "full visit prefix visit prefix visit full visit")))
 (print "Lispect allocation, finalization and weak traversal order passed")
+
+(let ((events (node "")))
+  (heap-dispose-table
+    (function heap-false) (function heap-true) (function heap-never)
+    (lambda () unit (heap-record events "detach"))
+    (lambda () unit (heap-record events "index"))
+    (lambda () unit (heap-record events "pairs"))
+    (lambda () unit (heap-record events "links"))
+    (lambda () unit (heap-record events "hashes")))
+  (heap-dispose-resource (function heap-true)
+    (lambda () unit (heap-record events "clear"))
+    (lambda () unit (heap-record events "callback")))
+  (heap-dispose-resource (function heap-false) (function heap-never) (function heap-never))
+  (assert (= (join events " ") "detach index pairs links hashes clear callback")))

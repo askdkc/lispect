@@ -598,6 +598,16 @@ lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multiby
    (defun lp_extent ((offset i64) (length0 i64) (capacity i64)) i64
      (if (and (>= offset 0) (>= length0 0) (>= capacity offset)
               (<= length0 (- capacity offset))) 1 0))
+   (defun lp_block_end ((offset i64) (width i64) (capacity i64)) i64
+     (if (and (> width 0) (= (logand (logior offset width) 7) 0)
+              (= (lp_extent offset width capacity) 1))
+       (+ offset width) -1))
+   (defun lp_bucket_bytes ((bits i64) (width i64)) i64
+     (if (and (>= bits 0) (<= bits 31) (or (= width 4) (= width 8)))
+       (shl width bits) -1))
+   (defun lp_storage_owner ((addr i64) (base i64) (stop i64) (n i64) (budget i64)) i64
+     (if (and (> addr 0) (= addr base) (> stop base)
+              (= (- stop base) n) (<= n budget)) 1 0))
    (defun lp_region_side ((lo i64) (hi i64) (base i64) (stop i64)) i64
      (if (and (> lo 0) (> hi lo) (> base 0) (> stop base))
        (if (<= hi base) -1 (if (>= lo stop) 1 0)) 0))

@@ -126,7 +126,7 @@ the calls at build time. Only direct nullary calls, sequences, branches
 and loops are accepted. Each callback must match a named operation and
 its result type. The generated code runs on the Emacs stack without
 allocating Lispect closures or starting another collector. Search the
-generated `alloc.c` for `Lispect: heap-` to inspect the 51 call sites.
+generated `alloc.c` for `Lispect: heap-` to inspect the 62 call sites.
 
 * The allocator checks array products, growth limits, vector sizes and
   string extents. A zero-byte request gets a one-byte backing allocation.
@@ -153,10 +153,30 @@ generated `alloc.c` for `Lispect: heap-` to inspect the 51 call sites.
   candidates, checks initialized cell indices and steps through bounded
   vector extents. It also queues, marks and drains finalizers, unlinks
   dead markers and retires large string blocks.
+* Vector traversal checks the header before reading the length, including
+  the second word of a boolean vector. Lispect computes aligned end offsets
+  within the block. Free-list reuse checks the registry family, free tag and
+  span. Explicit cons recycling checks the exact live cell before publishing
+  a free-list link.
+* Lispect selects cleanup for 16 resource-bearing pseudovector kinds.
+  Each branch checks the required layout size before accessing fields.
+  The module function is opaque in alloc.c and relies on the pinned
+  header plus eight-word payload layout. The native ABI still handles
+  the actual calls to GMP, font drivers, Tree-sitter, thread primitives,
+  dynamic modules and native code unloading.
+* Hash table and obarray allocations have a separate registry family.
+  Before detaching a table, check its four distinct buffers, exact byte
+  extents and available accounting balance. Look up each record again
+  when freeing it because deleting a tree node can move a successor.
+  Resizing a dumped table leaves borrowed dump storage untouched.
+* Finalizer links distinguish list sentinels, dumped objects and registered
+  vector blocks. Insertion and removal check reciprocal links. User pointer
+  callbacks are detached before being called. Generated branches always
+  have braces so nested conditions cannot capture an outer else.
 
 The C boundary still includes system allocation, the raw registry links,
 stack capture, memory reads, tag and layout macros, dump metadata,
-object-specific visitors, destructors, copies, error unwinding and the
+object-specific visitors, native resource cleanup, copies, error unwinding and the
 call into a finalizer. The ordinary `xmalloc` family is outside the
 managed registry. The stack walker relies on the caller supplying a
 readable address range. Emacs disables ASan on that function because
@@ -170,10 +190,12 @@ ownership checker does not verify the C operations.
 ### Reproduction and tests
 
 `make verify-emacs-heap` runs `check --safe` on the selected scalar
-functions and [heap laws](heap-laws.lisp). 23 obligations cover mask
+functions and [heap laws](heap-laws.lisp). 26 obligations cover mask
 transitions, unrelated slots, span bounds, zero-size backing, 16-byte
 array arithmetic, complete bitmap words, bounded list batches, region
-ordering, release permissions, stack word bounds, initialized cells and weak-table probe bounds. The [allocator harness](heap-check.c) tests generated C
+ordering, release permissions, stack word bounds, initialized cells,
+weak-table probes, aligned cursor movement, bucket sizes and exact storage
+release. The [allocator harness](heap-check.c) tests generated C
 with a test registry, all 65,536 masks and invalid slot indices. It compares
 the inline and ARM64 size calculations against a 128-bit reference and
 tests failed growth, double release and retirement of interleaved arenas.
@@ -181,7 +203,8 @@ The [registry harness](registry-check.c) compiles the actual generated
 registry and stack walk. It checks ordering, parent links, black heights,
 red children, family tags and counts after each of 16,384 mutations.
 It also tests intersecting ranges, wrong-family frees, interior addresses,
-partial stack words and both stack orientations. The isolated walker is
+partial stack words, both stack orientations, stale vector ranges, table
+accounting, duplicate finalizer insertion and broken backlinks. The isolated walker is
 instrumented. `make sanitize-emacs-core` runs both harnesses under ASan
 and UBSan.
 
@@ -191,6 +214,20 @@ runs [heap stress](heap.el), [graph stress](stress.el), buffer comparisons
 and 54 ERT tests per build. The heap stress includes weak chains created
 in a separate thread, finalizers, cycles, float and cons reuse, fragmented
 vectors, text properties and string owner updates.
+
+The retirement workload also grows and copies tables, clears obarrays,
+drops markers, overlays, locks and bignums, and checks 384 finalizer calls.
+To exercise the two native callback paths after building Emacs with
+modules, use the generated header from the same build.
+
+```sh
+clang -std=gnu23 -O2 -bundle -I"$CORE_WORK/src/src" \
+  bench/emacs/core/retire-module.c -o "$CORE_WORK/probe.so"
+for app in Standard Lispect; do
+  "$CORE_WORK/$app.app/Contents/MacOS/Emacs" -Q --batch \
+    -l bench/emacs/core/retire-module.el "$CORE_WORK/probe.so" || exit 1
+done
+```
 
 For a separate instrumented run, use a disposable tree after
 `make build-emacs-core`. Recompile the adapted units and run the executable

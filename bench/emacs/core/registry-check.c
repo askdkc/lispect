@@ -1,6 +1,7 @@
 /* Compile the emitted registry, managed allocator and stack walk together.
    Supply only the host allocation and candidate observation primitives. */
 #include <assert.h>
+#include <stddef.h>
 #include <setjmp.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -13,7 +14,17 @@ static void reject(void) { longjmp(failed, 1); }
 #define REJECT(expr) do { if (!setjmp(failed)) { expr; assert(false); } } while (0)
 #define memory_full(n) abort()
 #define MALLOC_PROBE(n) ((void) 0)
-#define pdumper_object_p(p) false
+struct Lisp_Finalizer {
+  uintptr_t header, function;
+  struct Lisp_Finalizer *prev, *next;
+};
+static struct Lisp_Finalizer finalizers, doomed_finalizers, dumped;
+enum { PVEC_FINALIZER = 5, Lisp_Vectorlike = 7 };
+#define pdumper_object_p(p) ((void *)(p) == (void *)&dumped)
+#define pdumper_find_object_type(p) Lisp_Vectorlike
+#define PSEUDOVECTOR_TYPEP(ptr, kind) (*(ptr) == (kind))
+#define pseudovector_nbytes(ptr) sizeof(struct Lisp_Finalizer)
+#define vroundup(n) (n)
 #define xmalloc malloc
 #define xfree free
 #define USE_LSB_TAG 1
@@ -27,7 +38,68 @@ static void mark_maybe_pointer(void *p, bool symbol) {
   assert((uintptr_t)p == words[seen / 2] + (symbol ? (uintptr_t)lispsym : 0));
   ++seen;
 }
+static ptrdiff_t hash_table_allocated_bytes, charged;
+static void tally_consing(ptrdiff_t n) { charged += n; }
+struct Lisp_Vector;
 #include "registry-under-test.inc"
+
+static void check_finalizers(void) {
+  static struct Lisp_Finalizer node = {.header = PVEC_FINALIZER};
+  finalizers.next = finalizers.prev = &finalizers;
+  dumped.header = PVEC_FINALIZER;
+  lp_check_link(&dumped);
+  REJECT(lp_check_link(&node));
+  struct mem_node *m = mem_insert(&node, &node + 1, MEM_TYPE_VECTOR_BLOCK, LP_VECTOR);
+  finalizer_insert(&finalizers, &node);
+  REJECT(finalizer_insert(&finalizers, &node));
+  assert(finalizers.next == &node && finalizers.prev == &node);
+  finalizers.prev = &finalizers;
+  REJECT(unchain_finalizer(&node));
+  assert(node.prev == &finalizers && node.next == &finalizers);
+  finalizers.prev = &node;
+  unchain_finalizer(&node);
+  assert(!node.prev && !node.next && finalizers.next == &finalizers);
+  node.header = 0;
+  REJECT(lp_check_link(&node));
+  mem_delete(m);
+  puts("Finalizer membership, duplicate insertion and broken backlinks passed");
+}
+
+static void check_storage(void) {
+  assert(!hash_table_alloc_bytes(0));
+  void *p = hash_table_alloc_bytes(96);
+  assert(charged == 96 && hash_table_allocated_bytes == 96);
+  REJECT(lisp_free(p));
+  REJECT(hash_table_free_bytes(p, 95));
+  REJECT(hash_table_free_bytes((char *)p + 8, 88));
+  REJECT(hash_table_free_bytes(p, -1));
+  REJECT(hash_table_free_bytes(NULL, 96));
+  assert(charged == 96 && hash_table_allocated_bytes == 96);
+  assert(lp_storage_valid(p, 96) == mem_find(p));
+  hash_table_free_bytes(p, 96);
+  assert(!charged && !hash_table_allocated_bytes);
+  void *other = lisp_malloc(32, true, MEM_TYPE_NON_LISP);
+  REJECT(hash_table_free_bytes(other, 32));
+  lisp_free(other);
+
+  alignas(8) static unsigned char buf[64];
+  struct mem_node *m = mem_insert(buf, buf + sizeof buf, MEM_TYPE_VECTOR_BLOCK, LP_VECTOR);
+  struct Lisp_Vector *v = (void *)(buf + 16);
+  assert((void *)ADVANCE(v, 48) == buf + sizeof buf);
+  REJECT(ADVANCE(v, 56));
+  REJECT(ADVANCE(v, 0));
+  REJECT(ADVANCE(v, INT64_MAX));
+  REJECT(ADVANCE((void *)(buf + 1), 8));
+  mem_delete(m);
+  REJECT(ADVANCE(v, 8));
+  for (int bits = -1; bits <= 64; ++bits)
+    for (int width = 0; width <= 9; ++width) {
+      int64_t expected = bits >= 0 && bits <= 31 && (width == 4 || width == 8)
+        ? (int64_t)width << bits : -1;
+      assert((int64_t)lp_bucket_bytes(bits, width) == expected);
+    }
+  puts("Storage ownership, size, accounting and vector bounds passed");
+}
 
 /* Exercise the generated shortcut independently of the upstream sweep.
    Force all keys into a single bucket, then corrupt its links. */
@@ -116,6 +188,8 @@ int main(void) {
   assert((int64_t)lp_cell_index(0, 0, 1, 1) == -1);
   assert((int64_t)lp_cell_index(INT64_MAX, 8, 32, 32) == -1);
   mem_init();
+  check_finalizers();
+  check_storage();
   check(0);
   void *p = lisp_malloc(32, true, MEM_TYPE_NON_LISP);
   REJECT(lisp_free((char *)p + 1));
