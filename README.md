@@ -108,6 +108,8 @@ revision protocol and optional Ollama and OpenCode integrations](docs/reasoning.
 
 ## Emacs core experiment
 
+[Build and install Emacs from source with Lispect on macOS (step-by-step guide in Japanese)](docs/emacs-macos.ja.md)
+
 `make emacs-core` builds an experimental scalar C and Objective-C translator
 for Apple silicon. The [core comparison](bench/emacs/core/README.md) describes
 the selected Emacs 31.1.90 kernels, build steps, and measurements of

@@ -92,6 +92,8 @@ DRAFT
 
 ## Emacs 本体の C と Objective-C を変換する実験
 
+[macOS で Lispect を使って Emacs をソースからビルドし、インストールする手順](docs/emacs-macos.ja.md)
+
 `make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
 関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
 Emacs 31.1.90 の描画、入力、GC、非同期処理のうち選んだ箇所を変換し、
