@@ -298,3 +298,158 @@ call separately, set the repetition count of the generated distinct
 workload to 1 while keeping its size fixed. Report batch elapsed time
 separately from single-call latency. The binary64 path preserves the
 order of additions and only projects the primary value in an addition.
+
+### Isolating periodic loop reduction at 92a891b
+
+Use the repository root on macOS ARM64 with Python 3, SBCL and a working
+`target/arm64/lispect` (or set `LISPECT` to a compatible bootstrap executable).
+
+```sh
+build=$(sh bench/sbcl/periodic-build.sh) &&
+python3 bench/sbcl/periodic.py "$build"
+```
+
+The [build script](periodic-build.sh) archives the pinned source and uses
+the same bootstrap executable and CL driver twice. It edits only a temporary
+copy of the generated image. **short** is the stock image. **full** makes
+the two period lookups return zero and removes the product zero guards.
+The four independent modular multiplication chains, reciprocal reductions,
+checked map batching and other optimizations stay enabled. This isolates
+the work saved for these kernels. Later prefix sharing is absent from both.
+The original general and distinct drivers remain separate.
+
+The [runner](periodic.py) appends a [timing harness](periodic.cl) to
+the archived [general.cl](general.cl) from 92a891b. Both images and default SBCL run identical CL.
+A fourth run adds bounded integer and simple-vector declarations and
+`(optimize (speed 3))` to the SBCL kernels, keeping default safety. These
+declarations expose some of the information Lispect infers. In particular
+the histogram still uses boxed vector elements.
+
+Each timed batch computes the bounds at runtime as
+`n - ((4051 * j) & 8191)`. The odd multiplier permutes 8192 offsets.
+Use `--shift 0..8191` to move the base down from 65536 (up from 73728
+for zero), `--reps 1..8192` for batch size and `--rounds N` for rotations.
+Compilation, reference checks, warm-up and printing are outside the timer.
+Dispatch, argument generation, guards and summation are included. The
+runner saves periodic.cl, typed.cl and the four periodic.* logs in a new
+samples-* directory under the build directory. Each log records case, calls, ticks, tick rate and sum.
+
+Python computes independent exact prefixes and checks every batch sum,
+including nonzero products individually in the reference. CL assertions
+cover 0 through 5, period boundaries and multiples for 32 and 97, the
+128 mask period and 129 fallback, 65535 through 65538 and both endpoints
+of distinct. A negative mapped bound tests fallback. Separate probes cross
+signed 64-bit limits inside a leaf and when adding valid leaf results.
+The mapped runtime can retry with exact chunks before committing a sum.
+
+#### Local results
+
+macOS 27.3.1 ARM64, SBCL 2.6.11, default shift, nine rotated rounds of
+256 calls. [Raw batch microseconds](periodic.tsv). Median microseconds
+per call are batch time divided by 256. The shortest batches take only
+tens of microseconds, so small ratio differences are noisy.
+
+| Case | short | full | SBCL | Typed SBCL | full / short | Typed SBCL / full |
+|---|---:|---:|---:|---:|---:|---:|
+| Branch count | 0.125 | 26.141 | 397.375 | 43.637 | 209.12 | 1.67 |
+| Histogram | 0.145 | 35.578 | 333.957 | 146.426 | 246.16 | 4.12 |
+| Zero product | 0.121 | 43.086 | 516.105 | 181.531 | 355.81 | 4.21 |
+| Nonzero product | 37.832 | 38.066 | 452.762 | 160.090 | 1.01 | 4.21 |
+| XOR with shifted index | 18.629 | 18.586 | 460.789 | 19.914 | 1.00 | 1.07 |
+| State-dependent polynomial | 158.695 | 158.379 | 568.531 | 176.305 | 1.00 | 1.11 |
+
+For an integer polynomial P, P(i+d) and P(i) agree modulo d.
+[periodic.lisp](../../compiler/sbcl/periodic.lisp) uses the checked
+nonnegative domain and periods up to 128. A tally uses a whole-period
+total times the quotient plus a prefix lookup. Private counters start
+with whole-period frequencies and process only the tail. The product
+uses a different fact. Any d consecutive factors include a multiple of
+d. For n! modulo 65537 all original distinct bounds (999937 to 1000000)
+therefore give zero. At 65536 the result is 65536. The zero row times
+the same shortcut at smaller bounds to keep the full run affordable.
+
+Use full / short for the effect of skipping iterations within Lispect.
+The nonzero product still benefits from four chains. XOR and the nonlinear
+recurrence are better controls for ordinary native integer loops. Even
+there, SBCL / full includes differences in batching and code generation.
+These ratios cannot predict general CL throughput or bootstrap time.
+
+#### Application to the SBCL port
+
+At 92a891b, [ur-install](https://github.com/askdkc/lispect/blob/92a891b885ca4984fe85a297f5a67515f8c15eb3/compiler/sbcl/reduction.lisp#L171-L181)
+explicitly skips reduction installation under `--sbcl-source-host`.
+The pinned benchmark retains this behavior. The current source host
+enables only a [guarded subset](../../docs/sbcl-port.md#source-host-reductions).
+Use the [bootstrap comparison](source-host.py) for evidence on SBCL inputs.
+
+In ordinary CL mode, look for pure index-only counts and private histograms.
+Check interval bounds, binding dependencies, array escape and evaluation
+budget before substitution. A period in an address alone says nothing
+about the values read. For example, [bn-window](../../compiler/sbcl/bignum-bits.lisp)
+has a repeating bit offset but reads different 29-bit limbs. In
+[bb-fill and bb-copy](../../compiler/sbcl/bit-bash.lisp), specialize the
+partial boundary words and bulk-process whole words while preserving
+overlap direction. Every visible write still matters. Likewise
+[mt-init](../../compiler/sbcl/random-state.lisp) depends on the previous
+word and writes the state vector. These typed port routines run outside
+the CL pattern matcher. Applying similar ideas requires separate changes.
+Profile cold-host and XC stages first, then compare stage times, output
+artifacts and differential tests on the same inputs before attributing
+any port improvement to this optimization.
+
+### Source host dispatch and FASL replay
+
+Use a configured SBCL 2.6.11 tree containing the first 18 Lispect host
+FASLs. Retain the earlier image before rebuilding. From the repository root run
+
+```sh
+python3 bench/sbcl/host-speed.py "$tree" "$before" target/arm64/lispect-cl
+```
+
+The [runner](host-speed.py) copies the tree to a temporary directory,
+prints its location and alternates the image order across seven pairs.
+Each process runs either [the upstream loader and first 18 host files](host-prefix.cl)
+or [five call workloads](host-dispatch.cl). The loader checks the
+322-entry build inventory. Each workload checks its result independently.
+The runner checks process status, trace counters and printed checksums.
+It records elapsed LOAD time and cumulative process GC time in nanoseconds.
+The five inner timings are microseconds for the complete loops on Darwin.
+Missing inner measurements are marked with a dash.
+
+The seven changes remove temporary prefixed operator names, skip the
+empty lexical scope on global reads, fuse table hashing and lookup,
+read boxed variable cells once, handle simple call trees up to four
+levels directly, allocate two-slot environment frames in one block
+with their storage, and reuse the disabled trace marker on calls.
+The host still performs dynamic lookup, primary value projection and
+budget checks. The normal dispatcher handles other expressions.
+
+[Raw measurements](host-speed.tsv) from macOS ARM64, median milliseconds.
+Other builds were active. The numbers compare the complete changeset.
+
+| Workload | Before | After | Elapsed reduction |
+|---|---:|---:|---:|
+| First 18 host files including setup | 3268.38 | 3252.87 | 0.5% |
+| Call workload file including checks | 820.95 | 698.90 | 14.9% |
+| Ordinary calls | 245.13 | 219.87 | 10.3% |
+| EVAL with two arguments | 162.73 | 141.93 | 12.8% |
+| Dynamic variable reads | 185.26 | 165.30 | 10.8% |
+| List scan | 109.87 | 95.62 | 13.0% |
+| Four nested calls | 118.68 | 74.39 | 37.3% |
+
+For the call workload file, separately compiled dynamic sites went
+from 1501 to 1. Median process GC time fell from 182.62 to 127.81 ms.
+The small change for the 18-file replay does not establish a bootstrap
+speedup. The earlier and later image SHA-256 digests were respectively
+`9a2a6827f82c51085445f52cd9d803948b88be66eaf95c618b3ef06a3b84be8c`
+and `71ee5b84553a9c73c3e3bc653e1fcc29586b57412dab37cef6cbaed7291f9765`.
+
+A separate [94-file replay](host-replay.tsv) used the same input hashes
+and order in both processes. The processes ran concurrently once. Total
+LOAD time including setup was 179.27 s before and 165.58 s after.
+Within those totals, fndb.lpc took 119.39 s and 108.33 s respectively.
+Use `--count 94` to include this heavier file in alternating trials.
+The 94-file replay and the 18-file measurements use existing host files.
+As a separate correctness check, three compilations of ARM64 parms.lisp
+per image produced six identical files with SHA-256
+`4d177dae7efbbaa72eec70325e49dfe1af697afca9740c1c04d441ee2659bca5`.

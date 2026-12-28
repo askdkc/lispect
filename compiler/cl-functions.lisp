@@ -1721,6 +1721,12 @@
     (cond
       ((or (< (size args) 2) (> (size args) 3)) (ci-bad s "subtypep"))
       ((not (ci-ok s)) (ci-nil))
+      ; A named type is a subset of a union containing that very symbol.
+      ; The source host's INSTANCE expands to (OR (AND ...) PACKAGE).
+      ; No conclusion follows from a miss, or from a name in another package.
+      ((and (= (tag x) "sym") (ci-pair y) (= (ci-key (ci-car y)) "or")
+            (co-member (ci-cdr y) x) (>= (pe-length (ci-cdr y) -1) 0))
+       (cf-dual (ci-yes) true))
       ((and (ci-pair x) (ci-pair y) (ci-has " member eql " (ci-key (ci-car x)))
             (ci-has " member eql " (ci-key (ci-car y)))) (cf-enumerated-subset s x y))
       ((and (ci-pair x) (= (ci-key (ci-car x)) "integer") (= (ci-key y) "bignum")

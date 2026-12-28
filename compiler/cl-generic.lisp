@@ -336,7 +336,7 @@
 (defun cg-define-generic ((s node) (env node) (g node) (tail node)) node
   (let ((options (ci-pack s (ci-cdr tail))) (combination (at g 1))
         (methods (at g 2)) (info (at g 3)) (seen (ci-table 7)) (doc (dl-box (missing)))
-        (saved (at s 4)) (policy (dl-box (ci-var s "sb-c::*policy*"))))
+        (saved (at s 4)) (policy (dl-box (po-current s))))
     ; Keep the previous options and method table intact until all inline
     ; methods have been checked. CG-DEFINE-ARITY builds a fresh method table.
     (set-at! g 1 (add (two (tag combination) (at combination 0) (node "precedence")) (if (> (size combination) 2) (at combination 2) (node "args"))))
@@ -357,7 +357,7 @@
                (cg-set-argument-order s g (ci-car tail) (ci-cdr option)))
               (else (progn0))))))
     (when (ci-ok s)
-      (set-at! s 4 (ci-env saved "sb-c::*policy*" (dl-load policy)))
+      (set-at! s 4 (ci-env saved (po-binding s) (dl-load policy)))
       (cg-define-arity s g (ci-car tail) true))
     (each options (lambda ((option node)) unit
       (when (and (ci-ok s) (= (ci-kw (ci-car option)) "method"))

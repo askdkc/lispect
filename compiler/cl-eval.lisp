@@ -151,22 +151,11 @@
     (at e 0)))
 ; A lexical function binding suppresses a macro of the same name,
 ; including a global macro. Nearest lexical operator binding wins.
-(defun ce-lexical-macro ((env node) (key str)) node
-  (let ((p (dl-box env)) (answer (dl-box (missing))) (done (node ""))
-        (macro-key (cat "m:" key)) (function-key (cat "f:" key)))
-    (while (and (> (size (at p 0)) 0) (not (found done)))
-      (let ((frame (at p 0)))
-        (cond ((= (tag frame) macro-key)
-               (dl-store answer (at (at frame 0) 0)) (set-tag! done "yes"))
-              ((= (tag frame) function-key)
-               (dl-store answer (node "macro-shadow")) (set-tag! done "yes"))
-              (else (dl-store p (at frame 1)) (progn0)))))
-    (at answer 0)))
 (defun ce-function ((s node) (env node) (sym node) (macro bool)) node
-  (let* ((key (sx-name sym)) (l (if macro (ce-lexical-macro env key) (ci-local env (cat "f:" key)))))
-    (cond ((= (tag l) "macro-shadow") (missing))
-          ((found l) (if macro l (at l 0)))
-          (else (ci-get (at s (if macro 2 1)) key)))))
+  (let* ((key (sx-name sym)) (frame (sb-operator-frame-raw env key macro)))
+    (cond ((= (size frame) 0) (ci-get (at s (if macro 2 1)) key))
+          ((and macro (= (byte-at (tag frame) 0) 102)) (missing))
+          (else (at (at frame 0) 0)))))
 (defun ce-fn ((env node) (name node) (forms node)) node (add (two "function" name forms) env))
  ; SBCL src/compiler/ir1-translators.lisp BLOCK / RETURN-FROM.
 ; Capture the particular lexical exit, not just its source symbol. A
@@ -180,10 +169,13 @@
   (if (and (= (get s 5) "return") (ci-eql (at (at s 5) 0) name)) (ci-take s) v))
 (defun ce-call ((s node) (env node) (fn node) (vs node)) node
   (if (not (ci-ok s)) (ci-nil)
-    (let* ((f (if (dl-kind fn "symbolp") (ce-function s env fn false) fn))
-           (hook (if (and (found (at s 55)) (dl-kind fn "symbolp"))
-                   (ci-get (at s 55) (ci-key fn)) (missing))))
-      (cond ((and (found hook) (ci-null (ci-var s "lispect-xc-print::*emitting-trace*"))
+    (let* ((named (dl-kind fn "symbolp"))
+           (f (if named (ce-function s env fn false) fn))
+           ; The inactive trace slot is itself the missing marker. Keep
+           ; it read-only and avoid allocating a new node on every call.
+           (hooks (at s 55))
+           (hook (if (and named (found hooks)) (ci-get hooks (ci-key fn)) hooks)))
+      (cond ((and named (found hook) (ci-null (ci-var s "lispect-xc-print::*emitting-trace*"))
                   (not (found (ci-local env (cat "f:" (ci-key fn))))))
              (let ((original (if (found f) f (one "builtin" (node (ci-key fn))))))
                (ce-call s env hook (two "args" original (dl-suffix vs 0)))))

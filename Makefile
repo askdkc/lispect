@@ -755,6 +755,7 @@ test-cl-image: cl-image test-cl-heap
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-periodic.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-prefix.cl
 	$(ARM_OUT)/lispect-cl --sbcl-source-host --require-true tests/cl-image/arm64-source-host.cl
+	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --sbcl-source-host --require-true tests/cl-image/host-dispatch.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
 	sh tests/cl-image/reader-case.sh "$(abspath $(ARM_OUT))/lispect-cl"
 	sh tests/cl-image/read-preserving-whitespace.sh "$(abspath $(ARM_OUT))/lispect-cl"
@@ -1186,8 +1187,14 @@ $(SBCL_UNIT_TESTS): test-sbcl-unit-%:
 	  $(if $(filter cross-byte,$*),compiler/sbcl/cross-byte.lisp) \
 	  $(if $(filter sharp-reader,$*),compiler/sbcl/sharpm.lisp compiler/sbcl/character-names.lisp) \
 	  $(if $(filter raw-slots,$*),compiler/sbcl/structure-fields.lisp compiler/sbcl/structure-io.lisp compiler/sbcl/structure-storage.lisp compiler/sbcl/instance.lisp) \
-	  $(if $(filter finite,$*),tests/sbcl-float.lisp,tests/sbcl-unit/$*.lisp) >> "$$probe"; \
-	if test -n "$(filter fop-class fop-roundtrip synonym-stream restart-owners,$*)"; then \
+	  >> "$$probe"; \
+	if test -n "$(filter arm64-entry policy,$*)"; then \
+	  awk 'NR==FNR {for(i=1;i<=NF;i++) want[$$i]=1; next} /^\(defun / {keep=($$2 in want || $$2 ~ /^(ae-|sg-|po-)/)} keep' \
+	    tests/sbcl-unit/$*-helpers.txt "$$probe" > "$$probe.selected"; \
+	  mv "$$probe.selected" "$$probe"; \
+	fi; \
+	cat $(if $(filter finite,$*),tests/sbcl-float.lisp,tests/sbcl-unit/$*.lisp) >> "$$probe"; \
+	if test -n "$(filter arm64-entry policy fop-class fop-roundtrip synonym-stream restart-owners,$*)"; then \
 	  trap 'rm -f "$$probe" "$$probe.driver"' EXIT; \
 	  "$(ARM_OUT)/lispect" run compiler/sbcl/driver.lisp --unit-driver > "$$probe.driver"; \
 	  "$(ARM_OUT)/lispect" run "$$probe.driver" run "$$probe"; \
@@ -1237,8 +1244,9 @@ bootstrap-sbcl: cl-image
 	"$(ARM_OUT)/lispect" run compiler/sbcl/cold-reader-port.lisp "$$run/src/src/cold/shebang.lisp" > "$$run/shebang.lisp"; \
 	mv "$$run/ucd.lisp" "$$run/src/tools-for-build/ucd.lisp"; \
 	mv "$$run/shebang.lisp" "$$run/src/src/cold/shebang.lisp"; \
+	if test "$(SBCL_ARM64_SOURCE_HOST)" = 1; then sh tools/sbcl-xc-setup.sh "$$run/src"; fi; \
 	cd "$$run/src"; \
-	sh make.sh --prefix="$$run/prefix" --xc-host="$$run/lispect-cl --stdin --trace --build-root=$$run/src --step-limit=$(SBCL_HOST_STEP_LIMIT)" >"$$run/build.log" 2>&1 || \
+	sh make.sh --prefix="$$run/prefix" --xc-host="$$run/lispect-cl $(if $(filter 1,$(SBCL_ARM64_SOURCE_HOST)),--sbcl-source-host )--stdin --trace --build-root=$$run/src --step-limit=$(SBCL_HOST_STEP_LIMIT)" >"$$run/build.log" 2>&1 || \
 	  { rc=$$?; tail -n 12 "$$run/build.log"; exit "$$rc"; }; \
 	test -s output/sbcl.core && test -x src/runtime/sbcl
 

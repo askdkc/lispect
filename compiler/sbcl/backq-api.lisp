@@ -88,6 +88,11 @@
            (let ((expr (bq-read-depth s src p level off (+ depth 1))))
              (cond (off (ci-nil))
                    ((> (bq-kind expr) 0) (ci-error s "reader-error" "splicing comma at top level"))
+                   ; SB-COLD replaces SB-INT:QUASIQUOTE with the target macro,
+                   ; which expects its own comma structures. Keep reader syntax
+                   ; paired with the host expander even across FASL reloads.
+                   ((found (ci-get (at s 21) "sbcl-source-host"))
+                    (ci-two (ci-sym "quasiquote" "quasiquote" "lispect-reader") expr))
                    (else (ci-two (ci-intern (ci-package s "sb-int") "quasiquote") expr)))))
           ((<= depth 0) (if off (ci-nil) (ci-error s "reader-error" "comma outside backquote")))
           (else

@@ -457,7 +457,10 @@
 (defun sx-function-unit ((s node) (f node) (ir node)) node
   ; Select the ABI before compiling. A failed SBCL backend invocation
   ; propagates the error and is never retried by another compiler.
-  (let* ((ready (and (ci-ok s) (found (ci-var s "sb-c::*backend-sc-numbers*"))))
+  ; SB-COLD populates the target SC table during the build. Its presence
+  ; does not install Lispect's leaf assembler or its host policy objects.
+  (let* ((ready (and (ci-ok s) (not (found (ci-get (at s 21) "sbcl-source-host")))
+                     (found (ci-var s "sb-c::*backend-sc-numbers*"))))
          (literal (ab-literal f ir)) (arg (if ready (ab-argument s f ir) (missing))))
     (cond ((and ready (found literal)) (ab-native-unit s literal))
           ((and (found arg) (> (ls-quality s (ci-nil) 4) 0)) (ab-unary-unit s arg))

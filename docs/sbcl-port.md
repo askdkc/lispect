@@ -866,6 +866,215 @@ ordinary allocation and collection on each allocation. It also runs the
 image exports `lispect:representation`, `lispect:heap-statistics` and
 `lispect:gc` with the options `:minor` and `:full`.
 
+## Source host reductions
+
+The source host leaves compiler packages, policies and definitions to
+SB-COLD. Commit 18a0da5 excluded this mode when installing integer
+reductions. Its commit message gives no specific failing example. The
+host already shared generated code and dispatched simple operand calls
+directly. The restriction applied to the optional reduction plan.
+
+A host reduction bypasses the compiled function body. During bootstrap
+the target can introduce macros, functions, symbol macros and special
+variables. Matching operator spellings alone would be insufficient.
+[ur-host-tally](../compiler/sbcl/reduction.lisp) accepts a single
+lexical counter in a closed one-argument function. Its only update is
+`(when (< residue literal) (incf counter))`. The residue uses the index
+or its product with a nonnegative literal, and a constant MOD divisor
+or low-bit mask with period at most 128. Existing interval and operand
+checks still apply. Invocation rechecks dependencies, local names,
+tracing, depth, step budget and the argument range 0 through 1000000.
+A rejected call takes the original compiled body. Source hosts retain
+the original outer iteration for mapped calls, without prefix sharing.
+Product, vector, recursion and floating-point plans remain disabled.
+
+The source host now handles up to four levels of ordinary calls in
+[dynamic operand fragments](../compiler/sbcl/native.lisp). Conversion
+must produce only call, constant and variable nodes. Each invocation
+resolves operands left to right, projects primary argument values and
+calls through the ordinary dispatcher with a fresh argument packet.
+Exceptions and nonlocal exits suppress later operands.
+
+Two host and target conflicts surfaced in real builds. Host OPTIMIZE
+declarations need a private policy before the upstream SB-C policy
+exists. Reader backquotes must also keep using the host expander after
+the target defines SB-INT:QUASIQUOTE. Otherwise ACOND can emit a LET
+binding whose variable is still a private comma form. Explicit target
+macro calls continue to resolve normally. Both compatibility changes
+are shared by the control and enabled runs.
+
+From the repository root, use a pinned SBCL checkout under
+`target/sbcl-port/sbcl` and a current ARM64 Lispect executable.
+
+```sh
+make cl-image
+make bootstrap-sbcl SBCL_ARM64_SOURCE_HOST=1
+```
+
+For a paired stage 2 comparison, run
+`python3 bench/sbcl/source-host.py --pairs 3`. The runner first uses
+installed SBCL for a reference build and supplies its 36 Unicode files
+to both hosts. Each trial uses a fresh clone, the same cold-reader
+adapter and an unchanged upstream make-host-1.sh. The control adds
+`--no-host-reductions` to the same binary. It retains policy handling,
+the host reader and the existing flat call dispatcher. The runner
+alternates order, compares relative host FASL paths and content hashes,
+and reports failure even if both builds stop at the same checkpoint.
+Only the host stage is timed. See each trial log for native components,
+dynamic sites, code emission requests and executed tally calls.
+
+The [host speed comparison](../bench/sbcl/README.md#source-host-dispatch-and-fasl-replay)
+covers the subsequent lookup, frame allocation and dispatch changes.
+The checkpoint below used the earlier two-level dispatcher.
+
+### Measured source host checkpoint (2026-12-28)
+
+The [six stage 2 samples](../bench/sbcl/source-host.tsv) used macOS
+27.3.1 ARM64, SBCL 2.6.11 at deb779f4c2a8997a4d7aae4882e95cb90a718215,
+and one patched 0f1cc6e image (SHA-256
+`091770ddcfe9105ec324932cf9ad241cd1ff7b18da6be6fc5de896e0943415b9`).
+All six compiled and loaded 83 files with identical relative paths and
+SHA-256 hashes. The same 202 warnings occurred in the same order.
+Compilation of `src/code/force-delayed-defbangstructs.lisp` reported
+uncertain CROSS-TYPEP results for PACKAGE, then COMPILE-FILE returned
+a true failure flag. All six runs exited 1. No Genesis headers or
+runnable core were demonstrated by these runs.
+
+| Through the stopping point | Control | Enabled |
+|---|---:|---:|
+| Median wall seconds | 185.116 | 204.863 |
+| Dynamic operand sites compiled | 2,293 | 1,413 |
+| Code emission requests | 2,690 | 2,648 |
+| Native components | 47,848 | 46,968 |
+| Nested sites dispatched directly | 0 | 880 |
+| Periodic tally invocations | 0 | 0 |
+
+The enabled median was 10.7% longer. The last pair went in the
+opposite direction. Other verification jobs ran concurrently, and
+GC time varied from 49 to 63 seconds. The reduction in separately
+compiled sites is repeatable. There is no demonstrated wall-time
+speedup. The [focused fixture](../tests/cl-image/arm64-source-host.cl)
+exercises the tally separately and checks fallbacks for observable
+updates, overflow, special variables and an unsupported period.
+
+A separate upstream `make.sh` run with the enabled image generated all
+36 Unicode files locally using the repository UCD adapter. Against the
+SBCL reference, 34 matched byte for byte. SBCL read the same data
+(EQUALP) from block-ranges.lisp-expr and misc-properties.lisp-expr.
+This run reached the same 83-file checkpoint with 887 nested sites
+and zero tally calls. Its FASLs differ from the precomputed-UCD pilot
+in generated symbol numbering (29 files). The six paired comparisons
+above used raw hashes without normalizing symbols. A rebuild at 48de80e
+with the same patches and reference Unicode data reproduced all 83
+paired hashes and the failure. The broader test-cl-image run stopped
+at the pre-existing FORMAT noninteger padding mismatch. Separate checks
+also reproduced the EXPT underflow and signed-zero SXHASH mismatches
+on the unmodified 0f1cc6e image.
+
+### Resolving PACKAGE during delayed DEFSTRUCT processing
+
+At the pinned SBCL revision, `src/cold/build-order.lisp-expr` puts
+`force-delayed-defbangstructs` before `fixup-type` and `package`.
+`src/code/type-init.lisp` deliberately excludes PACKAGE from
+`!precompute-types`. A target UNKNOWN-TYPE is therefore expected here.
+For forward references, `src/code/cross-type.lisp` checks CL:FIND-CLASS
+and CL:SUBTYPEP against the host INSTANCE type before using CL:TYPEP.
+`src/code/cross-misc.lisp` defines INSTANCE as
+`(or (and structure-object (not target-num)) package)`.
+
+With the same first 83 host FASLs, CL:FIND-CLASS succeeded and
+`(typep *package* 'instance)` was true, but SUBTYPEP returned NIL, NIL.
+Lispect's compound structure reasoning only accepted structure types as
+the left operand. [SUBTYPEP](../compiler/cl-functions.lisp) now also
+recognizes a named type appearing directly in an OR after DEFTYPE
+expansion. Symbol identity matters. A failed membership test leaves
+the remaining subtype rules in control.
+
+The [regression fixture](../tests/cl-image/structure-class-instance.cl)
+exercises the host alias, a class designator, an unrelated union, a
+same-name symbol from another package and a negated occurrence. It runs
+under SBCL and both Lispect modes. Replaying the 83 FASLs now gives
+SUBTYPEP values T, T. CROSS-TYPEP gives NIL, T for NIL and T, and
+T, T for an actual package, while the target specifier is still unknown.
+An intentionally undefined type still produced CROSS-TYPEP uncertainty
+and CROSS-TYPE-GIVING-UP in a separate diagnostic.
+
+On 2026-12-28 the patched ARM64 image (SHA-256
+`c2799b9abf72b197cb5046364567761b2d91bdbec64d5e2367180a299ba4b666`)
+ran both `make bootstrap-sbcl SBCL_ARM64_SOURCE_HOST=1` with locally
+generated Unicode data and a fresh `make-host-1.sh` with reference
+Unicode data. In each run the first 83 FASLs matched the corresponding
+pre-fix run byte for byte. Both runs compiled and loaded
+`force-delayed-defbangstructs`, `fixup-type` and `package` without
+warnings. No warning or COMPILE-FILE failure handling changed.
+
+Both runs loaded 102 host FASLs through `disassem`, then stopped with
+`node index out of range` compiling `src/compiler/assem.lisp`.
+Replaying those 102 FASLs reproduced the error with both host binaries.
+The last top-level reader position logged in a separate diagnostic was
+byte 77562 (line 1631, `#-x86-64`). The cause of that error remains
+unresolved. Stage 2 remains incomplete.
+
+### Selecting host code for assembler functions
+
+The form at byte 77562 defines the ARM64 identity function
+`perform-operand-lowering`. A diagnostic image traced the invalid
+access to `po-present?` reading field 1 of a missing policy. The
+upstream definition of `SB-C::*BACKEND-SC-NUMBERS*` had made
+`sx-function-unit` select a leaf calling convention that requires
+Lispect's own installed SBCL backend. The source host leaves that
+backend uninstalled, and the target owns the variable.
+
+[The compiler](../compiler/sbcl/compiler.lisp) now keeps identity and
+literal functions on the ordinary native path in source-host mode.
+The choice precedes code emission. Backend errors still propagate.
+The [fixture](../tests/cl-image/arm64-source-host.cl) installs a target
+storage class table before defining both shapes. Run it with
+`target/arm64/lispect-cl --sbcl-source-host --require-true tests/cl-image/arm64-source-host.cl`.
+The policy and ARM64 entry unit probes use the image handle rules
+and select only their required helpers.
+
+The clean build with image SHA-256
+`9a2a6827f82c51085445f52cd9d803948b88be66eaf95c618b3ef06a3b84be8c`
+matched all 36 Unicode outputs and the first 102 host FASLs from
+the preceding clean build byte for byte, then compiled and loaded
+`src/compiler/assem.lisp`.
+
+### Source-host cross compilation
+
+The clean source-host build completed stages 1–3. It compiled all
+208 host entries, ran the three upstream before-XC tests, generated
+the Genesis headers and built the ARM64 runtime. Six undefined-function
+style warnings remained visible. The first stage 4 attempt, before
+adding the host setup below, emitted the assembly master and failed on
+an unknown block attribute while compiling `show.lisp`.
+
+With `SBCL_ARM64_SOURCE_HOST=1`, [the setup script](../tools/sbcl-xc-setup.sh)
+checks the pinned host script digest and inserts one LOAD in the private
+clone's `make-host-2.lisp`. It runs inside the upstream compilation unit
+before `compile-cold-sbcl.lisp`. SBCL still owns the target sources,
+failure checks and publication of each object.
+
+* The block attribute macros use SYMBOLICATE. Expanding a deferred place
+  in CL-USER could intern an attribute such as REOPTIMIZE in the wrong
+  package. The host place adapter obtains the original SETF expansion
+  in the defining package.
+* Selected IR1 helper and translator calls are expanded in their host
+  callers. This keeps the conversion of `show.lisp` and `defsetfs.lisp`
+  within the image's existing stack limits. The saved-image type cache
+  and LOOP repairs are excluded from this fresh build.
+* During `early-extensions.lisp`, recursive graph traversal exhausted
+  the depth bound in FIND-INITIAL-DFO-AUX. The host walk adapter moves
+  pending successors and epilogues to explicit stacks. It validates the
+  original function shapes before compiling the replacements.
+
+The separate verification tree reloaded the clean host outputs and
+used the new host setup. Both test trees emitted the same first 23
+object payloads after excluding the version headers and source file
+timestamps. The walk adaptation was applied at a saved read checkpoint
+in the verification tree and then added to the setup for future runs.
+See [retrying the source host](sbcl-retry.md) for checkpoint semantics.
+
 ## Bootstrap status
 
 Run `make bootstrap-sbcl` from the repository root. This starts the

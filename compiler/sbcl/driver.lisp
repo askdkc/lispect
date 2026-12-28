@@ -93,17 +93,17 @@
          (calls (if timer " (bench-ns bench_ns i64)" ""))
          (checks (if timer " (bench-ns p_bench_ns i64)" ""))
          (src (splice-at (sb-image-handles compiler) "p_console p_location\")"
-                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_timezone p_sb_nanosleep p_sb_libm p_sb_host_string p_sb_multiply p_sb_divide p_sb_attempt p_sb_watch p_sb_sanctify p_sb_has p_sb_name_hash p_sb_advance p_sb_follow p_sb_read_table p_sb_fasl_digest p_sb_file_date p_sb_upper p_sb_binding p_sb_frame p_sb_site p_sb_identity p_sb_worker p_sb_octets p_sb_octet_hex p_sb_directory p_sb_logbit p_sb_run_i64 p_sb_sum_i64 p_sb_map_sum" (cat names "\")"))))
+                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_env p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_timezone p_sb_nanosleep p_sb_libm p_sb_host_string p_sb_multiply p_sb_divide p_sb_attempt p_sb_watch p_sb_sanctify p_sb_has p_sb_name_hash p_sb_advance p_sb_follow p_sb_read_table p_sb_fasl_digest p_sb_file_date p_sb_upper p_sb_binding p_sb_lookup p_sb_frame p_sb_operator_frame p_sb_site p_sb_identity p_sb_worker p_sb_octets p_sb_octet_hex p_sb_directory p_sb_logbit p_sb_run_i64 p_sb_sum_i64 p_sb_map_sum" (cat names "\")"))))
          (a (splice-at src "(diagnostic-at location unit str i64 bool)"
             (cat "(diagnostic-at location unit str i64 bool)
              (sb-cons-raw sb_cons node node node) (sb-vector-raw sb_vector node node)
-             (sb-cell-raw sb_cell node node) (sb-symbol-raw sb_symbol node node node)
+             (sb-cell-raw sb_cell node node) (sb-env-raw sb_env node node str node) (sb-symbol-raw sb_symbol node node node)
              (sb-symbol-name-raw sb_symbol_name node node) (sb-measure-raw sb_measure i64 node bool) (sb-clock-raw sb_clock i64 i64) (sb-timezone-raw sb_timezone i64 i64) (sb-nanosleep-raw sb_nanosleep i64 i64 i64) (sb-libm-raw sb_libm i64 i64 i64 i64) (sb-host-string-raw sb_host_string str i64 str) (sb-multiply-raw sb_multiply node str str) (sb-divide-raw sb_divide node str str)
              (sb-attempt-raw sb_attempt i64) (sb-has-raw sb_has bool str str) (sb-name-hash-raw sb_name_hash i64 str)
              (sb-read-table-raw sb_read_table bool str node node) (sb-directory-raw sb_directory bool str node node) (sb-logbit-raw sb_logbit bool node i64) (sb-fasl-digest-raw sb_fasl_digest str node i64)
              (sb-file-date-raw sb_file_date str str)
-             (sb-upper-raw sb_upper str str) (sb-binding-raw sb_binding node node str)
-             (sb-frame-raw sb_frame node node str bool) (sb-site-raw sb_site i64 node node)
+             (sb-upper-raw sb_upper str str) (sb-binding-raw sb_binding node node str) (sb-lookup-raw sb_lookup node node str bool)
+             (sb-frame-raw sb_frame node node str bool) (sb-operator-frame-raw sb_operator_frame node node str bool) (sb-site-raw sb_site i64 node node)
              (sb-advance-raw sb_advance i64 i64) (sb-follow-raw sb_follow i64 i64) (sb-identity-raw sb_identity i64 node) (sb-worker-raw sb_worker i64 i64)
              (sb-octets-raw sb_octets bool node node node i64 i64 i64 bool) (sb-octet-hex-raw sb_octet_hex str node) (sb-watch-raw sb_watch unit node) (sb-sanctify-raw sb_sanctify bool node)
              (sb-gc-raw sb_gc unit bool) (sb-stat-raw sb_stat i64 i64) (sb-kind-raw sb_kind i64 node)
@@ -116,13 +116,13 @@
          (b (splice-at a "(diagnostic-at p_location unit str i64 bool)"
             (cat "(diagnostic-at p_location unit str i64 bool)
              (sb-cons-raw p_sb_cons node node node) (sb-vector-raw p_sb_vector node node)
-             (sb-cell-raw p_sb_cell node node) (sb-symbol-raw p_sb_symbol node node node)
+             (sb-cell-raw p_sb_cell node node) (sb-env-raw p_sb_env node node str node) (sb-symbol-raw p_sb_symbol node node node)
              (sb-symbol-name-raw p_sb_symbol_name node node) (sb-measure-raw p_sb_measure i64 node bool) (sb-clock-raw p_sb_clock i64 i64) (sb-timezone-raw p_sb_timezone i64 i64) (sb-nanosleep-raw p_sb_nanosleep i64 i64 i64) (sb-libm-raw p_sb_libm i64 i64 i64 i64) (sb-host-string-raw p_sb_host_string str i64 str) (sb-multiply-raw p_sb_multiply node str str) (sb-divide-raw p_sb_divide node str str)
              (sb-attempt-raw p_sb_attempt i64) (sb-has-raw p_sb_has bool str str) (sb-name-hash-raw p_sb_name_hash i64 str)
              (sb-read-table-raw p_sb_read_table bool str node node) (sb-directory-raw p_sb_directory bool str node node) (sb-logbit-raw p_sb_logbit bool node i64) (sb-fasl-digest-raw p_sb_fasl_digest str node i64)
              (sb-file-date-raw p_sb_file_date str str)
-             (sb-upper-raw p_sb_upper str str) (sb-binding-raw p_sb_binding node node str)
-             (sb-frame-raw p_sb_frame node node str bool) (sb-site-raw p_sb_site i64 node node)
+             (sb-upper-raw p_sb_upper str str) (sb-binding-raw p_sb_binding node node str) (sb-lookup-raw p_sb_lookup node node str bool)
+             (sb-frame-raw p_sb_frame node node str bool) (sb-operator-frame-raw p_sb_operator_frame node node str bool) (sb-site-raw p_sb_site i64 node node)
              (sb-advance-raw p_sb_advance i64 i64) (sb-follow-raw p_sb_follow i64 i64) (sb-identity-raw p_sb_identity i64 node) (sb-worker-raw p_sb_worker i64 i64)
              (sb-octets-raw p_sb_octets bool node node node i64 i64 i64 bool) (sb-octet-hex-raw p_sb_octet_hex str node) (sb-watch-raw p_sb_watch unit node) (sb-sanctify-raw p_sb_sanctify bool node)
              (sb-gc-raw p_sb_gc unit bool) (sb-stat-raw p_sb_stat i64 i64) (sb-kind-raw p_sb_kind i64 node)
@@ -151,9 +151,13 @@
 ; select the scalar implementations only in the private CL image.
 (defun sb-image-lookups ((body str)) str
   (splice-at (splice-at (splice-at (splice-at
-    (splice-at (splice-at body "(ci-frame env key true)" "(sb-frame-raw env key true)")
+    (splice-at (splice-at (splice-at (splice-at body
+      "(two key (sb-cell-raw v) env)" "(sb-env-raw env key v)")
+      "(let ((b (ci-find t key))) (if (found b) (at b 0) (missing)))"
+      "(if (= key \"\") (missing) (sb-lookup-raw t key true))")
+      "(ci-frame env key true)" "(sb-frame-raw env key true)")
       "(ci-frame env key false)" "(sb-frame-raw env key false)")
-    "(lookup (ci-bucket t key) key)" "(sb-binding-raw (ci-bucket t key) key)")
+    "(lookup (ci-bucket t key) key)" "(sb-lookup-raw t key false)")
     "(b (lookup xs key))" "(b (sb-binding-raw xs key))")
     "(and (> (bytes name) 0) (repl-contains options (cat3 \" \" name \" \")))"
     "(sb-has-raw options name)")

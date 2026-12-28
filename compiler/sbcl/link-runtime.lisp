@@ -31,6 +31,9 @@
                 (iv-binding "die" (iv-binding "addr" (one "\"" (node "use the CL printer for tagged objects")))))
               (at form 4))))
           (put out (repl-text form))))))
+    ; CI-BUCKET and the fused table read must use the same SBCL mixer.
+    (each (read-all (read-file "compiler/sbcl/generated.lisp")) (lambda ((form node)) unit
+      (when (= (get form 1) "sp-hmix") (set-tag! (at form 1) "sb_hmix") (put out (repl-text form)))))
     (let ((tags (node "")))
       (each (read-all (read-file "compiler/sbcl/arm64.tags")) (lambda ((row node)) unit
         (require (and (= (size row) 2) (integer? (get row 1))

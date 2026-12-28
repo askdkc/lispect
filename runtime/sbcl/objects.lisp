@@ -152,6 +152,16 @@
 (defun p_sb_cell ((d i64) (v i64)) i64
   (let* ((p (sb_allocate 16)))
     (st p (+ 256 vm:value-cell-widetag)) (st (+ p 8) (sb_pack v)) (ref_out d (+ p vm:other-pointer-lowtag))))
+; Environment frames have exactly two slots for their entire lifetime.
+; Root the tagged value cell across allocation of the host frame. Use
+; APPEND_VALUE for both slots to retain the old-to-young write barrier.
+(defun p_sb_env ((d i64) (env i64) (key i64) (v i64)) i64
+  (let* ((cell (enter 1)))
+    (p_sb_cell cell v)
+    (let* ((o (fixed_object 2)))
+      (transfer (+ o 56) key)
+      (append_value o cell) (append_value o env)
+      (ref_out d o) (leave cell))))
 (defun p_sb_symbol ((d i64) (name i64) (info i64)) i64
   (let* ((p (sb_allocate 48)))
     (unless (and (sb_managed (obj name)) (= (sb_kind (obj name)) vm:simple-character-string-widetag)
@@ -209,8 +219,7 @@
                           (= (ld8 (+ src (- i 1))) 32)
                           (= (ld8 (+ src (+ i n))) 32)
                           (= (sys_strncmp (+ src i) name n) 0))))))))
-; Same byte recurrence as CI-BUCKET. Keep the final SP-HMIX in the
-; portable source so the hash distribution is unchanged.
+; Byte recurrence shared by CI-BUCKET and read-only table lookup.
 (defun p_sb_name_hash ((d i64) (key i64)) i64
   (let* ((src (text key)) (len (length_of key)))
     (number_out d
@@ -335,13 +344,25 @@
 ; CI-TABLE buckets contain host nodes, one per key. Return the same
 ; binding cell so a subsequent CI-PUT updates all existing references.
 (defun p_sb_binding ((d i64) (bucket i64) (key i64)) i64
-  (let* ((xs (obj bucket)) (name (text key))
-         (entry (fold (i 0 (field xs 32)) (hit 0)
-                  (let* ((cell (item (field xs 80) i)))
-                    (if (equal_text (text (+ (obj cell) 56)) name) cell hit)))))
-    (if (/= entry 0) (transfer d entry)
+  (sb_lookup_bucket d (obj bucket) (text key) false))
+; Search from the end for the last binding, just like LOOKUP. No borrowed
+; pointer survives the allocation on a miss.
+(defun sb_lookup_bucket ((d i64) (xs i64) (name i64) (value_only bool)) i64
+  (let* ((items (field xs 80)))
+    (number_out d (field xs 32))
+    (while (and (> (ld d) 0)
+                (not (equal_text (text (+ (obj (item items (- (ld d) 1))) 56)) name)))
+      (st d (- (ld d) 1)))
+    (if (> (ld d) 0)
+      (let* ((cell (item items (- (ld d) 1))))
+        (transfer d (if value_only (child cell 0) cell)))
       (let* ((empty (allocate 0)))
         (literal (+ empty 56) (addr "")) (ref_out d empty)))))
+(defun p_sb_lookup ((d i64) (table i64) (key i64) (val i64)) i64
+  (let* ((mask (- (field (obj table) 32) 1)) (name (text key)) (want (/= (ld val) 0)))
+    (p_sb_name_hash d key)
+    (let* ((bucket (child table (logand mask (sb_hmix (ld d))))))
+      (sb_lookup_bucket d (obj bucket) name want))))
 ; Environment links are host nodes with a rooted cell and a parent.
 ; Walk without allocating intermediate boxes or building macro names.
 (defun sb_frame_match ((frame i64) (name i64) (macros i64)) bool
@@ -355,6 +376,19 @@
   (transfer d env)
   (while (not (sb_frame_match (obj d) (text key) (ld macros)))
     (transfer d (child d 1))) 0)
+; Compare f: or m: in place, without allocating prefixed keys or
+; traversal boxes. A macro query also stops at a shadowing f: frame.
+(defun sb_operator_match ((frame i64) (name i64) (macro i64)) bool
+  (when (or (= frame 0) (sb_managed frame)) (die (addr "invalid operator frame")))
+  (if (= (field frame 32) 0) true
+    (let* ((p (text (+ frame 56))) (kind (ld8 p)))
+      (and (or (= kind 102) (and (/= macro 0) (= kind 109)))
+           (= (ld8 (+ p 1)) 58) (equal_text (+ p 2) name)))))
+(defun p_sb_operator_frame ((d i64) (env i64) (key i64) (macro i64)) i64
+  (transfer d env)
+  (let* ((name (text key)))
+    (while (not (sb_operator_match (obj d) name (ld macro)))
+      (transfer d (child d 1)))) 0)
 ; Identity, including for moving conses, is valid until the next GC.
 ; Neither the scan nor the result conversion allocates.
 (defun p_sb_site ((d i64) (cache i64) (form i64)) i64

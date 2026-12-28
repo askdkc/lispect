@@ -123,7 +123,9 @@
     (if (and (found l) (/= (tag l) "local-special-reference")) l
       (let ((d (ci-local (at s 4) key))) (if (found d) d (ci-find (at s 0) key))))))
 (defun ci-var ((s node) (key str)) node
-  (let ((b (ci-cell s (missing) key))) (if (found b) (at b 0) (missing))))
+  ; This entry has no lexical scope. Look through dynamic bindings once.
+  (let ((b (ci-local (at s 4) key)))
+    (if (found b) (at b 0) (ci-get (at s 0) key))))
 (defun ci-store ((s node) (env node) (key str) (v node)) node
   (let ((b (ci-cell s env key)))
     (if (found b) (set-at! b 0 v) (progn (ci-global s key v) (progn0))) v))

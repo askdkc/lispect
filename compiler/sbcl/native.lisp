@@ -78,11 +78,23 @@
                      (ce-one s env (dl-primary (sh-macroexpand s env x false))))
                     (else (sn-cell-value s x (ci-find (at s 0) key)))))))))
 (defun sn-cell-value ((s node) (x node) (cell node)) node
-  (if (and (found cell) (found (at cell 0))) (at cell 0) (ci-cell-error s "unbound-variable" x)))
-; Some constructs supply new forms only at run time, e.g. EVAL, a reader
-; macro, or a LOOP initialization form in its own lexical environment.
-; Compile a separate component there. Only immutable operand sites in an
-; enclosing code component may be reused. EVAL always compiles afresh.
+  ; Reading a tagged value cell may allocate a boxed result. Keep that
+  ; result for both the unbound check and the return.
+  (let ((v (if (found cell) (at cell 0) cell)))
+    (if (found v) v (ci-cell-error s "unbound-variable" x))))
+; Only a source host with both optional counters enables the two
+; reductions. The original cold code cache and flat dispatch stay active
+; in the control run.
+(defun sn-host-reductions? ((s node)) bool (= (size (at s 40)) 3))
+; Bound the walk and the corresponding direct evaluation. Each call
+; retains its own packet, dynamic lookup and evaluation step charge.
+(defun sn-simple-call? ((ir node) (levels i64)) bool
+  (and (> levels 0) (= (tag ir) "call")
+       (fold (j 1 (size ir)) (ok true)
+         (and ok (or (= (get ir j) "constant") (= (get ir j) "variable")
+                     (sn-simple-call? (at ir j) (- levels 1)))))))
+; Only immutable operand sites in an enclosing code component may be
+; reused. EVAL always converts afresh in the current environment.
 (defun sn-fragment ((s node) (env node) (x node) (cache node)) node
   (let ((i (sb-site-raw cache x)))
     (if (< i (size cache)) (at (at cache i) 1)
@@ -91,8 +103,10 @@
              (unit-data
                (cond ((and cold-call (fold (i 1 (size ir)) (ok true) (and ok (= (get ir i) "constant"))))
                       (one "literal-call" ir))
-                     ((and cold-call (fold (i 1 (size ir)) (ok true)
-                                      (and ok (ci-has " constant variable " (get ir i)))))
+                     ((and cold-call (sn-simple-call? ir 1)) (one "simple-call" ir))
+                     ((and cold-call (sn-host-reductions? s) (sn-simple-call? ir 4))
+                      (when (= (tag s) "trace")
+                        (let ((counter (at (at s 40) 2))) (move counter (+ 1 (pos counter)))))
                       (one "simple-call" ir))
                      (else (sn-unit s ir)))))
         (when (and (ci-ok s) (not (ci-has " literal-call simple-call " (tag unit-data))))
@@ -105,15 +119,19 @@
 ; Cold-runtime call with simple operands: the normal converter has already
 ; selected variable versus constant. Preserve lexical lookup, error order,
 ; primary-value projection, call budget, and isolated fragment cache.
+(defun sn-simple-value ((s node) (env node) (ir node)) node
+  (cond ((= (tag ir) "constant") (at ir 0))
+        ((= (tag ir) "variable") (sn-variable s env (at ir 0)))
+        (else
+          (let ((args (node "args")))
+            (fold (i 1 (size ir)) (unused 0)
+              (when (ci-ok s)
+                (push! args (dl-primary (sn-simple-value s env (at ir i))))) 0)
+            (if (ci-budget s) (ce-call s env (at ir 0) args) (ci-nil))))))
 (defun sn-enter-simple-fragment ((s node) (env node) (entry node)) node
-  (let* ((ir (at entry 0)) (args (node "args")) (prior (at s 38)))
+  (let ((prior (at s 38)))
     (set-at! s 38 (node "fragments"))
-    (fold (i 1 (size ir)) (unused 0)
-      (let ((arg (at ir i)))
-        (when (ci-ok s)
-          (push! args (dl-primary (if (= (tag arg) "constant") (at arg 0)
-                                     (sn-variable s env (at arg 0))))))) 0)
-    (let ((v (if (and (ci-ok s) (ci-budget s)) (ce-call s env (at ir 0) args) (ci-nil))))
+    (let ((v (sn-simple-value s env (at entry 0))))
       (set-at! s 38 prior) v)))
 (defun sn-enter-fragment ((s node) (env node) (entry node)) node
   (cond ((= (tag entry) "simple-call") (sn-enter-simple-fragment s env entry))
@@ -610,7 +628,8 @@
              (code (sn-tagbody s env body depth))
              (last (sn-unit s (sx-convert s env (ci-arg parts 2) depth)))
              (record (add (add (two op var specials) code) last))
-             (site (if (and (= op "dotimes") (not (found (ci-local env "m:incf")))
+             ; Keep the original iteration scope and budget in SB-COLD.
+             (site (if (and (= op "dotimes") (= (size (at s 40)) 0) (not (found (ci-local env "m:incf")))
                             (not (found (ci-local env "m:funcall"))) (not (found (ci-local env "m:+"))))
                        (ur-call-site s env var body) (missing))))
         (when (found site) (push! record site))

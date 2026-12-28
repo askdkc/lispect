@@ -1,0 +1,7 @@
+add as-align as-buffer as-bytes as-index as-label as-note as-segment
+ca-size-limit cat3 ci-car ci-cdr ci-error ci-exit ci-has ci-more ci-next
+ci-nil ci-null ci-ok ci-one ci-pack ci-pair ci-pop ci-type-error
+cn-default-modes cn-power-range-bit dl-append dl-box dl-pair dl-vector
+dt-max dt-min each float-test-state get iv-num move one pos progn0
+repl-contains sa-raw-data sb-lane-get-raw sb-lane-set-raw sb-packed-raw
+st-empty st-set st-zeroes tn-record two

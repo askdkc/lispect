@@ -1,0 +1,26 @@
+; Macro and function names can be shadowed independently of values.
+(defmacro speed-op (x) `(+ 80 ,x))
+(assert (= 81 (speed-op 1)))
+(assert (= 11 (flet ((speed-op (x) (+ x 10))) (speed-op 1))))
+(assert (= 21 (flet ((speed-op (x) (+ x 10)))
+                (macrolet ((speed-op (v) `(+ 20 ,v))) (speed-op 1)))))
+(assert (= 81 (speed-op 1)))
+(defvar *speed-special* 1)
+(defun speed-read () *speed-special*)
+(assert (= 2 (let ((*speed-special* 2)) (speed-read))))
+(assert (= 1 (speed-read)))
+(let ((x 41))
+  (let ((step (lambda () (incf x))))
+    (lispect:gc :full)
+    (assert (= 42 (funcall step)))
+    (lispect:gc :minor)
+    (assert (= 43 (funcall step)))))
+; Primary projection and failure propagation through four CALL levels.
+(defvar *speed-visits* nil)
+(defun speed-count (x) (push x *speed-visits*) (values x x))
+(assert (equal '(22 1) (multiple-value-list
+                        (eval '(values (+ (1+ (speed-count 21)) 0) (speed-count 1))))))
+(assert (equal '(1 21) *speed-visits*))
+(assert (handler-case (eval '(list (1+ (1+ (car 1))) (speed-count 0))) (type-error () t)))
+(assert (equal '(1 21) *speed-visits*))
+t

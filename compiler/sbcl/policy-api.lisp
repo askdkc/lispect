@@ -41,9 +41,22 @@
                     (else (po-alter p (pos index) (pos value) true)
                           (dl-store specified (dl-pair (dl-pair name value) (at specified 0))) (progn0)))))))
         (two "values" p (at specified 0))))))
+; SB-COLD owns the target policy and packages. Keep CL optimization
+; declarations in a private host binding, including DEFGENERIC scope.
+(defun po-binding ((s node)) str
+  (if (found (ci-get (at s 21) "sbcl-source-host")) "host:policy" "sb-c::*policy*"))
+(defun po-current ((s node)) node
+  (let* ((key (po-binding s)) (p (ci-var s key)))
+    (if (and (= key "host:policy") (not (found p)))
+      (let ((names (node "names")))
+        (each (read-all "compilation-speed debug safety space speed") (lambda ((item node)) unit
+          (push! names (ci-cl-symbol s (tag item)))))
+        (ci-put (at s 21) "policy-names" names)
+        (ci-global s key (po-baseline)))
+      p)))
 (defun po-proclaim ((s node) (spec node)) node
-  (let ((p (po-process s spec (ci-var s "sb-c::*policy*"))))
-    (when (ci-ok s) (ci-store s (missing) "sb-c::*policy*" (dl-primary p)) (progn0))
+  (let ((p (po-process s spec (po-current s))))
+    (when (ci-ok s) (ci-store s (missing) (po-binding s) (dl-primary p)) (progn0))
     (ci-nil)))
 (defun po-spec ((s node) (p node) (raw bool) (all bool) (alist bool)) node
   (if (ci-null p) (ci-nil)

@@ -10,6 +10,21 @@
 (format t "~&CLASSOID INSTANCE ~S~%" (multiple-value-list (subtypep 'classoid 'instance)))
 (format t "~&TARGET-FLOAT INSTANCE ~S~%" (multiple-value-list (subtypep 'target-float 'instance)))
 (assert (find-class 'classoid nil))
+; Before the target PACKAGE definition, CROSS-TYPEP consults the host
+; class and SUBTYPEP. INSTANCE's second alternative is the exact CL symbol.
+(assert (find-class 'package nil))
+(assert (equal (multiple-value-list (subtypep 'package 'instance)) '(t t)))
+(assert (equal (multiple-value-list (subtypep (find-class 'package) 'instance)) '(t t)))
+(assert (typep *package* 'instance))
+(assert (not (typep nil 'instance)))
+(assert (not (typep t 'instance)))
+; Inclusion is independent of the particular type and union order.
+(assert (equal (multiple-value-list (subtypep 'vector '(or vector symbol))) '(t t)))
+(assert (equal (multiple-value-list (subtypep 'package '(or (satisfies symbolp) package))) '(t t)))
+(defpackage "INSTANCE-OTHER" (:use) (:export "PACKAGE"))
+(deftype instance-other:package () 'integer)
+(assert (not (subtypep 'package '(or instance-other:package symbol))))
+(assert (not (subtypep 'package '(or (not package) symbol))))
 (assert (equal (multiple-value-list (subtypep 'classoid 'instance)) '(t t)))
 (assert (equal (multiple-value-list (subtypep 'built-in-classoid 'instance)) '(t t)))
 (assert (equal (multiple-value-list (subtypep 'target-float 'instance)) '(nil t)))
