@@ -33,4 +33,12 @@
   (garbage-collect)
   (let ((i 0)) (dolist (x lc-roots) (cl-assert (= x i)) (cl-incf i))
     (cl-assert (= n i))))
+;; A reference in any lane must keep its object and its edges alive.
+(dotimes (offset 16)
+  (setq lc-roots (make-vector 4097 most-negative-fixnum))
+  (cl-loop for i from offset below (length lc-roots) by 48
+           do (aset lc-roots i (list (vector i) (number-to-string i))))
+  (garbage-collect)
+  (cl-loop for i from offset below (length lc-roots) by 48
+           do (cl-assert (equal (aref lc-roots i) (list (vector i) (number-to-string i))))))
 (princ "GC graph checks passed\n")

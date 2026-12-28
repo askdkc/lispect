@@ -369,8 +369,227 @@
         (print (cat ".globl _rt_" (get d 1)))
         (if (and (= (get d 1) "lp_ns_key") (= (head (at d 4)) "cond"))
           (cc-key-assembly d) (rt-function c d)))))))
+; The scanner receives one contiguous read-only borrow and never calls back.
+; Leave the block containing the target to the original scalar search.
+(defun cc-span-code () str
+  "#include <arm_neon.h>
+#include <stddef.h>
+static inline unsigned
+lp_high64 (const unsigned char *p)
+{
+  uint8x16_t n = vshrq_n_u8 (vld1q_u8 (p), 7);
+  n = vsraq_n_u8 (n, vld1q_u8 (p + 16), 7);
+  n = vsraq_n_u8 (n, vld1q_u8 (p + 32), 7);
+  n = vsraq_n_u8 (n, vld1q_u8 (p + 48), 7);
+  return vaddvq_u8 (n);
+}
+
+static inline ptrdiff_t
+lp_ascii_prefix (const unsigned char *p, ptrdiff_t len)
+{
+  ptrdiff_t i = 0;
+  while (len - i >= 64 && !lp_high64 (p + i))
+    i += 64;
+  return i;
+}
+
+static inline unsigned
+lp_lf64 (const unsigned char *p)
+{
+  uint8x16_t lf = vdupq_n_u8 (10);
+  uint8x16_t a = vceqq_u8 (vld1q_u8 (p), lf);
+  uint8x16_t b = vceqq_u8 (vld1q_u8 (p + 16), lf);
+  uint8x16_t c = vceqq_u8 (vld1q_u8 (p + 32), lf);
+  uint8x16_t d = vceqq_u8 (vld1q_u8 (p + 48), lf);
+  return vaddvq_u8 (vsubq_u8 (vsubq_u8 (vdupq_n_u8 (0), vaddq_u8 (a,b)), vaddq_u8 (c,d)));
+}
+
+static inline ptrdiff_t
+lp_skip_lines (const unsigned char *p, ptrdiff_t n, ptrdiff_t *remaining)
+{
+  ptrdiff_t count = *remaining, used = 0;
+  while (n - used >= 64 && (count >= 8 || count <= -8))
+    {
+      unsigned hits = lp_lf64 (p + (count > 0 ? used : n - used - 64));
+      if (count > 0 ? count <= hits : count >= -(ptrdiff_t) hits)
+        break;
+      count += count > 0 ? -(ptrdiff_t) hits : (ptrdiff_t) hits;
+      used += 64;
+    }
+  *remaining = count;
+  return used;
+}
+
+/* Only the low two tag bits matter. Use memcpy to avoid aliasing
+   Lisp_Object through an unrelated integer pointer. */
+static inline int
+lp_immediate16 (const void *base)
+{
+  const unsigned char *p = base;
+  uint64x2_t mask = vdupq_n_u64 (3), tag = vdupq_n_u64 (2);
+  uint64x2_t bad = vdupq_n_u64 (0);
+  for (int i = 0; i < 8; ++i)
+    {
+      uint64x2_t pair;
+      __builtin_memcpy (&pair, p + i * sizeof pair, sizeof pair);
+      bad = vorrq_u64 (bad, veorq_u64 (pair, tag));
+    }
+  return vmaxvq_u32 (vreinterpretq_u32_u64 (vandq_u64 (bad, mask))) == 0;
+}")
+; Forward and backward moves share one exclusive borrow of the gap.
+; No allocator, hook or signal processing may run while bytes are in flight.
+(defun cc-buffer ((s str)) str
+  (let* ((s (cc-replace s "/* Move the gap to a position less"
+"_Static_assert (BEG_BYTE == 1 && BUF_BYTES_MAX == 2305843009213693950LL
+                && GAP_BYTES_DFL == 2000, \"unexpected gap layout\");
+static ptrdiff_t
+lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multibyte)
+{
+  ptrdiff_t at = text->gpt_byte, gap = text->gap_size;
+  /* During growth the old gap is part of the temporary logical text. */
+  ptrdiff_t end = growing ? at : text->z_byte;
+  if (!lp_gap_valid (at, target, end, gap, BUF_BYTES_MAX))
+    emacs_abort ();
+  while (at != target && !QUITP)
+    {
+      bool left = target < at;
+      ptrdiff_t n = lp_gap_chunk (at, target);
+      ptrdiff_t off = at - BEG_BYTE;
+      unsigned char *restrict base = text->beg;
+      /* On a quit only complete characters may be exposed. Never
+         inspect the old gap during the two-gap resize operation. */
+      if (multibyte && !growing && n == 32000
+          && (left ? at - target : target - at) > n)
+        while (n > 0 && !CHAR_HEAD_P (base[left ? off - n : off + gap + n]))
+          --n;
+      if (!n) emacs_abort ();
+      ptrdiff_t src = lp_gap_source (at, target, gap, n);
+      ptrdiff_t dst = lp_gap_dest (at, target, gap, n);
+      memmove (base + dst, base + src, n);
+      at += left ? -n : n;
+    }
+  return at;
+}
+
+/* Move the gap to a position less"))
+         (s (cc-edit s "  unsigned char *to, *from;" "  /* Adjust buffer data structure"
+"  if (bytepos > GPT_BYTE) emacs_abort ();
+  if (!newgap)
+    BUF_COMPUTE_UNCHANGED (current_buffer, charpos, GPT);
+  ptrdiff_t reached = lp_slide (current_buffer->text, bytepos, newgap,
+                                !NILP (BVAR (current_buffer, enable_multibyte_characters)));
+  if (reached != bytepos)
+    {
+      bytepos = reached;
+      /* Count the moved suffix before publishing either gap coordinate. */
+      charpos = GPT - chars_in_text (BEG_ADDR + (reached - BEG_BYTE + GAP_SIZE),
+                                     GPT_BYTE - reached);
+    }
+
+"))
+         (s (cc-edit s "  register unsigned char *to, *from;" "  GPT = charpos;"
+"  if (bytepos < GPT_BYTE) emacs_abort ();
+  BUF_COMPUTE_UNCHANGED (current_buffer, charpos, GPT);
+  ptrdiff_t reached = lp_slide (current_buffer->text, bytepos, false,
+                                !NILP (BVAR (current_buffer, enable_multibyte_characters)));
+  if (reached != bytepos)
+    {
+      bytepos = reached;
+      charpos = GPT + chars_in_text (GPT_ADDR, reached - GPT_BYTE);
+    }
+
+"))
+         (s (cc-edit s "  ptrdiff_t current_size = Z_BYTE" "  enlarge_buffer_text (current_buffer, nbytes_added);"
+"  nbytes_added = (int64_t) lp_gap_growth (Z_BYTE, GAP_SIZE, nbytes_added,
+                                             GAP_BYTES_DFL, BUF_BYTES_MAX);
+  if (nbytes_added < 0)
+    buffer_overflow ();
+
+")))
+    (cc-replace s "while (!CHAR_HEAD_P (*p) && p < string + length)"
+                   "while (p < string + length && !CHAR_HEAD_P (*p))")))
+
+; Only whole ASCII blocks bypass Emacs's multibyte decoder. Mixed blocks,
+; malformed sequences and trailing bytes keep the original semantics.
+(defun cc-characters ((s str)) str
+  (let* ((s (cc-replace s "  ptrdiff_t chars = 0;\n\n  while (ptr < endp)"
+"  ptrdiff_t chars = lp_ascii_prefix (ptr, nbytes);
+  ptr += chars;
+
+  while (ptr < endp)"))
+         (s (cc-replace s "  ptrdiff_t chars = 0, bytes = 0;"
+"  ptrdiff_t chars = lp_ascii_prefix (str, len), bytes = chars;
+  str += chars;"))
+         (s (cc-edit s "  ptrdiff_t nonascii = 0;" "  ptrdiff_t bytes;\n  if (ckd_add"
+"  ptrdiff_t nonascii = 0, i = 0;
+  for (; len - i >= 64; i += 64)
+    nonascii += lp_high64 (str + i);
+  for (; i < len; ++i)
+    nonascii += str[i] >> 7;
+")))
+    s))
+
+(defun cc-search ((s str)) str
+  (let* ((s (cc-replace s "for (cursor = base; cursor < 0; cursor = next)"
+"ptrdiff_t lp_start = base;
+          if (count >= 8)
+            while (base <= -64)
+              {
+                ptrdiff_t span = min (-base, 16384), before = count;
+                ptrdiff_t used = lp_skip_lines (lim_addr + base, span, &count);
+                if (newline_cache && count == before) break;
+                base += used;
+                if (used < span || base == 0) break;
+                if (allow_quit)
+                  {
+                    maybe_quit ();
+                    lim_addr = BYTE_POS_ADDR (ceiling_byte) + 1;
+                  }
+              }
+          for (cursor = base; cursor < 0; cursor = next)"))
+         (s (cc-replace s "for (cursor = base; 0 < cursor; cursor = prev)"
+"ptrdiff_t lp_start = base;
+          if (count <= -8)
+            while (base >= 64)
+              {
+                ptrdiff_t span = min (base, 16384), before = count;
+                ptrdiff_t used = lp_skip_lines (ceiling_addr + (base - span), span, &count);
+                if (newline_cache && count == before) break;
+                base -= used;
+                if (used < span || base == 0) break;
+                if (allow_quit)
+                  {
+                    maybe_quit ();
+                    ceiling_addr = BYTE_POS_ADDR (ceiling_byte);
+                  }
+              }
+          for (cursor = base; 0 < cursor; cursor = prev)"))
+         ; The first scalar tail can start in the middle of a character.
+         ; Cache only spans whose two endpoints are character boundaries.
+         (s (cc-replace s "if (newline_cache && cursor != next)"
+              "if (newline_cache && cursor != next && (base == lp_start || cursor != base))")))
+    (cc-replace s "if (newline_cache && cursor != prev + 1)"
+              "if (newline_cache && cursor != prev + 1 && (base == lp_start || cursor != base))")))
+
 (defun cc-extra () str
-  "(defun lp_short_run ((length0 i64)) i64 (if (and (> length0 0) (<= length0 64)) 1 0))
+  "(defun lp_gap_valid ((at_byte i64) (target i64) (end_byte i64) (gap i64) (limit i64)) i64
+     (if (and (>= end_byte 1) (>= gap 0) (<= gap limit)
+              (<= (- end_byte 1) (- limit gap))
+              (>= at_byte 1) (<= at_byte end_byte) (>= target 1) (<= target end_byte)) 1 0))
+   (defun lp_gap_growth ((end_byte i64) (gap i64) (need i64) (reserve i64) (limit i64)) i64
+     (if (and (= (lp_gap_valid 1 1 end_byte gap limit) 1) (>= need 0) (>= reserve 0)
+              (<= need (- (- limit gap) (- end_byte 1))))
+       (if (<= reserve (- (- (- limit gap) (- end_byte 1)) need))
+         (+ need reserve) (- (- limit gap) (- end_byte 1))) -1))
+   (defun lp_gap_chunk ((at_byte i64) (target i64)) i64
+     (if (< target at_byte)
+       (if (> (- at_byte target) 32000) 32000 (- at_byte target))
+       (if (> (- target at_byte) 32000) 32000 (- target at_byte))))
+   (defun lp_gap_source ((at_byte i64) (target i64) (gap i64) (n i64)) i64
+     (if (< target at_byte) (- (- at_byte 1) n) (+ (- at_byte 1) gap)))
+   (defun lp_gap_dest ((at_byte i64) (target i64) (gap i64) (n i64)) i64
+     (if (< target at_byte) (+ (- (- at_byte 1) n) gap) (- at_byte 1)))
+   (defun lp_short_run ((length0 i64)) i64 (if (and (> length0 0) (<= length0 64)) 1 0))
    (defun lp_dimensions ((w i64) (h i64) (actual_w i64) (actual_h i64)) i64
      (if (and (= actual_w w) (= actual_h h)) 1 0))
    (defun lp_valid_bits ((n i64)) i64 (if (>= n 64) -1 (- (shl 1 n) 1)))
@@ -437,11 +656,19 @@
     (cc-replace s "  xfree (glyphs);\n  xfree (positions);"
       "  if (!local_run) { xfree (glyphs); xfree (positions); }")))
 (defun cc-display ((s str)) str
-  (cc-edit s "      hashval = ((((hashval << 4)" "\n\n  return hashval;"
+  (let* ((s (cc-replace s "base = (cursor = BYTE_POS_ADDR (start_byte));"
+"base = (cursor = BYTE_POS_ADDR (start_byte));
+          if (!selective_display && count >= 8)
+            cursor += lp_skip_lines (cursor, ceiling_addr - cursor, &count);"))
+         (s (cc-replace s "base = (cursor = BYTE_POS_ADDR (start_byte - 1) + 1);"
+"base = (cursor = BYTE_POS_ADDR (start_byte - 1) + 1);
+          if (!selective_display && count <= -8)
+            cursor -= lp_skip_lines (ceiling_addr, cursor - ceiling_addr, &count);")))
+    (cc-edit s "      hashval = ((((hashval << 4)" "\n\n  return hashval;"
      "      {
         struct glyph const *g = &row->glyphs[area][k];
         hashval = lp_glyph_step (hashval, g->u.val, g->face_id, g->padding_p, g->type);
-      }"))
+      }")))
 
 (defun cc-sweep-limit ((s str)) node
   (let ((v (cc-between (cc-routine s "\nsweep_conses (void)") "start = i * BITS_PER_BITS_WORD;" "for (pos = start;")))
@@ -529,11 +756,16 @@ lp_skip_immediates (struct mark_entry *lp_entry)
       _Static_assert (Lisp_Int0 == 2 && Lisp_Int1 == 6 && GCTYPEBITS == 3, \"unexpected tag layout\");
           const Lisp_Object *p = lp_entry->u.values;
           ptrdiff_t count = 0;
+          _Static_assert (sizeof *p == 8, \"unexpected Lisp_Object size\");
           /* Leave at least one value to the ordinary pop. */
+          while (lp_entry->n - count > 16 && lp_immediate16 (p + count))
+            count += 16;
           while (lp_entry->n - count > 4
                  && lp_fixnums (XLI (p[count]), XLI (p[count+1]),
                                 XLI (p[count+2]), XLI (p[count+3])))
             count += 4;
+          while (lp_entry->n - count > 1 && FIXNUMP (p[count]))
+            ++count;
           if (count)
             {
 #if GC_REMEMBER_LAST_MARKED
@@ -556,7 +788,9 @@ lp_skip_immediates (struct mark_entry *lp_entry)
 /* Pop and return a value from the mark stack"))
          (s (cc-replace s "  /* Array of values: pop them left to right,"
           "#if USE_LSB_TAG
-  if (e->n >= 64 && (e->n & 15) == 0)
+  if (e->n >= 64 && (e->n & 3) == 0
+      && lp_fixnums (XLI (e->u.values[0]), XLI (e->u.values[1]),
+                     XLI (e->u.values[2]), XLI (e->u.values[3])))
     lp_skip_immediates (e);
 #endif
   /* Array of values: pop them left to right,")))
@@ -568,6 +802,9 @@ lp_skip_immediates (struct mark_entry *lp_entry)
              (cc-edit-body s "\nmake_ctrl_char (int c)"
                "  _Static_assert (ctrl_modifier == 67108864 && shift_modifier == 33554432, \"unexpected key modifiers\");
   return (int) lp_ctrl (c);"))
+            ((= file "insdel.c") (cc-buffer s))
+            ((= file "character.c") (cc-characters s))
+            ((= file "search.c") (cc-search s))
             ((= file "xdisp.c") (cc-display s))
             ((= file "nsterm.m") (cc-ns s))
             ((= file "macfont.m") (cc-font s))
@@ -602,7 +839,7 @@ lp_skip_immediates (struct mark_entry *lp_entry)
               (def (cc-body (arg 3) env (cc-routine src sig))) (text (iv-text def)))
          (compile-file text (read-all text) "check" (compiler-options false))
          (print text)))
-      ((= op "header") (cc-header (read-file file)))
+      ((= op "header") (cc-header (read-file file)) (print (cc-span-code)))
       ((= op "assembly") (cc-assembly (read-file file)))
       ((= op "adapt") (write (cc-adapt file (arg 2))))
       (else (error "expected convert, build, translate, function, header, assembly or adapt")))))

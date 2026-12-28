@@ -37,10 +37,15 @@ static unsigned orig_hash(struct glyph_row *row){")
   (print hash)
   (print "}\nstatic int lp_next_ready(const fd_set *set,int start){")
   (print (cc-routine process-source "\nlp_next_ready (const fd_set *set, int start)"))
+  (print "}")
+  (print (read-file "bench/emacs/core/spans.c"))
+  (print "static ptrdiff_t lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multibyte) {")
+  (print (cc-routine (cc-source (arg 1) "insdel.c") "\nlp_slide (struct buffer_text *text"))
   (print "}
 static uint64_t seed=123;
 static uint64_t value(void){seed=seed*6364136223846793005ULL+1;return seed^(seed>>29);}
 int main(void) {
+  check_spans ();
   for(unsigned i=0;i<65536;i++) {
     for(unsigned j=0;j<2;j++) {
       unsigned k=i|(j?NSEventModifierFlagNumericPad:0);

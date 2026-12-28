@@ -1,0 +1,52 @@
+;;; -*- lexical-binding: t; -*-
+;; Print a deterministic transcript for comparison with an unmodified build.
+(require 'cl-lib)
+(dolist (cached '(nil t))
+  (dolist (multi '(nil t))
+    (with-temp-buffer
+      (set-buffer-multibyte multi)
+      (setq-local cache-long-scans cached)
+      (buffer-disable-undo)
+      (let ((unit (if multi "日😀あ\n\nxyz\r\n" (unibyte-string 128 0 255 10 10 65 13 10))))
+        (dotimes (_ 13000) (insert unit))
+        (let ((original (buffer-string)) (m (copy-marker 40000)))
+          (dolist (pos '(1 63 64 65 31999 32000 32001 64001 90001 7))
+            (goto-char pos)
+            (insert (make-string 33003 ?z))
+            (delete-region pos (point))
+            (cl-assert (equal original (buffer-string)))
+            (cl-assert (= m 40000))
+            (save-restriction
+              (narrow-to-region 5 (- (point-max) 6))
+              (dolist (count '(0 1 7 8 9 63 64 65 256 13000 38998 40000))
+                (dolist (dir '(1 -1))
+                  (goto-char (if (> dir 0) (point-min) (point-max)))
+                  (let ((left (forward-line (* dir count))))
+                    (prin1 (list left (point) (position-bytes (point))
+                                 (line-number-at-pos) (line-number-at-pos nil t))))))
+              (let ((selective-display t))
+                (prin1 (line-number-at-pos (point-max)))))
+            (when cached
+              (let ((v (newline-cache-check)))
+                (when v (cl-assert (equal (aref v 0) (aref v 1)))))))
+          (let ((other (make-indirect-buffer (current-buffer) " *lp-sibling*")))
+            (unwind-protect
+                (progn
+                  (with-current-buffer other
+                    (goto-char 2) (insert "abc") (garbage-collect)
+                    (delete-region 2 5))
+                  (cl-assert (equal original (buffer-string))))
+              (kill-buffer other))))))))
+(princ "\n")
+;; Compare output characters and raw byte lengths at every possible SIMD tail.
+(dotimes (i 130)
+  (dolist (suffix (list (unibyte-string 0 127 128 255)
+                        (unibyte-string #xe6 #x97 #xa5 #xf0 #x9f #x98 #x80)
+                        (unibyte-string #xe6 #x97) (unibyte-string #xc0 #xff)))
+    (let ((input (concat (make-string i ?a) suffix (make-string (- 129 i) ?b))))
+      (cl-assert (not (multibyte-string-p input)))
+      (dolist (fn '(string-as-multibyte string-to-multibyte))
+        (let ((result (funcall fn input)))
+          (prin1 (list (length result) (string-bytes result)
+                       (string-to-list (substring result i (- (length result) (- 129 i)))))))))))
+(princ "\n")

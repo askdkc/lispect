@@ -414,13 +414,13 @@ $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp bootstrap/n
 	cat compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
 
-# Regenerate the six optimized translation units in an isolated directory.
+# Regenerate the optimized translation units in an isolated directory.
 # Only the Emacs copy in a fresh CORE_WORK is ever rebuilt.
 CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c
+CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
@@ -439,6 +439,15 @@ $(ARM_OUT)/emacs-core-check: $(ARM_OUT)/lispect-core bench/emacs/core/check.lisp
 	sed '$$d' $(ARM_OUT)/core-tool.lisp > $@.lisp
 	cat bench/emacs/core/check.lisp >> $@.lisp
 	$(ARM_OUT)/lispect build --arm64 $@.lisp -o $@
+
+.PHONY: verify-emacs-gap sanitize-emacs-core
+verify-emacs-gap: prepare-emacs-core
+	sed -n '/^(defun lp_gap_valid/,/   (defun lp_short_run/{ /lp_short_run/!p; }' "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/gap.lisp"
+	cat bench/emacs/core/gap-laws.lisp >> "$(CORE_GEN)/gap.lisp"
+	$(ARM_OUT)/lispect verify "$(CORE_GEN)/gap.lisp"
+
+sanitize-emacs-core: test-emacs-core
+	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	$(ARM_OUT)/emacs-core-check "$(EMACS_SOURCE)/src" "$(CORE_GEN)" > "$(CORE_GEN)/check.m"
@@ -476,8 +485,25 @@ check-emacs-apps:
 	for app in Standard Lispect; do \
 	  exe="$(CORE_WORK)/$$app.app/Contents/MacOS/Emacs"; \
 	  "$$exe" -Q --batch -l bench/emacs/core/stress.el; \
+	  "$$exe" -Q --batch -l bench/emacs/core/buffer.el > "$(CORE_WORK)/$$app.buffer"; \
 	  "$$exe" -Q --batch -l bench/emacs/core/ert.el > "$(CORE_WORK)/$$app.ert" 2>&1; \
 	  tail -3 "$(CORE_WORK)/$$app.ert"; \
+	done
+	cmp "$(CORE_WORK)/Standard.buffer" "$(CORE_WORK)/Lispect.buffer"
+
+.PHONY: benchmark-emacs-scans
+CORE_REFERENCE ?= Standard
+benchmark-emacs-scans:
+	@set -eu; work="$(abspath $(CORE_WORK))"; \
+	for round in 1 2 3 4 5; do \
+	  case $$round in 2|4) order="Lispect $(CORE_REFERENCE)";; *) order="$(CORE_REFERENCE) Lispect";; esac; \
+	  for app in $$order; do \
+	    result="$$work/$$app.$$round.scans"; \
+	    "$$work/$$app.app/Contents/MacOS/Emacs" -Q --batch -l bench/emacs/core/scans.el > "$$result"; \
+	    cut -f1,3 "$$result" > "$$result.answers"; \
+	    cmp "$$work/$(CORE_REFERENCE).1.scans.answers" "$$result.answers"; \
+	    printf '%s %s\n' "$$app" "$$round"; cut -f1-2 "$$result"; \
+	  done; \
 	done
 
 benchmark-emacs-core: emacs-core
