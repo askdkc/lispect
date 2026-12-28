@@ -416,22 +416,30 @@
                            (if (or (< input 0) (> input maximum)) (+ budget 1)
                              (+ spent 2 (ur-cost plan input)))))))
              (failed (if (> charge budget) (node "budget") (missing)))
-             (flags (missing)) (fp (ui-double? plan))
-             (sum (fold (i 0 limit) (total (pos (at cell 0)))
+             (flags (missing)) (fp (ui-double? plan)) (chunks (dl-box (missing)))
+             (start (pos (at cell 0)))
+             (partial (if (or fp (found failed)) -1 (sb-map-sum-raw map-code code packed limit)))
+             (batch (and (>= partial 0) (dt-add-ok start partial)))
+             (sum (fold (i 0 (if batch 0 limit)) (total (if batch (+ start partial) start))
                     (if (found failed) total
                       (let ((input (sb-run-i64-raw map-code (logior packed i))))
                         (if (or (< input 0) (> input maximum))
                           (progn (set-tag! failed "range") total)
                           (let* ((raw (sb-run-i64-raw code input)) (v (if fp (ui-primary raw flags) raw))
                                  (next (+ total v)))
-                            (when (and (= (< total 0) (< v 0)) (/= (< total 0) (< next 0)))
-                              (set-tag! failed "overflow"))
-                            next)))))))
-        ; No visible stores until every result fits. On guard failure
+                            ; Flush the previous exact partial sum only on
+                            ; signed overflow. The new chunk starts at v.
+                            (if (and (= (< total 0) (< v 0)) (/= (< total 0) (< next 0)))
+                              (let ((prior (dl-load chunks)))
+                                (dl-store chunks (if (found prior) (dl-add prior (iv-num total)) (iv-num total)))
+                                v)
+                              next))))))))
+        ; No visible stores until completion. On guard failure
         ; execute the original native loop from the original environment.
         (if (found failed) false
           (progn (when (found flags) (cn-note-inexact s false "+"))
-                 (set-at! cell 0 (sx-integer (iv-num sum)))
+                 (set-at! cell 0 (sx-integer (if (found (dl-load chunks))
+                                  (dl-add (dl-load chunks) (iv-num sum)) (iv-num sum))))
                  (move (at s 8) (- (pos (at s 8)) charge)) true)))
       false)))
 

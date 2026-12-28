@@ -36,6 +36,10 @@
 (defun ui-operand ((f node) (x node) (r i64)) i64
   (cond ((= (tag x) "state") 2) ((= (tag x) "index") 3)
         ((= (tag x) "bound") 1)
+        ; ASR immediate is the SBFM alias with imms=63.
+        ((and (iv-arity x "shr" 2) (= (get x 1) "index") (integer? (get x 2))
+              (>= (pos (at x 2)) 0) (< (pos (at x 2)) 64))
+         (arm-word f (+ 2470509568 (shl (pos (at x 2)) 16) (shl 3 5) r)) r)
         ((ui-madd? x) (if (ui-madd f x r r) r -1))
         ((ur-register-tree f x r) r)
         (else -1)))
@@ -65,8 +69,15 @@
         ((ur-register-tree f x 4) (arm-add f 2 4 0) true)
         (else false)))
 (defun ui-transition ((s node) (deps node) (seed i64) (term node) (limit i64)) node
+  (let* ((d (up-product-period term)) (offset (if (> d 0) (up-product-offset term) -1)))
+    (if (and (>= d 3) (<= d 1000000) (>= offset 0) (<= offset 1000000)
+             (>= seed 0) (<= seed 1000000))
+      (ur-link s deps limit (up-product-words seed offset d))
+      (ui-basic-loop s deps seed term limit))))
+(defun ui-basic-loop ((s node) (deps node) (seed i64) (term node) (limit i64)) node
   (let ((f (ur-leaf-start)))
     (arm-imm f 2 seed)
+    (up-shortcut f term)
     (let ((skip (ui-start f)))
       (if (and (ur-safe-divisors? term) (ui-store-state f term))
         (progn
@@ -102,7 +113,7 @@
                (let ((delta (sr-value ctx env (at expr 2))))
                  (if (and (sr-int delta) (>= (dt-lo delta) 0)
                           (<= (dt-hi delta) (/ (- 4611686018427387903 seed) 1000000)))
-                   (ui-transition s deps seed (at step 0) 1000000) (missing))))
+                   (up-add s deps seed (at delta 0)) (missing))))
               (else (missing))))
       (missing))))
 (defun ui-loop ((s node) (param node) (body node)) node
@@ -190,7 +201,7 @@
 (defun ui-sum ((s node) (deps node) (seed node) (value node)) node
   (if (and (sx-fixnum? seed) (>= (pos seed) 0) (sr-int value) (>= (dt-lo value) 0)
            (<= (dt-hi value) (/ (- 4611686018427387903 (pos seed)) 1000000)))
-    (ui-transition s deps (pos seed) (iv-bin "+" (node "state") (at value 0)) 1000000)
+    (up-add s deps (pos seed) (at value 0))
     (missing)))
 
 ; Inline a single-use lexical update. Bind the actual argument in the
@@ -252,7 +263,11 @@
         (if (and (sr-int v) (>= (dt-lo v) 0))
           (let* ((a (at v 0)) (low (iv-bin "logand" a (iv-num 1)))
                  (keep (if (= (= op "remove-if") (= pred "oddp")) (iv-bin "-" (iv-num 1) low) low)))
-            (ui-sum s deps (ci-first read 4) (dt-int (iv-bin "*" a keep) 0 (dt-hi v))))
+            (let ((seed (ci-first read 4)))
+              (if (and (= (tag a) "index") (sx-fixnum? seed) (>= (pos seed) 0)
+                       (<= (pos seed) 4611685018427387903))
+                (up-parity s deps seed (= (= op "remove-if") (= pred "oddp")))
+                (ui-sum s deps seed (dt-int (iv-bin "*" a keep) 0 (dt-hi v))))))
           (missing))) (missing))))
 (defun ui-local ((s node) (param node) (body node)) node
   (let* ((binding (ui-single body)) (var (ci-car binding)) (init (ci-first binding 1))
@@ -273,8 +288,7 @@
   (let* ((f (ur-leaf-start)) (pairs (/ (+ count 1) 2)) (space (* 16 pairs)))
     (arm-word f (+ 3506439167 (shl space 10))) ; SUB SP,SP,#space
     (arm-imm f 2 seed)
-    (fold (i 0 pairs) (v 0)
-      (progn (arm-word f (co64-pair 2 2 31 (* 2 i))) 0))
+    (up-counters f idx count pairs)
     (let ((skip (ui-start f)))
       (if (and (ur-safe-divisors? idx) (ur-register-tree f idx 4))
         (progn

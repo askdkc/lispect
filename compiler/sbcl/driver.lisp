@@ -93,7 +93,7 @@
          (calls (if timer " (bench-ns bench_ns i64)" ""))
          (checks (if timer " (bench-ns p_bench_ns i64)" ""))
          (src (splice-at (sb-image-handles compiler) "p_console p_location\")"
-                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_timezone p_sb_nanosleep p_sb_libm p_sb_host_string p_sb_multiply p_sb_divide p_sb_attempt p_sb_watch p_sb_sanctify p_sb_has p_sb_name_hash p_sb_advance p_sb_follow p_sb_read_table p_sb_fasl_digest p_sb_file_date p_sb_upper p_sb_binding p_sb_frame p_sb_site p_sb_identity p_sb_worker p_sb_octets p_sb_octet_hex p_sb_directory p_sb_logbit p_sb_run_i64 p_sb_sum_i64" (cat names "\")"))))
+                    (cat "p_console p_location p_sb_cons p_sb_vector p_sb_gc p_sb_stat p_sb_kind p_sb_link p_sb_run p_sb_string p_sb_bits p_sb_packed p_sb_lane_get p_sb_lane_set p_sb_parts p_sb_big sb_enter_args sb_leave_args p_sb_cell p_sb_symbol p_sb_symbol_name p_sb_measure p_sb_clock p_sb_timezone p_sb_nanosleep p_sb_libm p_sb_host_string p_sb_multiply p_sb_divide p_sb_attempt p_sb_watch p_sb_sanctify p_sb_has p_sb_name_hash p_sb_advance p_sb_follow p_sb_read_table p_sb_fasl_digest p_sb_file_date p_sb_upper p_sb_binding p_sb_frame p_sb_site p_sb_identity p_sb_worker p_sb_octets p_sb_octet_hex p_sb_directory p_sb_logbit p_sb_run_i64 p_sb_sum_i64 p_sb_map_sum" (cat names "\")"))))
          (a (splice-at src "(diagnostic-at location unit str i64 bool)"
             (cat "(diagnostic-at location unit str i64 bool)
              (sb-cons-raw sb_cons node node node) (sb-vector-raw sb_vector node node)
@@ -112,7 +112,7 @@
              (sb-lane-get-raw sb_lane_get i64 node i64)
              (sb-lane-set-raw sb_lane_set unit node i64 i64)
              (sb-parts-raw sb_parts node i64 node node) (sb-big-raw sb_big node node node)
-             (sb-sum-i64-raw sb_sum_i64 i64 node i64 i64) (sb-run-i64-raw sb_run_i64 i64 node i64) (sb-link-raw sb_link node str) (sb-run-raw sb_run node node (fn (i64 node) node) node)" calls)))
+             (sb-map-sum-raw sb_map_sum i64 node node i64 i64) (sb-sum-i64-raw sb_sum_i64 i64 node i64 i64) (sb-run-i64-raw sb_run_i64 i64 node i64) (sb-link-raw sb_link node str) (sb-run-raw sb_run node node (fn (i64 node) node) node)" calls)))
          (b (splice-at a "(diagnostic-at p_location unit str i64 bool)"
             (cat "(diagnostic-at p_location unit str i64 bool)
              (sb-cons-raw p_sb_cons node node node) (sb-vector-raw p_sb_vector node node)
@@ -131,7 +131,7 @@
              (sb-lane-get-raw p_sb_lane_get i64 node i64)
              (sb-lane-set-raw p_sb_lane_set unit node i64 i64)
              (sb-parts-raw p_sb_parts node i64 node node) (sb-big-raw p_sb_big node node node)
-             (sb-sum-i64-raw p_sb_sum_i64 i64 node i64 i64) (sb-run-i64-raw p_sb_run_i64 i64 node i64) (sb-link-raw p_sb_link node str) (sb-run-raw p_sb_run node node (fn (i64 node) node) node)" checks)))
+             (sb-map-sum-raw p_sb_map_sum i64 node node i64 i64) (sb-sum-i64-raw p_sb_sum_i64 i64 node i64 i64) (sb-run-i64-raw p_sb_run_i64 i64 node i64) (sb-link-raw p_sb_link node str) (sb-run-raw p_sb_run node node (fn (i64 node) node) node)" checks)))
          (boot (splice-at (read-file "bootstrap/native.lisp") "(calloc 2)"
                       "(pipe 1 int) (write 3) (mmap 6) (munmap 2 int) (mprotect 3 int) (cacheflush 2 ptr \\\"sys_icache_invalidate\\\") (calloc 2)"))
          (c (splice-at (sb-libm-ops boot) "(src (rt-source))" "(src (sb-runtime (rt-source)))"))

@@ -276,3 +276,13 @@ All twelve workloads use 256 calls on both systems. Compilation and the
 first invocation are outside the timed interval. This is a local
 optimization suite. Escape analysis can eliminate intermediate data
 structures. These times do not measure general hash table throughput.
+
+For the large-input comparison run `lispect run bench/sbcl/general-driver.lisp distinct`
+and redirect that output to a second file. Each trial calls the same
+functions on the 64 distinct arguments 1,000,000 down to 999,937.
+Tree walk uses exponential recursion and is only in the original suite.
+Keep the two results separate. The consecutive modular product includes
+a multiple of its modulus in the large run, making its result zero.
+The original suite also exercises products shorter than the modulus.
+Run both versions with the same generated file and compare the nine
+per-workload checksums before computing ratios.

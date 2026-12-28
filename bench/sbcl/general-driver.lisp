@@ -17,10 +17,21 @@
     (push! out (one "tree-walk" (node "11 256")))
     (push! out (one "closure-sum" (node "4096 256")))
     out))
+; Vary only the argument expression. Keep the warm-up, checksum,
+; function definitions and timer identical to the original comparison.
+(defun distinct-inputs ((text str)) str
+  (let* ((part "(logand 1 j)") (n (bytes part))
+         (at-pos (fold (i 0 (+ 1 (- (bytes text) n))) (p -1)
+                   (if (= (slice text i (+ i n)) part)
+                     (progn (assert (= p -1)) i) p))))
+    (assert (>= at-pos 0))
+    (cat (slice text 0 at-pos) (cat "j" (slice text (+ at-pos n) (bytes text))))))
 (defun general-driver () unit
   (let* ((cases (general-cases))
-         (count (size cases)))
-    (print (read-file "bench/sbcl/general.cl"))
+         (count (size cases)) (large (> (argc) 0))
+         (source (read-file "bench/sbcl/general.cl")))
+    (when large (assert (= (arg 0) "distinct")))
+    (print (if large (distinct-inputs source) source))
     (fold (i 0 count) (v 0)
       (let ((name (tag (at cases i))))
         (print (cat "(compile '"  (cat name ")")))
@@ -29,6 +40,8 @@
     (fold (round 0 9) (v 0)
       (fold (j 0 count) (k 0)
         (let* ((entry (at cases (rem (+ j round) count))) (name (tag entry)))
-          (print (cat "(measure-general '" (cat name (cat " " (cat (tag (at entry 0)) ")"))))) 0)))
+          (unless (and large (= name "tree-walk"))
+            (let ((params (if large "1000000 64" (tag (at entry 0)))))
+              (print (cat "(measure-general '" (cat name (cat " " (cat params ")"))))))) 0)))
     (assert true)))
 (general-driver)

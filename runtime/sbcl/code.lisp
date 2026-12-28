@@ -148,3 +148,23 @@
           ((= op -3) (number_out d (sb_wait_worker)))
           ((and (>= op 0) (< op 256)) (flush_output) (sys__exit op))
           (else (die (addr "invalid cold worker operation"))))))
+
+; The CL caller has proved the mapped argument range and evaluation
+; budget. Run both immutable, allocation-free scalar entries every time.
+; A negative result requests the signed/bignum path before any commit.
+(defun p_sb_map_sum ((d i64) (mapper i64) (callee i64) (base i64) (count i64)) i64
+  (let* ((a (obj mapper)) (b (obj callee)))
+    (unless (and (sb_code_ready a) (sb_code_ready b))
+      (die (addr "invalid CL scalar component")))
+    (let* ((map-entry (field a 88)) (entry (field b 88)) (table (services))
+           (n (ld count)) (prefix (ld base))
+           (frame (enter 2)) (arg (item frame 1))
+           (total (fold (i 0 n) (sum 0)
+                    (if (< sum 0) sum
+                      (progn
+                        (number_out frame (logior prefix i))
+                        (invoke arg frame 0 table map-entry)
+                        (invoke d arg 0 table entry)
+                        (let* ((v (ld d))) (if (< v 0) -1 (+ sum v))))))))
+      (leave frame)
+      (number_out d total))))
