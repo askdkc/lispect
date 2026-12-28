@@ -7,7 +7,8 @@
                "cmds-tests.el" "buffer-tests.el" "fns-tests.el" "search-tests.el"))
     (load (expand-file-name f test-dir) nil t t)))
 (ert-run-tests-batch-and-exit
- '(or (member finalizer-object-type record-1 record-2 record-3
+ '(or (member fns-tests-weak-key-removal fns-tests-weak-value-removal fns-tests-weak-and-removal fns-tests-weak-or-removal
+              fns-tests-puthash-weak fns-tests-hash-table-weakness finalizer-object-type record-1 record-2 record-3
               test-buffer-line-stats-nogap test-buffer-line-stats-gap test-line-number-at-position
               forward-line-with-bignum test-buffer-base-buffer-indirect test-make-indirect-buffer-1
               test-overlay-insert-before-markers-at-start test-overlay-insert-before-markers-at-end

@@ -301,7 +301,8 @@
       (else
         (let ((a (cc-inline (at x 1))) (b (cc-inline (at x 2))))
           (arity x 2)
-          (cond ((or (= op "shr") (= op "shl"))
+          (cond ((= op "/") (cat4 "lp_signed_div (" a ", " (cat b ")")))
+                ((or (= op "shr") (= op "shl"))
                  (cat4 "((uint64_t)(" (if (= op "shr") (cc-sign a) a)
                       (if (= op "shr") " >> " " << ") (cat3 "((" b ") & 63)))")))
                 ((iv-compare? op) (cat4 "(" (cc-sign a) op (cat (cc-sign b) ")")))
@@ -318,7 +319,12 @@
     defs))
 (defun cc-header ((src str)) unit
   (let ((defs (cc-checked src)))
-    (print "#pragma once\n#include <stdint.h>")
+    (print "#pragma once\n#include <stdint.h>
+static inline __attribute__((unused)) uint64_t lp_signed_div (int64_t a, int64_t b) {
+  if (!b) __builtin_trap ();
+  if (a == INT64_MIN && b == -1) return (uint64_t) a;
+  return (uint64_t) (a / b);
+}")
     (each defs (lambda ((d node)) unit
       (let ((name (get d 1)) (args (node "")) (body (at d 4)))
         (each (at d 2) (lambda ((p node)) unit (put args (cat "uint64_t " (head p)))))
@@ -589,6 +595,41 @@ lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multiby
      (if (< target at_byte) (- (- at_byte 1) n) (+ (- at_byte 1) gap)))
    (defun lp_gap_dest ((at_byte i64) (target i64) (gap i64) (n i64)) i64
      (if (< target at_byte) (+ (- (- at_byte 1) n) gap) (- at_byte 1)))
+   (defun lp_extent ((offset i64) (length0 i64) (capacity i64)) i64
+     (if (and (>= offset 0) (>= length0 0) (>= capacity offset)
+              (<= length0 (- capacity offset))) 1 0))
+   (defun lp_cons_step ((index i64) (limit i64)) i64
+     (if (and (>= index 0) (< (logior index 63) limit))
+       (if (= (logand index 63) 0) 1 (if (= (logand index 63) 63) -1 0)) 0))
+   (defun lp_list_batch ((left i64) (used i64) (capacity i64)) i64
+     (if (and (> left 0) (>= used 0) (< used capacity))
+       (if (< (- capacity used) (logand left 65535))
+         (- capacity used) (logand left 65535)) 0))
+   (defun lp_storage_bytes ((requested i64)) i64 (if (= requested 0) 1 requested))
+   (defun lp_claim ((mask i64) (slot i64)) i64
+     (if (and (>= mask 0) (< mask 65536) (>= slot 0) (< slot 16)
+              (= (logand mask (shl 1 slot)) 0))
+       (logior mask (shl 1 slot)) -1))
+   (defun lp_drop ((mask i64) (slot i64)) i64
+     (if (and (>= mask 0) (< mask 65536) (>= slot 0) (< slot 16)
+              (/= (logand mask (shl 1 slot)) 0))
+       (logxor mask (shl 1 slot)) -1))
+   (defun lp_array_bytes ((n i64) (width i64)) i64
+     (if (and (>= n 0) (> width 0) (<= n (/ 9223372036854775807 width))) (* n width) -1))
+   (defun lp_min_size ((a i64) (b i64)) i64 (if (< a b) a b))
+   (defun lp_max_size ((a i64) (b i64)) i64 (if (> a b) a b))
+   (defun lp_capacity_limit ((cap i64) (width i64)) i64
+     (if (> width 0) (lp_min_size (if (= cap -1) 9223372036854775807 cap) (/ 9223372036854775807 width)) -1))
+   (defun lp_capacity_fit ((old i64) (inc i64) (limit i64) (width i64)) i64
+     (if (or (<= width 0) (> inc (- limit old))) -1
+       (lp_max_size (+ old inc)
+         (lp_min_size limit (lp_max_size (/ 128 width) (+ old (lp_min_size (shr old 1) (- limit old))))))))
+   (defun lp_capacity ((old i64) (inc i64) (cap i64) (width i64)) i64
+     (if (and (>= old 0) (> inc 0) (>= cap -1) (> width 0))
+       (lp_capacity_fit old inc (lp_capacity_limit cap width) width) -1))
+   (defun lp_vector_bytes ((n i64) (maximum i64) (header i64) (width i64)) i64
+     (if (and (> n 0) (<= n maximum) (>= header 0) (> width 0)
+              (<= n (/ (- 9223372036854775807 header) width))) (+ header (* n width)) -1))
    (defun lp_short_run ((length0 i64)) i64 (if (and (> length0 0) (<= length0 64)) 1 0))
    (defun lp_dimensions ((w i64) (h i64) (actual_w i64) (actual_h i64)) i64
      (if (and (= actual_w w) (= actual_h h)) 1 0))
@@ -715,40 +756,7 @@ lp_next_ready (const fd_set *set, int start)
                 ")))
     s))
 (defun cc-gc ((s str)) str
-  (let* ((free-start (cc-find s "ASAN_UNPOISON_CONS (&cblk->conses[pos]);" 0))
-         (free-end (+ (cc-find s "ASAN_POISON_CONS (&cblk->conses[pos]);" free-start)
-                      (bytes "ASAN_POISON_CONS (&cblk->conses[pos]);")))
-         (release (slice s free-start free-end))
-         (s (cc-edit s "              /* Some cons cells for this int" "\n            }\n        }\n\n      lim = CONS_BLOCK_SIZE;"
-           (cat3 "              /* Retain ascending release order and the original poison hooks. */
-              _Static_assert (BITS_PER_BITS_WORD == 64, \"expected 64-bit marking bitmap\");
-              int start = i * BITS_PER_BITS_WORD;
-              int count = lp_sweep_end (lim, start, BITS_PER_BITS_WORD) - start;
-              uint64_t dead = lp_dead (cblk->gcmarkbits[i], count);
-              num_used += count - __builtin_popcountll (dead);
-              cblk->gcmarkbits[i] &= ~lp_valid_bits (count);
-              while (dead)
-                {
-                  int pos = start + __builtin_ctzll (dead);
-                  dead &= dead - 1;
-                  " release "
-                }")))
-         (s (cc-replace s "    /* Avoid growing the stack if the cdr is nil."
-           "    /* Immediate cars have no edges. Follow the tail without a push/pop. */
-#if !GC_CDR_COUNT
-            if (FIXNUMP (ptr->u.s.car))
-              {
-#if GC_REMEMBER_LAST_MARKED
-                last_marked[last_marked_index++] = ptr->u.s.car;
-                last_marked_index &= LAST_MARKED_SIZE - 1;
-#endif
-                obj = ptr->u.s.u.cdr;
-                if (NILP (obj)) break;
-                goto mark_obj;
-              }
-#endif
-            /* Avoid growing the stack if the cdr is nil."))
-         (s (cc-replace s "/* Pop and return a value from the mark stack"
+  (let ((s (cc-replace s "/* Pop and return a value from the mark stack"
            "#if USE_LSB_TAG
 NO_INLINE static void
 lp_skip_immediates (struct mark_entry *lp_entry)
@@ -785,16 +793,8 @@ lp_skip_immediates (struct mark_entry *lp_entry)
 }
 #endif
 
-/* Pop and return a value from the mark stack"))
-         (s (cc-replace s "  /* Array of values: pop them left to right,"
-          "#if USE_LSB_TAG
-  if (e->n >= 64 && (e->n & 3) == 0
-      && lp_fixnums (XLI (e->u.values[0]), XLI (e->u.values[1]),
-                     XLI (e->u.values[2]), XLI (e->u.values[3])))
-    lp_skip_immediates (e);
-#endif
-  /* Array of values: pop them left to right,")))
-    s))
+/* Pop and return a value from the mark stack")))
+    (hp-adapt s)))
 (defun cc-adapt ((dir str) (file str)) str
   (let ((s (cc-source dir file)))
     (cc-with-header
