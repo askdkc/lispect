@@ -659,7 +659,9 @@
 (defun sx-collect-components ((s node) (fn node) (out node)) unit
   (cond ((= (tag fn) "compiled")
          (when (and (> (size fn) 3) (= (get fn 3) "reduction"))
-           (push! out (dl-vector (fp-machine-words (get (at fn 3) 3)))))
+           (push! out (dl-vector (fp-machine-words (get (at fn 3) 3))))
+           (when (prefix-ready? (at fn 3))
+             (push! out (dl-vector (fp-machine-words (get (at (at fn 3) 4) 1))))))
          (let ((words (fp-machine-words (get (at fn 1) 3))))
            (if (= (tag words) "words") (push! out (dl-vector words))
              (progn (ci-error s "error" "invalid ARM64 instruction buffer") (progn0)))))

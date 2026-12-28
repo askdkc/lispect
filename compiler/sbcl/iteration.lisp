@@ -56,7 +56,16 @@
       (progn (arm-word f (s64-alu "subs" true 31 a b))
              (arm-word f (+ (fu64-csel 2 2 2 10) 1024)) true)
       false)))
-(defun ui-store-state ((f node) (x node)) bool
+; x17 and x16 can retain the scaled reciprocal and divisor while
+; evaluating a numerator that needs neither a nested reciprocal nor LET.
+(defun ui-hoist-rem ((f node) (x node)) bool
+  (if (and (iv-arity x "fast-rem" 2)
+           (not (dt-uses (at x 1) "fast-rem")) (not (dt-uses (at x 1) "let")))
+    (let ((d (pos (at x 2))))
+      (arm-imm f 17 (* 2 (+ 1 (/ 9223372036854775807 d))))
+      (arm-imm f 16 d) true)
+    false))
+(defun ui-store-state ((f node) (x node) (hoisted bool)) bool
   (cond ((ui-count? x) (ui-count f (at (at x 2) 1)))
         ((ui-madd? x) (ui-madd f x 2 4))
         ((and (= (size x) 3) (ci-has " + - * logand logior logxor " (head x)))
@@ -65,7 +74,11 @@
              (progn (arm-word f (s64-alu (head x) true 2 a b)) true) false)))
         ((iv-arity x "fast-rem" 2)
          (let ((a (ui-operand f (at x 1) 4)))
-           (and (>= a 0) (ui-rem-to f 2 a (pos (at x 2))))))
+           (and (>= a 0)
+                (if hoisted
+                  (progn (arm-word f (s64-reg3 2613083136 15 a 17))
+                         (arm-word f (s64-madd true true 2 15 16 a)) true)
+                  (ui-rem-to f 2 a (pos (at x 2)))))))
         ((ur-register-tree f x 4) (arm-add f 2 4 0) true)
         (else false)))
 (defun ui-transition ((s node) (deps node) (seed i64) (term node) (limit i64)) node
@@ -78,11 +91,9 @@
   (let ((f (ur-leaf-start)))
     (arm-imm f 2 seed)
     (up-shortcut f term)
-    (let ((skip (ui-start f)))
-      (if (and (ur-safe-divisors? term) (ui-store-state f term))
-        (progn
-          (ui-end f skip)
-          (ur-link s deps limit (ur-leaf-end f)))
+    (let ((hoist (ui-hoist-rem f term)))
+      (if (prefix-run f term hoist)
+        (ur-link s deps limit (ur-leaf-end f))
         (missing)))))
 (defun ui-context ((s node)) node
   (add (add (two "iteration" (missing) (missing)) (dt-context (node "") (node "") "common-lisp")) (at (at s 29) 0)))
@@ -107,7 +118,7 @@
              (next (sr-value ctx (add (copy env) (one id (dt-int (node "state") 0 hi))) expr)))
         (cond ((and (sr-int next) (>= (dt-lo next) 0) (<= (dt-hi next) hi)
                     (<= hi 4611686018427387903))
-               (ui-bounded s deps seed (at next 0) ctx env expr))
+               (prefix-plan s (ui-bounded s deps seed (at next 0) ctx env expr) seed (at next 0) hi))
               ((and (iv-arity expr "+" 2) (= (get expr 1) id)
                     (= (sr-occurrences (at expr 2) id) 0))
                (let ((delta (sr-value ctx env (at expr 2))))
@@ -329,7 +340,12 @@
 ; A positive, bounded binary64 reciprocal progression. The only possible
 ; IEEE exception is inexact. Accumulate strictly in source order and
 ; use the vacant sign bit to carry the sticky flag back to Lispect.
-(defun ui-double-words ((seed i64) (num i64) (offset i64) (scale i64)) str
+(defun ui-double-step ((f node) (offset i64)) unit
+  (arm-add f 4 3 offset)
+  (arm-word f 2657222787) ; SCVTF d3,x4
+  (arm-word f 509810723) ; FDIV d3,d1,d3
+  (arm-word f 509814784)) ; FADD d0,d0,d3
+(defun ui-double-words ((seed i64) (num i64) (offset i64) (scale i64) (scan bool)) str
   (let ((f (ur-leaf-start)))
     (arm-word f 3577431049) ; MRS x9,FPCR
     (arm-word f 3577431082) ; MRS x10,FPSR
@@ -338,14 +354,14 @@
     (arm-imm f 5 seed) (arm-word f 2657550496) ; FMOV d0,x5
     (arm-imm f 5 num) (arm-word f 2657550497)
     (arm-imm f 5 scale) (arm-word f 2657550498)
+    (when scan (prefix-first f))
     (let ((skip (ui-start f)))
-      (arm-add f 4 3 offset)
-      (arm-word f 2657222787) ; SCVTF d3,x4
-      (arm-word f 509810723) ; FDIV d3,d1,d3
-      (arm-word f 509814784) ; FADD d0,d0,d3
+      (ui-double-step f offset)
       (ui-end f skip))
-    (arm-word f 509741056) ; FMUL d0,d0,d2
-    (arm-word f 2657484802) ; FMOV x2,d0
+    (if scan (prefix-double-tail f offset)
+      (progn
+        (arm-word f 509741056) ; FMUL d0,d0,d2
+        (arm-word f 2657484802))) ; FMOV x2,d0
     (arm-word f 3577431077) ; MRS x5,FPSR
     (arm-word f 2852514882) ; ORR x2,x2,x5,LSL #59
     (arm-word f 3575333930) ; MSR FPSR,x10
@@ -372,9 +388,10 @@
              (> offset 0) (<= offset 4095) (found (ui-index s names param loop-form ret)))
       (let ((deps (read-all "dotimes incf + 1+ / * truncate")))
         (set-tag! deps "double")
-        (ur-link s deps 1000000
-          (ui-double-words (cn-float-bits seed) (cn-float-bits num) offset
-            (cn-float-bits (one "double" scale)))))
+        (let* ((a (cn-float-bits seed)) (b (cn-float-bits num))
+               (factor (cn-float-bits (one "double" scale)))
+               (plan (ur-link s deps 1000000 (ui-double-words a b offset factor false))))
+          (prefix-attach s plan (ui-double-words a b offset factor true))))
       (missing))))
 (defun ui-double? ((plan node)) bool (= (get plan 2) "double"))
 (defun ui-double-result ((s node) (bits i64)) node

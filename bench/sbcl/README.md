@@ -286,3 +286,15 @@ a multiple of its modulus in the large run, making its result zero.
 The original suite also exercises products shorter than the modulus.
 Run both versions with the same generated file and compare the nine
 per-workload checksums before computing ratios.
+
+### Consecutive stopping points
+
+The distinct-input sum can share a loop prefix when the compiler proves
+that the transition does not read the final bound. The runtime checks
+every argument for unit stride in ascending or descending order. The
+result is the sum of the requested states, with no persistent cache.
+The original alternating-input run is not eligible. To measure a single
+call separately, set the repetition count of the generated distinct
+workload to 1 while keeping its size fixed. Report batch elapsed time
+separately from single-call latency. The binary64 path preserves the
+order of additions and only projects the primary value in an addition.

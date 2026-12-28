@@ -192,7 +192,7 @@
          (<= (pos n) (pos (at plan 1))) (not (found (at s 55)))
          (or (not (ui-double? plan)) (and (= (cn-rounding-mode s) 0) (not (cn-fast-mode s))
                                          (= (logand (cn-modes s) 4096) 0)))
-         (or (= (size plan) 4) (same-node? compiled (ci-get (at s 1) (ci-key (at plan 4)))))
+         (or (= (size plan) 4) (prefix-ready? plan) (same-node? compiled (ci-get (at s 1) (ci-key (at plan 4)))))
          (fold (i 0 (size deps)) (ok true)
            (and ok (not (found (ci-get (at s 1) (get deps i))))
                    (not (found (ci-get (at s 2) (get deps i)))))))))
@@ -418,7 +418,14 @@
              (failed (if (> charge budget) (node "budget") (missing)))
              (flags (missing)) (fp (ui-double? plan)) (chunks (dl-box (missing)))
              (start (pos (at cell 0)))
-             (partial (if (or fp (found failed)) -1 (sb-map-sum-raw map-code code packed limit)))
+             ; Each scaled FP primary is below 2^51. Keep the sign bit
+             ; available for the inexact flag, including the largest sum.
+             (range (if (and (not (found failed)) (> limit 1) (prefix-ready? plan)
+                             (or (not fp) (<= limit 4096)))
+                      (prefix-range map-code packed limit) -1))
+             (partial (cond ((>= range 0) (prefix-sum plan range flags))
+                            ((or fp (found failed)) -1)
+                            (else (sb-map-sum-raw map-code code packed limit))))
              (batch (and (>= partial 0) (dt-add-ok start partial)))
              (sum (fold (i 0 (if batch 0 limit)) (total (if batch (+ start partial) start))
                     (if (found failed) total

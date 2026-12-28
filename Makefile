@@ -618,7 +618,7 @@ CL_IMAGE = compiler/sbcl/generated.lisp compiler/sbcl/direct-printer.lisp compil
            compiler/sbcl/early-vm.lisp compiler/sbcl/modarith.lisp compiler/sbcl/cross-modular.lisp compiler/sbcl/modular-api.lisp \
            compiler/sbcl/cross-byte.lisp compiler/sbcl/cross-byte-api.lisp compiler/sbcl/cross-io.lisp compiler/sbcl/cross-io-api.lisp \
            compiler/sbcl/cross-char.lisp compiler/sbcl/characters.lisp compiler/sbcl/character-names.lisp compiler/sbcl/streams.lisp \
-           compiler/sbcl/lists.lisp compiler/sbcl/native.lisp compiler/sbcl/unbox.lisp compiler/sbcl/reduction.lisp compiler/sbcl/iteration.lisp compiler/sbcl/periodic.lisp compiler/sbcl/compiler.lisp compiler/sbcl/arm64-fixup.lisp \
+           compiler/sbcl/lists.lisp compiler/sbcl/native.lisp compiler/sbcl/unbox.lisp compiler/sbcl/reduction.lisp compiler/sbcl/iteration.lisp compiler/sbcl/periodic.lisp compiler/sbcl/prefix.lisp compiler/sbcl/compiler.lisp compiler/sbcl/arm64-fixup.lisp \
            compiler/sbcl/debug-var-io.lisp compiler/sbcl/debug-api.lisp \
            compiler/sbcl/fasl.lisp compiler/sbcl/numeric-fop.lisp compiler/sbcl/exact-fop.lisp compiler/sbcl/text-fop.lisp compiler/sbcl/fasl-objects.lisp compiler/sbcl/ucd-utf8.lisp \
            compiler/cl-state.lisp compiler/cl-reader.lisp compiler/cl-eval.lisp \
@@ -682,6 +682,7 @@ test-cl-image: cl-image test-cl-heap
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-iteration.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-double.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-periodic.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-prefix.cl
 	$(ARM_OUT)/lispect-cl --sbcl-source-host --require-true tests/cl-image/arm64-source-host.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
 	sh tests/cl-image/reader-case.sh "$(abspath $(ARM_OUT))/lispect-cl"
