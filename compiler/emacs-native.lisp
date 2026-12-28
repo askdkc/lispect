@@ -14,7 +14,7 @@
   (let ((cmd (node target)))
     (put cmd "-Q") (put cmd "--batch") (put cmd "--eval")
     (put cmd "(progn
-      (require 'comp)
+      (unless (and (boundp 'comp-abi-hash) (boundp 'comp-subr-list)) (require 'comp))
       (let ((print-length nil) (print-level nil) (print-circle nil))
         (prin1 (list emacs-version system-configuration most-positive-fixnum
           (native-comp-available-p) comp-abi-hash
@@ -132,11 +132,11 @@ V comp_unit;
     (put args (en-read u meta)) (put args "unit")
     (cat3 "SUBR(" (join args ",") ")")))
 (defun en-many ((ps node)) bool (or (= (get ps 1) "emacs_variadic_function") (> (pos (at ps 1)) 8)))
-(defun en-compile ((source str) (output str) (code str)) unit
+(defun en-compile ((source str) (output str) (code str) (opt str)) unit
   (require (and (/= source output) (dialect-suffix output ".eln")) "expected a distinct .eln output")
   (let ((cmd (node "clang")))
     (put cmd "-arch") (put cmd "arm64") (put cmd "-std=c11") (put cmd "-dynamiclib") (put cmd "-fno-strict-aliasing")
-    (put cmd (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3"))
+    (put cmd opt)
     (put cmd "-mcpu=native") (put cmd "-Wl,-undefined,dynamic_lookup")
     (put cmd "-x") (put cmd "c") (put cmd "-")
     (put cmd "-o") (put cmd output)
@@ -208,7 +208,7 @@ V comp_unit;
       ((= op "aref") (cat3 "lp_aref(" pair ")"))
       ((= op "elt") (cat3 "lp_elt(" pair ")"))
       ((= op "string-equal") (cat3 "F2(1249," pair ")"))
-      ((= op "substring") (cat3 "lp_slice(" pair ",NIL)"))
+      ((= op "substring") (cat3 "F3(1232," pair ",NIL)"))
       ((= op "+") (cat3 "lp_add(" pair ")"))
       ((= op "-") (cat3 "lp_sub(" pair ")"))
       ((= op "*") (cat3 "lp_mul(" pair ")"))
@@ -258,7 +258,7 @@ V comp_unit;
             (en-dispatch f g op args slow))
            ((= op "list") (if (= n 0) "NIL" (cat4 "MANY(1125," (decimal n) "," (cat (join args ",") ")"))))
            ((and (= op "funcall") (> n 0)) (cat4 "FN(" (decimal n) "," (cat (join args ",") ")")))
-           ((and (= op "substring") (= n 3)) (cat3 "lp_slice(" (join args ",") ")"))
+           ((and (= op "substring") (= n 3)) (cat3 "F3(1232," (join args ",") ")"))
            ((and (= n 0) (= op "point-min")) "F0(749)")
            ((and (= n 0) (= op "point-max")) "F0(750)")
            ((and (= n 0) (= op "buffer-string")) "F0(770)")
@@ -276,17 +276,7 @@ V comp_unit;
 (defun en-operations () str
   "
 #define FITS(z) ((z)>=-((Wide)1<<61)&&(z)<((Wide)1<<61))
-extern V make_unibyte_string(const char*,I);
 extern V internal_condition_case_n(V(*)(I,V*),I,V*,V,V(*)(V,I,V*));
-static inline V lp_slice(V a,V b,V c){
-  if(ISSTR(a)&&ISINT(b)&&(!c||ISINT(c))){
-    V*s=BASE(a);
-    I start=INT(b), end=c?INT(c):(I)s[0];
-    if((I)s[1]<0 && !s[2] && start>=0 && end>=start && end<=(I)s[0])
-      return make_unibyte_string((const char*)s[3]+start,end-start);
-  }
-  return F3(1232,a,b,c);
-}
 static inline V lp_inc(V a){return ISINT(a)&&a!=FIX(2305843009213693951L)?a+4:F1(1308,a);}
 static inline V lp_dec(V a){return ISINT(a)&&a!=FIX(-2305843009213693952L)?a-4:F1(1307,a);}
 static inline V lp_add(V a,V b){
@@ -313,6 +303,7 @@ static inline V lp_mod(V a,V b){
   if(ISINT(a)&&ISINT(b)&&INT(b)){I z=INT(a)%INT(b);return FIX(z&&((z<0)!=(INT(b)<0))?z+INT(b):z);}
   return F2(1316,a,b);
 }
+static inline V lp_cell(V x){return ISCONS(x)?BASE(x)[0]:F1(1363,x);}
 static inline V lp_length(V a){return ISVEC(a)||ISSTR(a)?FIX(BASE(a)[0]):F1(1257,a);}
 static inline V lp_aref(V a,V b){return ISVEC(a)&&ISINT(b)&&(V)INT(b)<BASE(a)[0]?BASE(a)[1+INT(b)]:F2(1331,a,b);}
 static inline V lp_elt(V a,V b){return ISVEC(a)&&ISINT(b)&&(V)INT(b)<BASE(a)[0]?BASE(a)[1+INT(b)]:F2(1226,a,b);}
@@ -344,7 +335,14 @@ static int lp_preloaded(V sym,V unit_file){
   V unit=F1(1299,fn);
   if(!unit||!F2(1249,F1(1303,fn),F1(1354,sym)))return 0;
   V file=FN(2,unit_file,unit);
-  return ISSTR(file)&&__builtin_strstr((const char*)BASE(file)[3],\"/preloaded/subr-\");
+  if(!ISSTR(file))return 0;
+  const char needle[]=\"/preloaded/subr-\";
+  V*s=BASE(file);
+  I len=(I)s[1]<0?(I)s[0]:(I)s[1], width=sizeof needle-1;
+  const char*p=(const char*)s[3];
+  for(I i=0;i<=len-width;++i)
+    if(p[i]=='/'&&!__builtin_memcmp(p+i,needle,width))return 1;
+  return 0;
 }
 ")
 ; Protect the current buffer and its cleanup using the same specpdl
@@ -476,7 +474,7 @@ static int lp_preloaded(V sym,V unit_file){
                       (cat3 "FN(2," (en-read u "error") (cat3 "," (en-string u "Lispect: runtime guard failed") ");"))
                       (en-host u (tag entry) true)) "}")))
           true)))))
-(defun en-unit ((s str) (strict bool) (stats node)) str
+(defun en-unit ((s str) (strict bool) (stats node) (abi str) (dirs node)) str
   (let* ((u (en-context)) (forms (em-forms s)) (count (node "0")) (native (node "0"))
          (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs s)) (lex (em-lexical s)))
     (en-start u (cat4 "V macrop=" (en-read u "macrop") ",specialp=" (cat (en-read u "special-form-p") ";")))
@@ -496,19 +494,40 @@ static int lp_preloaded(V sym,V unit_file){
               (print (cat4 "host\t" (get x 1) "\t" (if lex (get f 4) "dynamic-scope"))))
             (en-start u (en-host u (tag entry) lex))
             (when lex (en-forward u x))))
-        (when lex (en-template-def u x) (en-struct u x) (en-import u x)))))
+        (when lex (en-template-def u x) (en-struct u x) (en-import u x dirs)))))
     (when (/= pairs "") (en-start u "UNBIND(1);"))
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
     (put stats (decimal (- (- (pos count) (pos defs)) (pos other)))) (put stats (tag other))
-    (if (= (arg 0) "report-eln") "" (en-finish u (en-abi-id (en-probe (en-target)))))))
+    (if (= (arg 0) "report-eln") "" (en-finish u abi))))
 (defun en-main () unit
   (require (and (>= (argc) 2) (or (= (arg 0) "report-eln") (= (arg 0) "emit-eln") (>= (argc) 3)))
            "usage: lispect-emacs eln|eln-strict FILE.el OUT.eln [--emacs=EXECUTABLE] [--deps=DIR]")
-  (let* ((stats (node "")) (code (en-unit (read-file (arg 1)) (= (arg 0) "eln-strict") stats)))
-    (if (= (arg 0) "emit-eln") (write code)
-      (progn (unless (= (arg 0) "report-eln") (en-compile (arg 1) (arg 2) code))
-             (print (cat3 (arg 1) "\t" (join stats "\t")))))))
+  (let* ((report (= (arg 0) "report-eln")) (emit (= (arg 0) "emit-eln"))
+         (dirs (node "")) (stats (node "")))
+    (fold (i (if (or report emit) 2 3) (argc)) (n 0)
+      (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
+    (let* ((abi (if report "" (en-abi-id (en-probe (en-target)))))
+           (code (en-unit (read-file (arg 1)) (= (arg 0) "eln-strict") stats abi dirs)))
+      (if emit (write code)
+        (progn (unless report (en-compile (arg 1) (arg 2) code
+                                (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3")))
+               (print (cat3 (arg 1) "\t" (join stats "\t"))))))))
+
+; Probe one target per bounded batch. Each call owns a fresh syntax tree,
+; relocation pool and output buffer. No unit data survives the call.
+(defun en-batch-file ((abi str) (src str) (out str) (dir str)) unit
+  (let* ((stats (node "")) (code (en-unit (read-file src) false stats abi (one "" (node dir)))))
+    (en-compile src out code "-O0")
+    (print (cat3 src "\t" (join stats "\t")))))
+(defun en-batch-files () unit
+  (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))
+           "usage: eln-batch EMACS (FILE.el OUT.eln DEPDIR)... (1-32 units)")
+  (let ((abi (en-abi-id (en-probe (arg 1)))))
+    (fold (i 0 (/ (- (argc) 2) 3)) (n 0)
+      (let ((j (+ 2 (* i 3))))
+        (en-batch-file abi (arg j) (arg (+ j 1)) (arg (+ j 2))) 0))
+    (progn0)))
 
 ; Guarded scalar regions: use the standalone dialect interval inference with
 ; an explicit entry range. No allocation, calls, or effects enter a region.
@@ -638,7 +657,7 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-local-read ((f node) (binding node)) str
   (let ((slot (get binding 0)))
     (em-save f (cat4 (get binding 1) "?F1(1342," (get binding 2)
-                (cat "):" (if (found (at f 6)) (cat3 "BASE(" slot ")[0]") slot))))))
+                (cat "):" (if (found (at f 6)) (cat3 "lp_cell(" slot ")") slot))))))
 (defun en-local-store ((f node) (binding node) (value str)) str
   (em-line f (cat4 "if(" (get binding 1) "){F2(1341,"
               (cat4 (get binding 2) "," value ");}else{")))
@@ -672,21 +691,20 @@ static int lp_preloaded(V sym,V unit_file){
                          (fold (i 3 last) (ok true)
                            (and ok (or (begins (get x i) "\"") (= (head (at x i)) "declare")))))))
       (push! (at u 6) (if literal (two name (at x 2) (em-prefixed s 1)) (node name))))))
-(defun en-import ((u node) (x node)) unit
-  (when (and (> (argc) 2) (= (head x) "require") (= (size x) 2)
+(defun en-import ((u node) (x node) (dirs node)) unit
+  (when (and (> (size dirs) 0) (= (head x) "require") (= (size x) 2)
              (begins (get x 1) "'"))
     (let ((name (slice (get x 1) 1 (bytes (get x 1)))))
       (when (and (> (bytes name) 0)
                  (fold (i 0 (bytes name)) (ok true)
                    (let ((b (byte-at name i))) (and ok (or (= b 45) (= b 95) (and (>= b 97) (<= b 122))
                                                          (and (>= b 48) (<= b 57)))))))
-        (fold (i (if (or (= (arg 0) "report-eln") (= (arg 0) "emit-eln")) 2 3) (argc)) (n 0)
-          (when (begins (arg i) "--deps=")
-            (let* ((file (cat4 (slice (arg i) 7 (bytes (arg i))) "/" name ".el"))
-                   (r (run-process (two "/bin/test" (node "-f") (node file)) "")))
-              (when (= (tag r) "0")
-                (each (em-forms (read-file file)) (lambda ((e node)) unit
-                  (en-template-def u (at e 0)) (en-struct u (at e 0))))))) 0)))))
+        (each dirs (lambda ((dir node)) unit
+          (let* ((file (cat4 (tag dir) "/" name ".el"))
+                 (r (run-process (two "/bin/test" (node "-f") (node file)) "")))
+            (when (= (tag r) "0")
+              (each (em-forms (read-file file)) (lambda ((e node)) unit
+                (en-template-def u (at e 0)) (en-struct u (at e 0))))))))))))
 (defun en-substitution ((args node) (expr node)) node
   (let* ((op (head expr)) (p (if (and (group? expr) (= (size expr) 2))
                                (lookup args (get expr 1)) (lookup args (tag expr)))))
@@ -874,9 +892,11 @@ static int lp_preloaded(V sym,V unit_file){
     (em-line f (cat4 "if(F1(1342," (em-ref f "inhibit-field-text-motion") ")&&lp_preloaded("
                      (cat4 sym "," (em-ref f "native-comp-unit-file") ")){")))
     (em-line f (cat3 "V original=F1(1357," sym ");"))
-    (em-line f (cat3 "while(original==F1(1357," sym ")){V start=F0(766);"))
-    (em-line f "if(!FN(2,original,FIX(32))){F1(776,start);break;}")
-    (em-line f (cat4 dst "=lp_add(FIX(32)," dst ");POLL();}}"))))
+    ; Start small for short regions. After the first partial large step,
+    ; rewind once and finish in small blocks, then the original scalar loop.
+    (em-line f (cat3 "for(I step=32,limit=256;original==F1(1357," sym ");){V start=F0(766);"))
+    (em-line f "if(!FN(2,original,FIX(step))){F1(776,start);if(step==32)break;step=limit=32;continue;}")
+    (em-line f (cat4 dst "=lp_add(FIX(step)," dst ");step=limit;POLL();}}"))))
 (defun en-batch ((f node) (env node) (x node)) unit
   (when (and (not (found (at f 6))) (or (= (size x) 3) (and (= (size x) 4) (en-only-empty (at x 2)))))
     (let ((counter (en-counter env x)) (test (at x 1)))

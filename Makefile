@@ -333,23 +333,27 @@ EMACS_INCLUDE ?= $(HOME)/Applications/Emacs.app/Contents/Resources/include
 EMACS_OUT ?= target/emacs/tree
 EMACS_JOBS ?= 6
 EMACS_FORMAT ?= module
+EMACS_INCREMENTAL ?= 1
 .PHONY: emacs-tree
 # Build every textual input, including test resources. Never load the tree.
 emacs-tree: emacs-module
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/lisp"
 	@test "$(EMACS_FORMAT)" = eln || { test "$(EMACS_FORMAT)" = module && test -f "$(EMACS_INCLUDE)/emacs-module.h"; }
+ifeq ($(EMACS_FORMAT),eln)
+	python3 tools/emacs-tree.py "$(ARM_OUT)/lispect-emacs" "$(EMACS_TARGET)" "$(EMACS_SOURCE)" "$(EMACS_OUT)" "$(EMACS_JOBS)" "$(EMACS_INCREMENTAL)"
+else
 	@mkdir -p "$(EMACS_OUT)"
-	@set -eu; export out="$(abspath $(EMACS_OUT))" tool="$(abspath $(ARM_OUT))/lispect-emacs" inc="$(EMACS_INCLUDE)" format="$(EMACS_FORMAT)"; \
+	@set -eu; export out="$(abspath $(EMACS_OUT))" tool="$(abspath $(ARM_OUT))/lispect-emacs" inc="$(EMACS_INCLUDE)"; \
 	cd "$(EMACS_SOURCE)"; \
 	find . -type f -name '*.el' -print0 | xargs -0 -P $(EMACS_JOBS) -n 8 sh -c '\
 	  for file do \
 	    dest="$$out/$${file%.el}"; mkdir -p "$${dest%/*}" || exit 1; \
 	    if test "$$(head -c 4 "$$file")" = ";ELC"; then printf "BYTECODE\t%s\n" "$$file"; \
-	    elif test "$$format" = eln; then "$$tool" eln "$$file" "$$dest.eln" -O0 "--deps=$${file%/*}" 2>"$$dest.eln.log" || printf "FAILED\t%s\n" "$$file"; \
 	    elif ! "$$tool" mixed "$$file" "$$dest.dylib" "$$inc" -O0 2>"$$dest.dylib.log"; then printf "FAILED\t%s\n" "$$file"; fi; \
 	  done' sh > "$$out/unsorted.tsv"; \
 	LC_ALL=C sort "$$out/unsorted.tsv" > "$$out/manifest.tsv"; \
 	awk -F '\t' '$$1=="FAILED"{bad++;next} $$1=="BYTECODE"{skip++;next} {ok++; defs+=$$3; candidates+=$$4} END{printf "%d modules, %d errors, %d binary files, %d/%d direct defun candidates\n",ok,bad,skip,candidates,defs; exit bad!=0}' "$$out/manifest.tsv"
+endif
 
 .PHONY: test-emacs-module benchmark-emacs
 test-emacs-module: emacs-module
@@ -361,7 +365,10 @@ benchmark-emacs: emacs-module
 	$(ARM_OUT)/lispect run bench/emacs/compare.lisp "$(EMACS_SOURCE)" "$(CURDIR)/target/emacs/timing" "$(abspath $(ARM_OUT))/lispect-emacs" "$(EMACS_INCLUDE)" > target/emacs/results.tsv
 	@cut -f1-3,5-6 target/emacs/results.tsv
 
-.PHONY: test-emacs-native benchmark-emacs-native
+.PHONY: test-emacs-native test-emacs-tree benchmark-emacs-native
+test-emacs-tree: emacs-module
+	python3 tests/emacs-tree.py "$(ARM_OUT)/lispect-emacs" "$(EMACS_TARGET)"
+
 test-emacs-native: emacs-module
 	$(ARM_OUT)/lispect run tests/emacs-native.lisp $(ARM_OUT)/lispect-emacs $(ARM_OUT)/emacs-native-test.eln
 
@@ -423,14 +430,18 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" header "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/lispect-core.h"
 	"$(CORE_TOOL)" assembly "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/core.s"
 	as -arch arm64 -o "$(CORE_GEN)/core.o" "$(CORE_GEN)/core.s"
-	@set -e; for f in $(CORE_FILES); do \
-	  "$(CORE_TOOL)" adapt "$(EMACS_SOURCE)/src" "$$f" > "$(CORE_GEN)/$$f"; \
-	done
+	@export tool="$(CORE_TOOL)" src="$(EMACS_SOURCE)/src" gen="$(CORE_GEN)"; \
+	printf '%s\n' $(CORE_FILES) | xargs -n 1 -P $(CORE_JOBS) sh -c '\
+	  "$$tool" adapt "$$src" "$$1" > "$$gen/$$1"' adapt
 
-test-emacs-core: prepare-emacs-core
-	sed '$$d' $(ARM_OUT)/core-tool.lisp > "$(CORE_WORK)/check.lisp"
-	cat bench/emacs/core/check.lisp >> "$(CORE_WORK)/check.lisp"
-	$(ARM_OUT)/lispect run "$(CORE_WORK)/check.lisp" "$(EMACS_SOURCE)/src" "$(CORE_GEN)" > "$(CORE_GEN)/check.m"
+# Compile the harness generator once, but check the current inputs on every run.
+$(ARM_OUT)/emacs-core-check: $(ARM_OUT)/lispect-core bench/emacs/core/check.lisp
+	sed '$$d' $(ARM_OUT)/core-tool.lisp > $@.lisp
+	cat bench/emacs/core/check.lisp >> $@.lisp
+	$(ARM_OUT)/lispect build --arm64 $@.lisp -o $@
+
+test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
+	$(ARM_OUT)/emacs-core-check "$(EMACS_SOURCE)/src" "$(CORE_GEN)" > "$(CORE_GEN)/check.m"
 	cd "$(CORE_GEN)" && clang -arch arm64 -O2 check.m core.o -o check && ./check
 	printf '%s\n' 'long span(long a, long b) { if (a>b) return a-b; return b-a; }' \
 	  '- (NSInteger)sum:(NSInteger)x with:(NSInteger)y {return x+y;}' | "$(CORE_TOOL)" convert - > "$(CORE_WORK)/example.lisp"

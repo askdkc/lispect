@@ -84,10 +84,18 @@
       (demand (> (current s p) 0) "unterminated header") (tick p))
     (slice s 9 (number p))))
 (defun header ((key str)) str (surround "static V " key "(V self,V *a)"))
+; Hashes only narrow the search. Check the whole key, including on insertion.
+(defun validation-table ((n i64)) node
+  (let ((limit (cond ((<= n 512) 256) ((<= n 4096) 2048) (else 16384))))
+    (fold (i 0 limit) (out (node "")) (include-one out (node "")))))
+(defun signature-bucket ((buckets node) (key str)) node
+  (let ((mask (- (size buckets) 1)))
+    (at buckets (fold (j 0 (bytes key)) (h 17)
+                  (logand (logxor (* 31 h) (byte-at key j)) mask)))))
 (defun c-index ((lines node) (jobs str)) node
   ; [declarations, bodies, signatures, judgement count, macros, workers,
   ;  consumed worker count, next body ordinal, expected jobs]
-  (let* ((decls (node "")) (bodies (node "")) (workers (node ""))
+  (let* ((decls (node "")) (bodies (validation-table (/ (size lines) 4))) (workers (node ""))
          (parallel (= (part lines 0) "#define LISPECT_PARALLEL"))
          (pos (node (if parallel "2" "1"))) (last (node "")) (idx (node "0")))
     (demand (= (part lines (- (number pos) 1)) "#include \"lispect.h\"") "unexpected preamble")
@@ -105,15 +113,16 @@
                     (demand (= (size last) 0) "late declaration")
                     (push! decls (node key)))
                    (else
-                    (demand (= (tag (find-last bodies key)) "") "duplicate body")
-                    (let* ((b (pair key (node line)))) (push! bodies (share b)) (push! last b))))))
+                    (let ((bucket (signature-bucket bodies key)))
+                      (demand (= (tag (find-last bucket key)) "") "duplicate body")
+                      (let ((b (pair key (node line)))) (push! bucket (share b)) (push! last b)))))))
           ((begins line "static void *reduce")
            (let* ((w (pair (cat "reduce" (decimal (size last))) (node line))))
              (push! workers (share w)) (push! last w)))
           (else (push! (at last (- (size last) 1)) (node line)))))
       (tick pos))
     (demand (= parallel (> (size workers) 0)) "worker preamble")
-    (demand (= (size bodies) (size decls)) "body count") idx))
+    (demand (= (- (size last) (size workers)) (size decls)) "body count") idx))
 (defun op-name ((x node)) str
   (if (and (= (tag x) "(") (> (size x) 0)) (part x 0) ""))
 
@@ -209,28 +218,22 @@
           (push! (at ops 0) (at extra i)) 0)))
     ops))
 (defun register ((idx node) (forms node)) unit
-  (let* ((table (at idx 2)) (ops (at (primitives) 0)))
+  (let* ((table (validation-table (size forms))) (ops (at (primitives) 0)))
     (fold (i 0 (size ops)) (dummy 0)
       (let* ((sig (at ops i)))
-        (push! table (include-one (pair (part sig 0) (at sig 1)) sig)) 0))
+        (push! (signature-bucket table (part sig 0)) (include-one (pair (part sig 0) (at sig 1)) sig)) 0))
     (fold (i 0 (size forms)) (n 0)
       (let* ((def (at forms i)))
         (cond ((= (op-name def) "defun")
-               (let* ((key (part def 1)))
-                 (demand (or (and (= key "size") (= (part (find-last table key) 0) "p_size"))
-                             (= (tag (find-last table key)) "")) "name collision")
-                 (push! table (include-one (pair key (node (cat "f" (decimal n)))) def)) (+ n 1)))
+               (let* ((key (part def 1)) (bucket (signature-bucket table key))
+                      (prior (find-last bucket key)))
+                 (demand (or (= (tag prior) "") (and (= key "size") (= (part prior 0) "p_size")))
+                         "name collision")
+                 (push! bucket (include-one (pair key (node (cat "f" (decimal n)))) def)) (+ n 1)))
               ((= (op-name def) "defmacro")
                (push! (at idx 4) (pair (part def 1) def)) n)
               (else n))))
-    ; Build an independent index after checking declaration order and collisions.
-    (let ((buckets (fold (j 0 256) (out (node "")) (include-one out (node "")))))
-      (fold (j 0 (size table)) (n 0)
-        (let ((item (at table j))) (push! (signature-bucket buckets (tag item)) item) 0))
-      (set-at! idx 2 buckets))))
-(defun signature-bucket ((buckets node) (key str)) node
-  (at buckets (fold (j 0 (bytes key)) (h 17)
-                (logand (logxor (* 31 h) (byte-at key j)) 255))))
+    (set-at! idx 2 table)))
 (defun find-signature ((idx node) (key str)) node
   (find-last (signature-bucket (at idx 2) key) key))
 (defun render-types ((ps node) (param bool)) str
@@ -660,7 +663,7 @@
 ; All functions are checked under their signatures, including all recursive
 ; call sites. The entry derivation checks the top-level effect and unit return.
 (defun prove-function ((idx node) (key str) (ps node) (ret str) (x node) (start i64) (scope node)) unit
-  (let* ((body (find-last (at idx 1) key)) (cursor (copy-env body))
+  (let* ((body (find-last (signature-bucket (at idx 1) key) key)) (cursor (copy-env body))
          (k (include-one (include-one (pair "0" idx) cursor) scope))
          (tail (node (if (= start 4) key "")))
          (looping (and (> (size body) 2) (begins (part body 1) "V *next="))))

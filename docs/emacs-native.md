@@ -66,6 +66,26 @@ compilation. Keep the dependencies consistent with the loaded libraries.
   Use the manifest to distinguish a generated file from native coverage.
   An empty or host-only unit has no native functions.
 
+## Incremental tree builds
+
+Run `make emacs-tree EMACS_FORMAT=eln EMACS_SOURCE=/path/to/emacs`.
+Set `EMACS_TARGET=emacs-lispect` for the Lispect app. Use a separate
+`EMACS_OUT` directory for each target. This build uses Python 3 for
+scheduling and calls the Lispect frontend in batches of up to 16 files
+per worker. Each batch probes the target once. Each file has its own
+compiler state and Clang invocation at `-O0`. Lower `EMACS_JOBS` to
+reduce peak memory on smaller machines.
+
+Keep the source tree and build environment stable during the run. Use
+a trusted, private output directory with a single writer. The driver
+checks the compiler, target ABI, Clang configuration and output digests.
+Changing a sibling `.el` file invalidates the directory because local
+`require` forms can import macro and structure definitions. Use
+`EMACS_INCREMENTAL=0` to force a rebuild after external SDK or toolchain
+changes. Only consume `manifest.tsv` after a successful run. Old files
+may remain on disk after a deletion or a failed build. Run
+`make test-emacs-tree` to check isolation, invalidation and recovery.
+
 ## Implementation
 
 [emacs-native.lisp](../compiler/emacs-native.lisp) and the shared
@@ -93,7 +113,9 @@ Counter-only traversals can consume 32 matches at a time before finishing
 in the original loop. Regex batching requires a nonempty first literal,
 conservative syntax checks, ordinary lexical bindings and normal match
 data. The strict word traversal checks field motion and the preloaded
-implementation. A short word batch restores point before the scalar tail.
+implementation. It starts with 32 words and tries 256 after a full block.
+A short block restores point and falls back to smaller steps before
+the scalar tail.
 [Editor tests](../tests/emacs-editor.el) compare boundaries, positions,
 counts, match data and a redefined word primitive to the preloaded code.
 

@@ -17,7 +17,7 @@
     (cl-assert (= (point) 5))
     (call-interactively #'delete-horizontal-space)
     (cl-assert (equal (buffer-string) "abc")))
-  (dolist (count '(0 1 7 30 31 32 33 63 64 65 128 513))
+  (dolist (count '(0 1 7 30 31 32 33 63 64 65 128 255 256 257 287 288 289 513))
     (dolist (s '("one " "ab75 " "猫。word ”かな”  " "ab012 東京\n" "!!!\n"))
       (with-temp-buffer
         (insert "start ")
@@ -41,4 +41,4 @@
     (cl-letf (((symbol-function 'forward-word-strictly)
                (lambda (n) (unless (= n 1) (error "Override ignored")) (forward-word n))))
       (cl-assert (= (count-words (point-min) (point-max)) 4))))
-  (princ (format "%d search cases and 60 word-count cases passed\n" tested)))
+  (princ (format "%d search cases and %d word-count cases passed\n" tested (/ tested 10))))

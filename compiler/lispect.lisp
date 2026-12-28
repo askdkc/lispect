@@ -661,14 +661,21 @@
                    ((= ty "list") "showlist") ((= ty "bool") "showbool")
                    ((= ty "unit") "showunit") ((= ty "node") "shownode") (else "showfn"))))
     (arm-prim-value f "unit" (cat "p_" op) (one "" v))))
-; Module declarations are immutable after the first pass. Preserve the
-; order within each bucket so full-name comparisons still resolve shadows.
+; Keep declaration order inside buckets. Hashes only select a bucket,
+; never decide equality. Bound the index even for untrusted input.
 (defun name-bucket ((table node) (key str)) node
-  (at table (fold (i 0 (bytes key)) (h 0)
-              (logand (+ (* h 33) (byte-at key i)) 255))))
+  (let ((mask (- (size table) 1)))
+    (at table (fold (i 0 (bytes key)) (h 0)
+                (logand (+ (* h 65599) (byte-at key i)) mask)))))
+(defun name-table ((n i64)) node
+  (let ((capacity (cond ((<= n 256) 256) ((<= n 2048) 1024)
+                        ((<= n 8192) 4096) (else 16384))))
+    (fold (i 0 capacity) (t (node "")) (add t (node "")))))
+(defun name-insert ((table node) (b node)) unit
+  (push! (name-bucket table (tag b)) b))
 (defun name-index ((keys node)) node
-  (let ((table (fold (i 0 256) (t (node "")) (add t (node "")))))
-    (each keys (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
+  (let ((table (name-table (size keys))))
+    (each keys (lambda ((b node)) unit (name-insert table b)))
     table))
 (defun named-lookup ((table node) (key str)) node (lookup (name-bucket table key) key))
 ; The caller's argument vector is neither owned nor traced by this frame.
@@ -819,10 +826,15 @@
       (= s "implies") (= s "and") (= s "or") (= s "requires") (= s "ensures")
       (= s "decreases") (= s "invariant") (= s "print") (= s "quote")
       (= s "quasiquote") (= s "unquote")))
+(defun index-library ((m node) (n i64)) unit
+  (let ((table (name-table n)))
+    (each (at m 0) (lambda ((b node)) unit (name-insert table b)))
+    (push! m table)))
 (defun available ((m node) (key str)) unit
   (name-ok key)
-  (require (not (or (reserved? key) (and (not (= key "size")) (found (lookup (at m 0) key)))
-                (found (lookup (at m 1) key)) (found (lookup (at m 4) key))))
+  (require (not (or (reserved? key) (if (= key "size")
+                  (found (lookup (at m 1) key))
+                  (found (named-lookup (at m 7) key))) (found (lookup (at m 4) key))))
     (cat "duplicate or reserved definition " key)))
 (defun declare-macro ((m node) (x node)) unit
   (arity x 3)
@@ -1022,7 +1034,9 @@
 (defun declare-fn ((m node) (x node)) unit
   (let* ((name (get x 1)) (table (at m 1)) (sig (signature (at x 2) (at x 3))))
     (available m name) (check-type sig)
-    (push! table (add (two name (node (cat "f" (decimal (size table)))) sig) x))))
+    (let ((binding (add (two name (node (cat "f" (decimal (size table)))) sig) x)))
+      (push! table (share binding))
+      (name-insert (at m 7) binding))))
 
 ; Symbolic execution. A proof owns a private SMT context, numbered symbols,
 ; diagnostics, interned strings, a shared obligation counter and a visit budget.
@@ -1820,6 +1834,17 @@
       (let ((entry (at lines i)))
         (when (same-node? x (at entry 0)) (diagnostic-at "" (pos entry) true)) 0))
     (progn0)))
+; The reader keeps lines in source order. Rewritten forms may no longer
+; match the ordinal, so retain the identity search for that case.
+(defun form-where ((lines node) (x node) (i i64)) unit
+  (when (= (tag lines) "json")
+    (if (and (< i (size lines)) (same-node? x (at (at lines i) 0)))
+      (diagnostic-at "" (pos (at lines i)) true)
+      (compiler-where lines x))))
+(defun each-form ((forms node) (lines node) (visit (fn (node) unit))) unit
+  (fold (i 0 (size forms)) (n 0)
+    (let ((x (at forms i))) (form-where lines x i) (funcall visit x) 0))
+  (progn0))
 (defun script-where ((m node) (body node) (x node)) unit
   (when (and (> (size m) 9) (same-node? body (at m 9)))
     (compiler-where (at m 8) (if (= (head x) "%echo") (at x 1) x))))
@@ -1834,20 +1859,16 @@
       (set-tag! m "arm64") (push! m (arm-unit))
       (when (/= (get opts 6) "arm64") (push! (at m 6) (at opts 6))))
     (if (> (size opts) 7) (push! m (at opts 7)) (progn0))
-    (each forms (lambda ((x node)) unit
-      (compiler-where (at opts 5) x)
+    (when (= (size m) 6) (push! m (missing)))
+    (index-library m (size forms))
+    (each-form forms (at opts 5) (lambda ((x node)) unit
       (cond ((= (head x) "defmacro") (declare-macro m x))
             ((= (head x) "defun") (declare-fn m x))
             ((= (head x) "defthm") (progn0))
             ((= op "emit-eval") (push! script (two "(" (node "%echo") x)))
             (else (push! script x)))))
-    (when (= (size m) 6) (push! m (missing)))
-    (let ((table (name-index (at m 0))))
-      (each (at m 1) (lambda ((b node)) unit (push! (name-bucket table (tag b)) b)))
-      (push! m table))
     (push! m (at opts 5)) (push! m (share script))
-    (each forms (lambda ((x node)) unit
-      (compiler-where (at opts 5) x)
+    (each-form forms (at opts 5) (lambda ((x node)) unit
       (cond ((= (head x) "defun")
              (emit-function m (get (named-lookup (at m 7) (get x 1)) 0) (at x 2) (at x 3) x 4 (node "")))
             ((= (head x) "defthm") (theorem m x claims))
@@ -3024,10 +3045,18 @@
       (demand (> (current s p) 0) "unterminated header") (tick p))
     (slice s 9 (number p))))
 (defun header ((key str)) str (surround "static V " key "(V self,V *a)"))
+; Hashes only narrow the search. Check the whole key, including on insertion.
+(defun validation-table ((n i64)) node
+  (let ((limit (cond ((<= n 512) 256) ((<= n 4096) 2048) (else 16384))))
+    (fold (i 0 limit) (out (node "")) (include-one out (node "")))))
+(defun signature-bucket ((buckets node) (key str)) node
+  (let ((mask (- (size buckets) 1)))
+    (at buckets (fold (j 0 (bytes key)) (h 17)
+                  (logand (logxor (* 31 h) (byte-at key j)) mask)))))
 (defun c-index ((lines node) (jobs str)) node
   ; [declarations, bodies, signatures, judgement count, macros, workers,
   ;  consumed worker count, next body ordinal, expected jobs]
-  (let* ((decls (node "")) (bodies (node "")) (workers (node ""))
+  (let* ((decls (node "")) (bodies (validation-table (/ (size lines) 4))) (workers (node ""))
          (parallel (= (part lines 0) "#define LISPECT_PARALLEL"))
          (pos (node (if parallel "2" "1"))) (last (node "")) (idx (node "0")))
     (demand (= (part lines (- (number pos) 1)) "#include \"lispect.h\"") "unexpected preamble")
@@ -3045,15 +3074,16 @@
                     (demand (= (size last) 0) "late declaration")
                     (push! decls (node key)))
                    (else
-                    (demand (= (tag (find-last bodies key)) "") "duplicate body")
-                    (let* ((b (pair key (node line)))) (push! bodies (share b)) (push! last b))))))
+                    (let ((bucket (signature-bucket bodies key)))
+                      (demand (= (tag (find-last bucket key)) "") "duplicate body")
+                      (let ((b (pair key (node line)))) (push! bucket (share b)) (push! last b)))))))
           ((begins line "static void *reduce")
            (let* ((w (pair (cat "reduce" (decimal (size last))) (node line))))
              (push! workers (share w)) (push! last w)))
           (else (push! (at last (- (size last) 1)) (node line)))))
       (tick pos))
     (demand (= parallel (> (size workers) 0)) "worker preamble")
-    (demand (= (size bodies) (size decls)) "body count") idx))
+    (demand (= (- (size last) (size workers)) (size decls)) "body count") idx))
 (defun op-name ((x node)) str
   (if (and (= (tag x) "(") (> (size x) 0)) (part x 0) ""))
 
@@ -3149,28 +3179,22 @@
           (push! (at ops 0) (at extra i)) 0)))
     ops))
 (defun register ((idx node) (forms node)) unit
-  (let* ((table (at idx 2)) (ops (at (primitives) 0)))
+  (let* ((table (validation-table (size forms))) (ops (at (primitives) 0)))
     (fold (i 0 (size ops)) (dummy 0)
       (let* ((sig (at ops i)))
-        (push! table (include-one (pair (part sig 0) (at sig 1)) sig)) 0))
+        (push! (signature-bucket table (part sig 0)) (include-one (pair (part sig 0) (at sig 1)) sig)) 0))
     (fold (i 0 (size forms)) (n 0)
       (let* ((def (at forms i)))
         (cond ((= (op-name def) "defun")
-               (let* ((key (part def 1)))
-                 (demand (or (and (= key "size") (= (part (find-last table key) 0) "p_size"))
-                             (= (tag (find-last table key)) "")) "name collision")
-                 (push! table (include-one (pair key (node (cat "f" (decimal n)))) def)) (+ n 1)))
+               (let* ((key (part def 1)) (bucket (signature-bucket table key))
+                      (prior (find-last bucket key)))
+                 (demand (or (= (tag prior) "") (and (= key "size") (= (part prior 0) "p_size")))
+                         "name collision")
+                 (push! bucket (include-one (pair key (node (cat "f" (decimal n)))) def)) (+ n 1)))
               ((= (op-name def) "defmacro")
                (push! (at idx 4) (pair (part def 1) def)) n)
               (else n))))
-    ; Build an independent index after checking declaration order and collisions.
-    (let ((buckets (fold (j 0 256) (out (node "")) (include-one out (node "")))))
-      (fold (j 0 (size table)) (n 0)
-        (let ((item (at table j))) (push! (signature-bucket buckets (tag item)) item) 0))
-      (set-at! idx 2 buckets))))
-(defun signature-bucket ((buckets node) (key str)) node
-  (at buckets (fold (j 0 (bytes key)) (h 17)
-                (logand (logxor (* 31 h) (byte-at key j)) 255))))
+    (set-at! idx 2 table)))
 (defun find-signature ((idx node) (key str)) node
   (find-last (signature-bucket (at idx 2) key) key))
 (defun render-types ((ps node) (param bool)) str
@@ -3600,7 +3624,7 @@
 ; All functions are checked under their signatures, including all recursive
 ; call sites. The entry derivation checks the top-level effect and unit return.
 (defun prove-function ((idx node) (key str) (ps node) (ret str) (x node) (start i64) (scope node)) unit
-  (let* ((body (find-last (at idx 1) key)) (cursor (copy-env body))
+  (let* ((body (find-last (signature-bucket (at idx 1) key) key)) (cursor (copy-env body))
          (k (include-one (include-one (pair "0" idx) cursor) scope))
          (tail (node (if (= start 4) key "")))
          (looping (and (> (size body) 2) (begins (part body 1) "V *next="))))
@@ -4767,19 +4791,20 @@
 ; receives a fresh instance in the REPL. In a file, all uses constrain
 ; one signature, including forward references and recursive calls.
 (defun ri-instance ((ctx node) (name str) (args node) (root bool)) node
-  (let* ((m (at ctx 0)) (defs (at m 1)) (done (at ctx 1)) (active (at ctx 2))
-         (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (lookup done name)))
+  (let* ((m (at ctx 0)) (defs (at m 7)) (done (at ctx 1)) (active (at ctx 2))
+         (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (named-lookup (at ctx 4) name)))
     (if (or (found old) (and (found base) (or root (= (tag m) "file") (ri-ground (at base 1)))))
       (let ((inst (if (found old) old base)))
         (unless root (ri-apply (at inst 1) args)) inst)
-      (let* ((d (at (lookup defs name) 0)) (x (at (read-all (repl-text d)) 0))
+      (let* ((binding (named-lookup defs name))
+             (d (if (= (size binding) 1) (at binding 0) (fail (cat "E_NAME: unknown function " name)))) (x (at (read-all (repl-text d)) 0))
              (env (node "")) (types (ri-params (at x 2) env))
              (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
              (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
              (label (node name)) (start (if explicit 4 3)))
         (unless root (ri-apply sig args))
         (unless (or root (= (tag m) "file"))
-          (while (or (found (lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
+          (while (or (found (named-lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
         (when explicit (check-type ret))
@@ -4788,12 +4813,13 @@
           (set-at! ctx 2 (add (copy active) (one name inst)))
           (ri-function-body ctx env x start ret)
           (set-at! ctx 2 active)
-          (push! done (share inst)) inst)))))
+          (name-insert (at ctx 4) inst) (push! done (share inst)) inst)))))
 (defun ri-call ((ctx node) (env node) (x node)) node
-  (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
+  (let* ((op (head x)) (m (at ctx 0)) (binding (named-lookup (at m 7) op))
          (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
     (cond
-      ((found (lookup (at m 1) op))
+      ; Source definitions hold one form. Primitive rows hold a target and signature.
+      ((= (size binding) 1)
        (let ((inst (ri-instance ctx op args false)))
          (set-at! x 0 (node (tag inst))) (at (at inst 1) 2)))
       ((= op "funcall")
@@ -4807,7 +4833,7 @@
            (= op "and") (= op "or") (= op "implies") (= op "invariant") (= op "decreases") (= op "requires"))
        (let ((t (node (if (or (= op "+") (= op "-") (= op "*") (= op "list") (= op "decreases")) "i64" "bool"))))
          (each args (lambda ((a node)) unit (ri-unify t a))) (if (= op "list") (node "list") t)))
-      ((found prim) (ri-apply (at prim 1) args))
+      ((found binding) (ri-apply (at binding 1) args))
       (else (fail (cat "E_NAME: unknown function " op))))))
 ; Store the expansion in the caller so specialized generic names reach
 ; code generation. Give generated bindings a prefix absent from the input.
@@ -4890,8 +4916,8 @@
   (fold (i 0 (size forms)) (out (share forms))
     (let ((x (at forms i)))
       (when (= (head x) "defun")
-        (compiler-where lines x)
-        (let ((inst (lookup done (get x 1))))
+        (form-where lines x i)
+        (let ((inst (named-lookup done (get x 1))))
           (require (ri-ground (at inst 1)) (cat "E_TYPE: explicit types required for " (tag inst)))
           (set-at! inst 0 x)
           (set-at! out i (ri-annotate inst))
@@ -4901,13 +4927,17 @@
   (let* ((defs (node "")) (m (add (add (two action (library) defs) (node "")) (node "")))
          (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
     (push! m (node "0"))
+    (push! m (missing)) (push! m (missing))
+    (index-library m (size forms))
     (let ((prefix (node "repl-local-")) (source (repl-source forms)))
       (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
       (push! ctx prefix))
-    (each forms (lambda ((x node)) unit
-      (compiler-where lines x)
+    (push! ctx (name-table (size forms)))
+    (each-form forms lines (lambda ((x node)) unit
       (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
-            ((= (head x) "defun") (available m (get x 1)) (push! defs (one (get x 1) x)))
+            ((= (head x) "defun") (available m (get x 1))
+             (let ((d (one (get x 1) x)))
+               (push! defs (share d)) (name-insert (at m 7) d)))
             (else (push! rest x)))))
     (each defs (lambda ((d node)) unit
       (compiler-where lines (at d 0))
@@ -4920,7 +4950,7 @@
         (if (= (head x) "defthm")
           (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
           (ri-at ctx env rest i)) 0))
-    (if (= action "file") (ri-file-forms forms (at ctx 1) lines)
+    (if (= action "file") (ri-file-forms forms (at ctx 4) lines)
       (progn
         (each (at ctx 1) (lambda ((inst node)) unit
           (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))

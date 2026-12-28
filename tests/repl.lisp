@@ -1,4 +1,11 @@
 (defun test-repl () unit
+  (t-section "full names within colliding declaration and validation buckets")
+  (let ((s "(defun key10 (x) (+ x 1))\n(defun key98 (x) (* x 2))\n"))
+    (t-equal (t-cli "run -" (cat s "(print (key98 (key10 20)))")) "42\n")
+    (t-has (t-fail (t-run "--json check -" (cat s "(defun key10 (x) x)"))
+                     "duplicate or reserved definition") "\"line\":3"))
+  (t-equal (t-cli "run -" "(defun size (x) (+ x 2)) (print (size 40))") "42\n")
+  (t-fail (t-run "check -" "(defun size () i64 0) (defun size () i64 1)") "duplicate")
   (t-section "recursive and partial signatures")
   (let ((r (t-run "repl" "
 (defun fact (n)

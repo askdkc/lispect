@@ -52,6 +52,8 @@
        (lp-ops lo -1) (lp-ops hi 1) (lp-ops -17 3) (lp-ops (1+ hi) 7)
        (mapcar #'lp-types '(nil t 0 (1 2) [1 2] \"hello\" [3]))
        (lp-head \"abc\") (lp-head \"あい\") (lp-tail \"日本語\") (lp-tail (propertize \"tag\" 'face 'bold))
+       (string-to-list (lp-tail (unibyte-string 0 255 1 0))) (lp-indexed [] 0) (lp-indexed [a b] -1)
+       (lp-indexed [a b] 1) (lp-indexed [a b] 2) (lp-indexed [a b] hi)
        (condition-case err (lp-head \"a\") (args-out-of-range (car err)))
        (lp-with-special 6) lp-special (lp-parallel 7 4 19) (lp-nested)
        (funcall (car closures)) (funcall (cadr closures)) (lp-places 7)

@@ -90,19 +90,20 @@
 ; receives a fresh instance in the REPL. In a file, all uses constrain
 ; one signature, including forward references and recursive calls.
 (defun ri-instance ((ctx node) (name str) (args node) (root bool)) node
-  (let* ((m (at ctx 0)) (defs (at m 1)) (done (at ctx 1)) (active (at ctx 2))
-         (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (lookup done name)))
+  (let* ((m (at ctx 0)) (defs (at m 7)) (done (at ctx 1)) (active (at ctx 2))
+         (edge (lookup active name)) (old (if (found edge) (at edge 0) (missing))) (base (named-lookup (at ctx 4) name)))
     (if (or (found old) (and (found base) (or root (= (tag m) "file") (ri-ground (at base 1)))))
       (let ((inst (if (found old) old base)))
         (unless root (ri-apply (at inst 1) args)) inst)
-      (let* ((d (at (lookup defs name) 0)) (x (at (read-all (repl-text d)) 0))
+      (let* ((binding (named-lookup defs name))
+             (d (if (= (size binding) 1) (at binding 0) (fail (cat "E_NAME: unknown function " name)))) (x (at (read-all (repl-text d)) 0))
              (env (node "")) (types (ri-params (at x 2) env))
              (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
              (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
              (label (node name)) (start (if explicit 4 3)))
         (unless root (ri-apply sig args))
         (unless (or root (= (tag m) "file"))
-          (while (or (found (lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
+          (while (or (found (named-lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
         (when explicit (check-type ret))
@@ -111,12 +112,13 @@
           (set-at! ctx 2 (add (copy active) (one name inst)))
           (ri-function-body ctx env x start ret)
           (set-at! ctx 2 active)
-          (push! done (share inst)) inst)))))
+          (name-insert (at ctx 4) inst) (push! done (share inst)) inst)))))
 (defun ri-call ((ctx node) (env node) (x node)) node
-  (let* ((op (head x)) (m (at ctx 0)) (prim (lookup (at m 0) op))
+  (let* ((op (head x)) (m (at ctx 0)) (binding (named-lookup (at m 7) op))
          (args (fold (i 1 (size x)) (ts (node "")) (add ts (ri-at ctx env x i)))))
     (cond
-      ((found (lookup (at m 1) op))
+      ; Source definitions hold one form. Primitive rows hold a target and signature.
+      ((= (size binding) 1)
        (let ((inst (ri-instance ctx op args false)))
          (set-at! x 0 (node (tag inst))) (at (at inst 1) 2)))
       ((= op "funcall")
@@ -130,7 +132,7 @@
            (= op "and") (= op "or") (= op "implies") (= op "invariant") (= op "decreases") (= op "requires"))
        (let ((t (node (if (or (= op "+") (= op "-") (= op "*") (= op "list") (= op "decreases")) "i64" "bool"))))
          (each args (lambda ((a node)) unit (ri-unify t a))) (if (= op "list") (node "list") t)))
-      ((found prim) (ri-apply (at prim 1) args))
+      ((found binding) (ri-apply (at binding 1) args))
       (else (fail (cat "E_NAME: unknown function " op))))))
 ; Store the expansion in the caller so specialized generic names reach
 ; code generation. Give generated bindings a prefix absent from the input.
@@ -213,8 +215,8 @@
   (fold (i 0 (size forms)) (out (share forms))
     (let ((x (at forms i)))
       (when (= (head x) "defun")
-        (compiler-where lines x)
-        (let ((inst (lookup done (get x 1))))
+        (form-where lines x i)
+        (let ((inst (named-lookup done (get x 1))))
           (require (ri-ground (at inst 1)) (cat "E_TYPE: explicit types required for " (tag inst)))
           (set-at! inst 0 x)
           (set-at! out i (ri-annotate inst))
@@ -224,13 +226,17 @@
   (let* ((defs (node "")) (m (add (add (two action (library) defs) (node "")) (node "")))
          (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
     (push! m (node "0"))
+    (push! m (missing)) (push! m (missing))
+    (index-library m (size forms))
     (let ((prefix (node "repl-local-")) (source (repl-source forms)))
       (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
       (push! ctx prefix))
-    (each forms (lambda ((x node)) unit
-      (compiler-where lines x)
+    (push! ctx (name-table (size forms)))
+    (each-form forms lines (lambda ((x node)) unit
       (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
-            ((= (head x) "defun") (available m (get x 1)) (push! defs (one (get x 1) x)))
+            ((= (head x) "defun") (available m (get x 1))
+             (let ((d (one (get x 1) x)))
+               (push! defs (share d)) (name-insert (at m 7) d)))
             (else (push! rest x)))))
     (each defs (lambda ((d node)) unit
       (compiler-where lines (at d 0))
@@ -243,7 +249,7 @@
         (if (= (head x) "defthm")
           (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
           (ri-at ctx env rest i)) 0))
-    (if (= action "file") (ri-file-forms forms (at ctx 1) lines)
+    (if (= action "file") (ri-file-forms forms (at ctx 4) lines)
       (progn
         (each (at ctx 1) (lambda ((inst node)) unit
           (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
