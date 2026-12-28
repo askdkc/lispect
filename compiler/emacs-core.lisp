@@ -325,6 +325,7 @@ static inline __attribute__((unused)) uint64_t lp_signed_div (int64_t a, int64_t
   if (a == INT64_MIN && b == -1) return (uint64_t) a;
   return (uint64_t) (a / b);
 }")
+    (when (repl-contains src "(defun lp_storage_bytes ") (hp-memory-header))
     (each defs (lambda ((d node)) unit
       (let ((name (get d 1)) (args (node "")) (body (at d 4)))
         (each (at d 2) (lambda ((p node)) unit (put args (cat "uint64_t " (head p)))))
@@ -374,7 +375,8 @@ static inline __attribute__((unused)) uint64_t lp_signed_div (int64_t a, int64_t
       (each defs (lambda ((d node)) unit
         (print (cat ".globl _rt_" (get d 1)))
         (if (and (= (get d 1) "lp_ns_key") (= (head (at d 4)) "cond"))
-          (cc-key-assembly d) (rt-function c d)))))))
+          (cc-key-assembly d) (rt-function c d))))
+      (when (repl-contains src "(defun lp_storage_bytes ") (hp-memory-native (pos c))))))
 ; The scanner receives one contiguous read-only borrow and never calls back.
 ; Leave the block containing the target to the original scalar search.
 (defun cc-span-code () str

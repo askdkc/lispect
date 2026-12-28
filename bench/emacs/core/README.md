@@ -130,7 +130,7 @@ the calls at build time. Only direct nullary calls, sequences, branches
 and loops are accepted. Each callback must match a named operation and
 its result type. The generated code runs on the Emacs stack without
 allocating Lispect closures or starting another collector. Search the
-generated `alloc.c` for `Lispect: heap-` to inspect the 62 call sites.
+generated `alloc.c` for `Lispect: heap-` to inspect the 61 specialized control sites.
 
 * The allocator checks array products, growth limits, vector sizes and
   string extents. A zero-byte request gets a one-byte backing allocation.
@@ -165,9 +165,9 @@ generated `alloc.c` for `Lispect: heap-` to inspect the 62 call sites.
 * Lispect selects cleanup for 16 resource-bearing pseudovector kinds.
   Each branch checks the required layout size before accessing fields.
   The module function is opaque in alloc.c and relies on the pinned
-  header plus eight-word payload layout. The native ABI still handles
-  the actual calls to GMP, font drivers, Tree-sitter, thread primitives,
-  dynamic modules and native code unloading.
+  header plus eight-word payload layout. The native Lispect module
+  calls the GMP, font driver, Tree-sitter, module finalizer and native
+  compilation unit cleanup entry points through the Darwin ABI.
 * Hash table and obarray allocations have a separate registry family.
   Before detaching a table, check its four distinct buffers, exact byte
   extents and available accounting balance. Look up each record again
@@ -178,10 +178,26 @@ generated `alloc.c` for `Lispect: heap-` to inspect the 62 call sites.
   callbacks are detached before being called. Generated branches always
   have braces so nested conditions cannot capture an outer else.
 
-The C boundary still includes system allocation, the raw registry links,
-stack capture, memory reads, tag and layout macros, dump metadata,
-object-specific visitors, native resource cleanup, copies, error unwinding and the
-call into a finalizer. The ordinary `xmalloc` family is outside the
+### Native memory boundary
+
+[emacs-memory.lisp](../../../compiler/emacs-memory.lisp) is embedded in
+the core tool. The scalar runtime compiler emits 17 private ARM64 routines
+in `core.o`. The import table is local to the embedded module. These
+routines call the Darwin allocator, initialize and release aligned arenas,
+check word access, move overlapping string data, update finalizer links,
+and transfer foreign handles to their destructors. Pair cleanup checks
+both offsets and rejects aliased handles before clearing either field.
+Both fields are cleared before the first callback. The arena owner word
+must agree with the independent registry record before dereference.
+
+The scalar runtime represents addresses as integers. Its bounds checks
+require a live base, an accurate capacity and a valid callback supplied
+by the caller. They cannot establish those facts from an address alone.
+C still supplies layouts, registry links, stack capture, tag checks,
+dump metadata, object-specific visitors, thread cleanup, buffer teardown
+and error handling. Darwin and the external libraries still implement
+their own allocation and destruction primitives. The ordinary `xmalloc`
+family is outside the
 managed registry. The stack walker relies on the caller supplying a
 readable address range. Emacs disables ASan on that function because
 the conservative scan spans stack redzones.
@@ -194,12 +210,12 @@ ownership checker does not verify the C operations.
 ### Reproduction and tests
 
 `make verify-emacs-heap` runs `check --safe` on the selected scalar
-functions and [heap laws](heap-laws.lisp). 26 obligations cover mask
+functions and [heap laws](heap-laws.lisp). 29 obligations cover mask
 transitions, unrelated slots, span bounds, zero-size backing, 16-byte
 array arithmetic, complete bitmap words, bounded list batches, region
 ordering, release permissions, stack word bounds, initialized cells,
-weak-table probes, aligned cursor movement, bucket sizes and exact storage
-release. The [allocator harness](heap-check.c) tests generated C
+weak-table probes, aligned cursor movement, bucket sizes, exact storage
+release, native address overflow, word alignment and request sizes. The [allocator harness](heap-check.c) tests generated C
 with a test registry, all 65,536 masks and invalid slot indices. It compares
 the inline and ARM64 size calculations against a 128-bit reference and
 tests failed growth, double release and retirement of interleaved arenas.
@@ -208,9 +224,22 @@ registry and stack walk. It checks ordering, parent links, black heights,
 red children, family tags and counts after each of 16,384 mutations.
 It also tests intersecting ranges, wrong-family frees, interior addresses,
 partial stack words, both stack orientations, stale vector ranges, table
-accounting, duplicate finalizer insertion and broken backlinks. The isolated walker is
-instrumented. `make sanitize-emacs-core` runs both harnesses under ASan
-and UBSan.
+accounting, duplicate finalizer insertion and broken backlinks.
+`make sanitize-emacs-core` instruments the C harnesses with ASan and
+UBSan. The ARM64 instructions themselves are outside that coverage.
+The harness also checks rejected moves, a mismatched arena owner, failed
+reallocation, overlapping copies and repeated callback teardown.
+
+For a separate test with real Tree-sitter resources on macOS ARM64,
+use the same library as the Emacs build. No grammar is required.
+
+```sh
+clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined \
+  -fno-sanitize-recover=all -I"$CORE_WORK/generated" -I/opt/homebrew/include \
+  bench/emacs/core/foreign-check.c "$CORE_WORK/generated/core.o" \
+  -L/opt/homebrew/lib -ltree-sitter -o "$CORE_WORK/foreign-check"
+"$CORE_WORK/foreign-check"
+```
 
 `make test-emacs-tools` runs [callback order checks](heap-control.lisp)
 without an Emacs tree. `make check-emacs-apps` uses the real registry and

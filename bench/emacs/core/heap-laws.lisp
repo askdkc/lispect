@@ -94,3 +94,19 @@
   (implies (= (lp_storage_owner addr base stop n budget) 1)
            (and (= addr base) (> n 0) (= (+ addr n) stop)
                 (>= (- budget n) 0) (< (- budget n) budget))))
+
+(defthm native-borrow ((base i64) (cap i64) (off i64) (n i64))
+  (let ((p (lp_mem_span base cap off n)))
+    (or (= p 0)
+        (and (> base 0) (>= cap 0) (>= off 0) (>= n 0)
+             (= p (+ base off)) (>= p base) (>= (+ p n) p)
+             (<= (+ p n) (+ base cap))))))
+
+(defthm native-word ((base i64) (cap i64) (off i64))
+  (let ((p (lp_mem_word base cap off)))
+    (or (= p 0) (and (> p 0) (= (logand p 7) 0)
+                     (>= p base) (> (+ p 8) p) (<= (+ p 8) (+ base cap))))))
+
+(defthm native-request ((n i64))
+  (if (< n 0) (= (lp_mem_size n) 0)
+    (and (> (lp_mem_size n) 0) (= (lp_mem_size n) (lp_storage_bytes n)))))

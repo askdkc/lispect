@@ -1,6 +1,7 @@
 /* Exercise the generated allocator itself with a small, observable registry.
    Real Emacs runs independently with its own registry and root scanner. */
 #include <assert.h>
+#include <stddef.h>
 #include <limits.h>
 #include <setjmp.h>
 #include <stdbool.h>
@@ -22,7 +23,7 @@
 #define MALLOC_PROBE(size) ((void) 0)
 #define MEM_NIL NULL
 enum mem_type { MEM_TYPE_NON_LISP, MEM_TYPE_CONS, MEM_TYPE_FLOAT, MEM_TYPE_SPARE };
-struct mem_node { void *start; enum mem_type type; enum lp_owner { LP_ARENA = 1 } owner; };
+struct mem_node { void *start; enum mem_type type; enum lp_owner { LP_ARENA = 1 } owner; struct ablocks *arena; };
 static struct mem_node registry[512];
 static size_t tracked;
 static struct mem_node *mem_find(void *p) {
@@ -30,9 +31,10 @@ static struct mem_node *mem_find(void *p) {
     if (registry[i].start == p) return &registry[i];
   return MEM_NIL;
 }
-static void mem_insert(void *p, void *end, enum mem_type type, enum lp_owner owner) {
+static struct mem_node *mem_insert(void *p, void *end, enum mem_type type, enum lp_owner owner) {
   assert(tracked < 512 && end == (char *)p + BLOCK_BYTES && !mem_find(p));
-  registry[tracked++] = (struct mem_node){p, type, owner};
+  registry[tracked] = (struct mem_node){p, type, owner, NULL};
+  return &registry[tracked++];
 }
 static void mem_delete(struct mem_node *p) {
   assert(p && tracked);
@@ -168,7 +170,60 @@ static void sizes(void) {
   xfree(p);
 }
 
+static uintptr_t handles[2];
+static int released;
+static void release_one(void *p) {
+  assert(!handles[0] && !handles[1]);
+  assert((uintptr_t)p == (uintptr_t)++released);
+}
+static void release_null(void *p) {
+  assert(!handles[0] && !handles[1] && !p);
+  ++released;
+}
+
+static void native_memory(void) {
+  uintptr_t base = rt_lp_os_alloc(64, 1);
+  assert(base && !rt_lp_os_alloc(UINT64_MAX, 0));
+  for (int i = 0; i < 64; i += 8) {
+    assert(!rt_lp_mem_read(base, 64, i));
+    rt_lp_mem_write(base, 64, i, i + 1);
+  }
+  assert(!rt_lp_os_resize(base, UINT64_MAX));
+  assert(rt_lp_mem_read(base, 64, 56) == 57);
+  assert(!rt_lp_mem_word(base, 64, 1));
+  assert(!rt_lp_mem_word(base, 63, 56));
+  assert(!rt_lp_mem_word(INT64_MAX - 7, 8, 0));
+  assert(!rt_lp_mem_span(base, 64, -1, 1));
+  assert(!rt_lp_mem_zero(base, 64, 56, 9));
+  assert(!rt_lp_mem_move(base, 64, 0, base, 64, 57, 8));
+  assert(!rt_lp_mem_move(base, 64, 57, base, 64, 0, 8));
+  assert(rt_lp_mem_read(base, 64, 56) == 57);
+  assert(rt_lp_mem_move(base, 64, 8, base, 64, 0, 56) == base + 8);
+  assert(rt_lp_mem_read(base, 64, 56) == 49);
+  assert(rt_lp_mem_zero(base, 64, 8, 56) == base + 8);
+  assert(rt_lp_mem_read(base, 64, 0) == 1 && !rt_lp_mem_read(base, 64, 8));
+  rt_lp_os_free(base);
+
+  uintptr_t pair = (uintptr_t)handles, fn = (uintptr_t)release_one;
+  handles[0] = handles[1] = 1;
+  assert(!rt_lp_drop_pair(pair, 16, 0, 8, fn, fn));
+  handles[1] = 2;
+  assert(!rt_lp_drop_pair(pair, 15, 0, 8, fn, fn));
+  assert(!rt_lp_drop_pair(pair, 16, 0, 0, fn, fn));
+  assert(!rt_lp_drop_pair(pair, 16, 0, 8, fn, 0));
+  assert(handles[0] == 1 && handles[1] == 2 && !released);
+  assert(rt_lp_drop_pair(pair, 16, 0, 8, fn, fn));
+  assert(rt_lp_drop_pair(pair, 16, 0, 8, fn, fn));
+  assert(released == 2);
+  handles[0] = (uintptr_t)release_null;
+  assert(rt_lp_drop_user(pair, 16, 0, 8));
+  assert(rt_lp_drop_user(pair, 16, 0, 8));
+  assert(released == 3);
+  puts("Native allocation, overlapping moves, word bounds and callback ownership passed");
+}
+
 int main(void) {
+  native_memory();
   check_mark_word(1);
   check_mark_word(-1);
   sizes();
@@ -189,6 +244,12 @@ int main(void) {
       memset(slots[i], i, BLOCK_BYTES);
     }
     assert(tracked == 512 && !lp_available);
+    struct ablock *slot = slots[0];
+    struct ablocks *owner = slot->owner;
+    slot->owner = ((struct ablock *)slots[16])->owner;
+    REJECTS(1, lisp_align_free(slot));
+    assert(tracked == 512 && !lp_available);
+    slot->owner = owner;
     lisp_align_free(slots[0]);
     REJECTS(1, lisp_align_free(slots[0]));
     slots[0] = lisp_align_malloc(BLOCK_BYTES, MEM_TYPE_CONS);

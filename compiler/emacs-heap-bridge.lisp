@@ -50,25 +50,29 @@
 (defun hp-allocate ((defs node) (zero str) (raw str) (tracked str) (record str)) str
   (let ((ops (node "")))
     (hp-test ops "zero" zero)
-    (hp-action ops "clear" "val = calloc (1, storage);")
+    (hp-action ops "clear" "val = (void *) rt_lp_os_alloc (size, 1);")
     (hp-action ops "raw" raw)
     (hp-test ops "failed" "!val")
     (hp-action ops "oom" "memory_full (size);")
     (hp-test ops "tracked" tracked)
     (hp-action ops "register" record)
     (hp-action ops "probe" "MALLOC_PROBE (size);")
-    (cat3 "  void *val;\n  size_t storage = lp_storage_bytes (size);\n" (hp-code defs "heap-allocate" ops) "\n  return val;")))
+    (cat3 "  void *val;\n\n" (hp-code defs "heap-allocate" ops) "\n  return val;")))
 (defun hp-release ((defs node) (managed bool)) str
   (let ((ops (node "")))
     (hp-test ops "owned" "block && !pdumper_object_p (block)")
     (hp-action ops "lookup-block" (if managed "m = mem_find (block); if (m == MEM_NIL || !lp_can_release ((uintptr_t) block, (uintptr_t) m->start, m->owner, LP_MALLOC)) emacs_abort ();" ""))
-    (hp-action ops "release" "free (block);")
+    (hp-action ops "release" "rt_lp_os_free ((uintptr_t) block);")
     (hp-action ops "forget" (if managed "mem_delete (m);" ""))
     (cat (if managed "  struct mem_node *m;\n" "") (hp-code defs "heap-release" ops))))
 (defun hp-allocators ((s str) (defs node)) str
-  (let* ((s (cc-edit-body s "\nxmalloc (size_t size)" (hp-allocate defs "false" "val = malloc (storage);" "false" "")))
-         (s (cc-edit-body s "\nxzalloc (size_t size)" (hp-allocate defs "true" "val = malloc (storage);" "false" "")))
-         (s (cc-edit-body s "\nxrealloc (void *block," (hp-allocate defs "false" "val = realloc (block, storage);" "false" "")))
+  (let* ((s (cc-replace s "void *p = malloc (SPARE_MEMORY);" "void *p = (void *) rt_lp_os_alloc (SPARE_MEMORY, 0);"))
+         (s (cc-replace s "  free (p);" "  rt_lp_os_free ((uintptr_t) p);"))
+         (s (cc-replace s "  free (spare_memory[i]);" "  rt_lp_os_free ((uintptr_t) spare_memory[i]);"))
+         (s (cc-replace s "spare_memory[0] = malloc (SPARE_MEMORY);" "spare_memory[0] = (void *) rt_lp_os_alloc (SPARE_MEMORY, 0);"))
+         (s (cc-edit-body s "\nxmalloc (size_t size)" (hp-allocate defs "false" "val = (void *) rt_lp_os_alloc (size, 0);" "false" "")))
+         (s (cc-edit-body s "\nxzalloc (size_t size)" (hp-allocate defs "true" "val = (void *) rt_lp_os_alloc (size, 0);" "false" "")))
+         (s (cc-edit-body s "\nxrealloc (void *block," (hp-allocate defs "false" "val = (void *) rt_lp_os_resize ((uintptr_t) block, size);" "false" "")))
          (s (cc-edit-body s "\nxfree (void *block)" (hp-release defs false)))
          (s (cc-edit-body s "\nlisp_malloc (size_t nbytes," (cat
 "#if !USE_LSB_TAG || defined GC_MALLOC_CHECK
@@ -76,8 +80,8 @@
 #endif
   static_assert (SIZE_MAX == UINT64_MAX && PTRDIFF_MAX == INT64_MAX);
   size_t size = nbytes;
-" (hp-allocate defs "clearit" "val = malloc (storage);" "true"
-                "mem_insert (val, (char *) val + storage, type, LP_MALLOC);"))))
+" (hp-allocate defs "clearit" "val = (void *) rt_lp_os_alloc (size, 0);" "true"
+                "mem_insert (val, (char *) val + lp_storage_bytes (size), type, LP_MALLOC);"))))
          (s (cc-edit-body s "\nlisp_free (void *block)" (hp-release defs true)))
          (s (cc-replace s "  eassert (0 < len && len <= VECTOR_ELTS_MAX);\n  ptrdiff_t nbytes = header_size + len * word_size;"
              "  ptrdiff_t nbytes = (int64_t) lp_vector_bytes (len, VECTOR_ELTS_MAX, header_size, word_size);
@@ -418,22 +422,14 @@ lp_detach (struct ablocks *arena)
 static void
 lp_new_arena (void)
 {
-  size_t bytes = LP_SLOTS * BLOCK_ALIGN;
-  struct ablocks *arena = malloc (sizeof *arena);
-  if (!arena) memory_full (sizeof *arena);
-  *arena = (struct ablocks) { .slots = aligned_alloc (BLOCK_ALIGN, bytes) };
-  if (!arena->slots)
-    {
-      free (arena);
-      memory_full (bytes);
-    }
-  for (unsigned i = 0; i < LP_SLOTS; ++i)
-    {
-      arena->slots[i].owner = arena;
+  static_assert (BLOCK_ALIGN == 32768 && LP_SLOTS == 16 && sizeof (struct ablocks) == 32);
+  static_assert (offsetof (struct ablock, owner) == 32760 && offsetof (struct ablocks, slots) == 0);
+  struct ablocks *arena = (struct ablocks *) rt_lp_os_arena ();
+  if (!arena) memory_full (LP_SLOTS * BLOCK_ALIGN);
 #if GC_ASAN_POISON_OBJECTS
-      __asan_poison_memory_region (arena->slots[i].payload, BLOCK_BYTES);
+  for (unsigned i = 0; i < LP_SLOTS; ++i)
+    __asan_poison_memory_region (arena->slots[i].payload, BLOCK_BYTES);
 #endif
-    }
   lp_attach (arena);
 }
 ")
@@ -456,7 +452,7 @@ next = lp_claim (arena->occupied, index);")
 #if GC_ASAN_POISON_OBJECTS
 __asan_unpoison_memory_region (val->payload, BLOCK_BYTES);
 #endif
-mem_insert (val, (char *) val + nbytes, type, LP_ARENA);
+mem_insert (val, (char *) val + nbytes, type, LP_ARENA)->arena = arena;
 MALLOC_PROBE (nbytes);")
     (cat3 "static void *
 lisp_align_malloc (size_t nbytes, enum mem_type type)
@@ -481,7 +477,7 @@ __asan_poison_memory_region (slot->payload, BLOCK_BYTES);
     (hp-action ops "drop" "arena->occupied = next;")
     (hp-test ops "empty" "next == 0")
     (hp-action ops "detach" "lp_detach (arena);")
-    (hp-action ops "destroy" "free (arena->slots); free (arena);")
+    (hp-action ops "destroy" "rt_lp_os_retire ((uintptr_t) arena);")
     (cat3 "static void
 lisp_align_free (void *block)
 {
@@ -491,8 +487,9 @@ lisp_align_free (void *block)
       || (entry->type != MEM_TYPE_CONS && entry->type != MEM_TYPE_FLOAT
           && entry->type != MEM_TYPE_SPARE)) emacs_abort ();
   struct ablock *slot = block;
-  struct ablocks *arena = slot->owner;
-  if (!arena) emacs_abort ();
+  struct ablocks *arena = (struct ablocks *) rt_lp_mem_read
+    ((uintptr_t) slot, sizeof *slot, offsetof (struct ablock, owner));
+  if (!arena || arena != entry->arena) emacs_abort ();
   uintptr_t delta = (uintptr_t) slot - (uintptr_t) arena->slots;
   if (delta >= LP_SLOTS * BLOCK_ALIGN || delta % BLOCK_ALIGN) emacs_abort ();
   unsigned index = delta / BLOCK_ALIGN;
@@ -733,10 +730,10 @@ if ((uintptr_t) data < (uintptr_t) b->data
   emacs_abort ();
 ASAN_PREPARE_LIVE_SDATA (data, nbytes);")
     (hp-test ops "clear" "clearit")
-    (hp-action ops "zero" "memset (SDATA_DATA (data), 0, nbytes);")
+    (hp-action ops "zero" "if (!rt_lp_mem_zero ((uintptr_t) data, needed, SDATA_DATA_OFFSET, nbytes)) emacs_abort ();")
     (hp-action ops "commit"
 "ASAN_PREPARE_LIVE_SDATA (data, nbytes);
-data->string = s;
+rt_lp_mem_write ((uintptr_t) data, needed, offsetof (struct sdata, string), (uintptr_t) s);
 b->next_free = (sdata *) ((char *) data + needed + GC_STRING_EXTRA);")
     (cc-edit s "  if (STRING_BYTES_MAX < nbytes)" "  eassert ((uintptr_t) b->next_free"
       (cat3 "  if (nbytes < 0 || nbytes > STRING_BYTES_MAX) string_overflow ();
@@ -757,7 +754,7 @@ if ((uintptr_t) end < (uintptr_t) from || (uintptr_t) end - (uintptr_t) b > SBLO
     (hp-action ops "read-size"
 "uintptr_t left = (uintptr_t) end - (uintptr_t) from;
 if (left < sizeof (sdata)) emacs_abort ();
-owner = from->string;
+owner = (struct Lisp_String *) rt_lp_mem_read ((uintptr_t) from, left, offsetof (struct sdata, string));
 if (owner && owner->u.s.data != SDATA_DATA (from)) emacs_abort ();
 nbytes = owner ? STRING_BYTES (owner) : SDATA_NBYTES (from);
 if (nbytes < 0 || nbytes > LARGE_STRING_BYTES) emacs_abort ();
@@ -781,8 +778,10 @@ if (!lp_extent ((uintptr_t)to - (uintptr_t)tb, extent, SBLOCK_SIZE)) emacs_abort
     (hp-action ops "copy-bytes"
 "if (tb == b && (uintptr_t) to > (uintptr_t) from) emacs_abort ();
 ASAN_PREPARE_LIVE_SDATA (to, nbytes);
-memmove (to, from, extent);")
-    (hp-action ops "relink" "owner->u.s.data = SDATA_DATA (to);")
+if (!rt_lp_mem_move ((uintptr_t) tb, SBLOCK_SIZE, (uintptr_t) to - (uintptr_t) tb,
+                     (uintptr_t) b, (uintptr_t) end - (uintptr_t) b,
+                     (uintptr_t) from - (uintptr_t) b, extent)) emacs_abort ();")
+    (hp-action ops "relink" "rt_lp_mem_write ((uintptr_t) owner, sizeof *owner, offsetof (struct Lisp_String, u.s.data), (uintptr_t) SDATA_DATA (to));")
     (hp-action ops "advance-to" "to = (sdata *) ((char *) to + extent);")
     (hp-action ops "advance-from" "from = (sdata *) ((char *) from + extent);")
     (hp-action ops "advance-block" "b = b->next;")
@@ -818,7 +817,7 @@ memmove (to, from, extent);")
     (hp-test ops "after" "side > 0")
     (hp-action ops "left" "p = p->left;")
     (hp-action ops "right" "p = p->right;")
-    (hp-action ops "create" "x = xmalloc (sizeof *x);\nx->start = start; x->end = end; x->type = type; x->owner = owner;\nx->left = x->right = MEM_NIL; x->parent = parent; x->color = MEM_RED;")
+    (hp-action ops "create" "x = xmalloc (sizeof *x);\nx->start = start; x->end = end; x->type = type; x->owner = owner; x->arena = NULL;\nx->left = x->right = MEM_NIL; x->parent = parent; x->color = MEM_RED;")
     (hp-test ops "below" "!min_heap_address || lo < min_heap_address")
     (hp-action ops "lower" "min_heap_address = lo;")
     (hp-test ops "higher" "hi > max_heap_address")
@@ -848,7 +847,7 @@ memmove (to, from, extent);")
     (hp-action ops "link-right" "y->parent->right = x;")
     (hp-action ops "root" "mem_root = x;")
     (hp-test ops "moved" "y != z")
-    (hp-action ops "move" "z->start = y->start; z->end = y->end; z->type = y->type; z->owner = y->owner;")
+    (hp-action ops "move" "z->start = y->start; z->end = y->end; z->type = y->type; z->owner = y->owner; z->arena = y->arena;")
     (hp-test ops "black" "y->color == MEM_BLACK")
     (hp-action ops "balance" "mem_delete_fixup (x);")
     (hp-action ops "release" "mem_z.parent = NULL; xfree (y);")
@@ -911,7 +910,7 @@ memmove (to, from, extent);")
     (hp-test ops "invalid" "(lo & 7) || hi > INT64_MAX || (!lo && hi)")
     (hp-action ops "reject" "emacs_abort ();")
     (hp-test ops "whole" "lp_extent (lo, 8, hi)")
-    (hp-action ops "read" "__builtin_memcpy (&word, (const void *) lo, sizeof word);")
+    (hp-action ops "read" "word = rt_lp_mem_read (lo, hi - lo, 0);")
     (hp-action ops "mark" "mark_maybe_pointer ((void *) word, false);")
     (hp-action ops "unmask" "ckd_add (&symbol, (intptr_t) word, (intptr_t) lispsym);")
     (hp-action ops "mark-symbol" "mark_maybe_pointer ((void *) symbol, true);")
@@ -970,7 +969,7 @@ memmove (to, from, extent);")
   (let* ((s (cc-replace s "static void *min_heap_address, *max_heap_address;"
                           "static uintptr_t min_heap_address, max_heap_address;"))
          (s (cc-replace s "  enum mem_type type;\n};"
-                          "  enum mem_type type;\n  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR, LP_TABLE } owner;\n};"))
+                          "  enum mem_type type;\n  enum lp_owner { LP_MALLOC, LP_ARENA, LP_VECTOR, LP_TABLE } owner;\n  struct ablocks *arena;\n};"))
          (s (cc-replace s "mem_insert (void *, void *, enum mem_type);"
                           "mem_insert (void *, void *, enum mem_type, enum lp_owner);"))
          (s (cc-replace s "mem_insert (void *start, void *end, enum mem_type type)"
@@ -1168,16 +1167,21 @@ void *index = h->index, *pairs = h->key_and_value, *next = h->next, *hashes = h-
     (hp-test add "vacant" "!finalizer->prev && !finalizer->next")
     (hp-test add "consistent" "element->prev && element->prev->next == element")
     (hp-action add "bad" "emacs_abort ();")
-    (hp-action add "prepare" "finalizer->prev = element->prev; finalizer->next = element;")
-    (hp-action add "publish" "element->prev->next = finalizer; element->prev = finalizer;")
+    (hp-action add "prepare" "if (!rt_lp_set_links ((uintptr_t) finalizer, sizeof *finalizer,
+    offsetof (struct Lisp_Finalizer, prev), offsetof (struct Lisp_Finalizer, next),
+    (uintptr_t) element->prev, (uintptr_t) element)) emacs_abort ();")
+    (hp-action add "publish" "if (!rt_lp_connect ((uintptr_t) element->prev, (uintptr_t) element, sizeof *finalizer,
+    offsetof (struct Lisp_Finalizer, prev), offsetof (struct Lisp_Finalizer, next),
+    (uintptr_t) finalizer)) emacs_abort ();")
     (hp-test drop "linked" "finalizer->prev != NULL")
     (hp-test drop "consistent" "(!finalizer->prev && !finalizer->next)
  || (finalizer->prev && finalizer->next && finalizer->prev->next == finalizer
      && finalizer->next->prev == finalizer)")
     (hp-action drop "bad" "emacs_abort ();")
-    (hp-action drop "splice" "finalizer->prev->next = finalizer->next;
-finalizer->next->prev = finalizer->prev;")
-    (hp-action drop "clear" "finalizer->prev = finalizer->next = NULL;")
+    (hp-action drop "splice" "if (!rt_lp_connect ((uintptr_t) finalizer->prev, (uintptr_t) finalizer->next, sizeof *finalizer,
+    offsetof (struct Lisp_Finalizer, prev), offsetof (struct Lisp_Finalizer, next), 0)) emacs_abort ();")
+    (hp-action drop "clear" "if (!rt_lp_set_links ((uintptr_t) finalizer, sizeof *finalizer,
+    offsetof (struct Lisp_Finalizer, prev), offsetof (struct Lisp_Finalizer, next), 0, 0)) emacs_abort ();")
     (cc-edit-body
       (cc-edit-body s "\nfinalizer_insert (struct Lisp_Finalizer *element," (cat "  lp_check_link (finalizer); lp_check_link (element->prev);\n" (hp-code defs "heap-link" add)))
       "\nunchain_finalizer (struct Lisp_Finalizer *finalizer)" (cat "  lp_check_link (finalizer);
@@ -1193,7 +1197,8 @@ finalizer->next->prev = finalizer->prev;")
     (hp-action ops "bad" "emacs_abort ();")
     (hp-test ops "is-bignum" "kind == PVEC_BIGNUM")
     (hp-action ops "drop-bignum" "if (bytes < sizeof (struct Lisp_Bignum)) emacs_abort ();
-mpz_clear (PSEUDOVEC_STRUCT (vector, Lisp_Bignum)->value);")
+if (!rt_lp_drop_embedded ((uintptr_t) vector, bytes, offsetof (struct Lisp_Bignum, value),
+                          sizeof (mpz_t), (uintptr_t) mpz_clear)) emacs_abort ();")
     (hp-test ops "is-overlay" "kind == PVEC_OVERLAY")
     (hp-action ops "drop-overlay" (cat "if (bytes < sizeof (struct Lisp_Overlay)) emacs_abort ();
 " (hp-resource defs "struct Lisp_Overlay *o = PSEUDOVEC_STRUCT (vector, Lisp_Overlay);
@@ -1206,7 +1211,7 @@ unchain_finalizer (PSEUDOVEC_STRUCT (vector, Lisp_Finalizer));")
 struct font *f = PSEUDOVEC_STRUCT (vector, font);
 if (f->driver) {
   eassert (valid_font_driver (f->driver));
-  f->driver->close_font (f);
+  if (!rt_lp_drop_embedded ((uintptr_t) f, bytes, 0, sizeof *f, (uintptr_t) f->driver->close_font)) emacs_abort ();
 }")
     (hp-test ops "is-thread" "kind == PVEC_THREAD")
     (hp-action ops "drop-thread" "if (bytes < sizeof (struct thread_state)) emacs_abort ();
@@ -1221,23 +1226,41 @@ finalize_one_condvar (PSEUDOVEC_STRUCT (vector, Lisp_CondVar));")
     (hp-action ops "drop-marker" "if (bytes < sizeof (struct Lisp_Marker)) emacs_abort ();
 if (PSEUDOVEC_STRUCT (vector, Lisp_Marker)->buffer) emacs_abort ();")
     (hp-test ops "is-user" "kind == PVEC_USER_PTR")
-    (hp-action ops "drop-user" (cat "if (bytes < sizeof (struct Lisp_User_Ptr)) emacs_abort ();
-" (hp-resource defs "struct Lisp_User_Ptr *u = PSEUDOVEC_STRUCT (vector, Lisp_User_Ptr);
-void (*fn) (void *) = u->finalizer;
-void *payload = u->p;" "fn != NULL" "u->finalizer = NULL; u->p = NULL;" "fn (payload);")))
+    (hp-action ops "drop-user" "if (bytes < sizeof (struct Lisp_User_Ptr)
+    || !rt_lp_drop_user ((uintptr_t) vector, bytes, offsetof (struct Lisp_User_Ptr, finalizer),
+                         offsetof (struct Lisp_User_Ptr, p))) emacs_abort ();")
     (hp-test ops "is-parser" "kind == PVEC_TS_PARSER")
-    (hp-action ops "drop-parser" (cat3 "#ifdef HAVE_TREE_SITTER\n" "if (bytes < sizeof (struct Lisp_TS_Parser)) emacs_abort ();
-treesit_delete_parser (PSEUDOVEC_STRUCT (vector, Lisp_TS_Parser));" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-action ops "drop-parser" "#ifdef HAVE_TREE_SITTER
+if (bytes < sizeof (struct Lisp_TS_Parser)) emacs_abort ();
+struct Lisp_TS_Parser *parser = PSEUDOVEC_STRUCT (vector, Lisp_TS_Parser);
+if (parser->need_to_gc_buffer) {
+  parser->need_to_gc_buffer = false;
+  Fkill_buffer (parser->buffer);
+}
+if (!rt_lp_drop_pair ((uintptr_t) parser, bytes, offsetof (struct Lisp_TS_Parser, tree),
+                      offsetof (struct Lisp_TS_Parser, parser),
+                      (uintptr_t) ts_tree_delete, (uintptr_t) ts_parser_delete)) emacs_abort ();
+#else
+emacs_abort ();
+#endif")
     (hp-test ops "is-query" "kind == PVEC_TS_COMPILED_QUERY")
-    (hp-action ops "drop-query" (cat3 "#ifdef HAVE_TREE_SITTER\n" "if (bytes < sizeof (struct Lisp_TS_Query)) emacs_abort ();
-treesit_delete_query (PSEUDOVEC_STRUCT (vector, Lisp_TS_Query));" "\n#else\nemacs_abort ();\n#endif"))
+    (hp-action ops "drop-query" "#ifdef HAVE_TREE_SITTER
+if (bytes < sizeof (struct Lisp_TS_Query)
+    || !rt_lp_drop_pair ((uintptr_t) vector, bytes, offsetof (struct Lisp_TS_Query, query),
+                         offsetof (struct Lisp_TS_Query, cursor),
+                         (uintptr_t) ts_query_delete, (uintptr_t) ts_query_cursor_delete)) emacs_abort ();
+#else
+emacs_abort ();
+#endif")
     (hp-test ops "is-module" "kind == PVEC_MODULE_FUNCTION")
     (hp-action ops "drop-module" (cat3 "#ifdef HAVE_MODULES\n" "if (bytes < header_size + 8 * word_size) emacs_abort ();
 ATTRIBUTE_MAY_ALIAS struct Lisp_Module_Function *f = (struct Lisp_Module_Function *) vector;
-module_finalize_function (f);" "\n#else\nemacs_abort ();\n#endif"))
+if (!rt_lp_drop_embedded ((uintptr_t) f, bytes, 0, header_size + 8 * word_size,
+                         (uintptr_t) module_finalize_function)) emacs_abort ();" "\n#else\nemacs_abort ();\n#endif"))
     (hp-test ops "is-unit" "kind == PVEC_NATIVE_COMP_UNIT")
     (hp-action ops "drop-unit" (cat3 "#ifdef HAVE_NATIVE_COMP\n" "if (bytes < sizeof (struct Lisp_Native_Comp_Unit)) emacs_abort ();
-unload_comp_unit (PSEUDOVEC_STRUCT (vector, Lisp_Native_Comp_Unit));" "\n#else\nemacs_abort ();\n#endif"))
+if (!rt_lp_drop_embedded ((uintptr_t) vector, bytes, 0, sizeof (struct Lisp_Native_Comp_Unit),
+                         (uintptr_t) unload_comp_unit)) emacs_abort ();" "\n#else\nemacs_abort ();\n#endif"))
     (hp-test ops "is-subr" "kind == PVEC_SUBR")
     (hp-action ops "drop-subr" (cat3 "#ifdef HAVE_NATIVE_COMP\n" (cat "if (bytes < sizeof (struct Lisp_Subr)) emacs_abort ();
 " (hp-resource defs "struct Lisp_Subr *f = PSEUDOVEC_STRUCT (vector, Lisp_Subr);
@@ -1341,3 +1364,37 @@ lp_check_link (struct Lisp_Finalizer *p)
 
 static void
 init_finalizer_list ("))))
+
+; The fixed imports are only visible to the embedded memory module.
+; User-supplied scalar programs never share this instruction table.
+(defun hp-memory-native ((labels i64)) unit
+  (let* ((bindings (node "")) (decls (node "")) (src (hp-memory-source))
+         (defs (read-all src)))
+    (rt-bindings bindings decls (rt-math) "math")
+    (rt-bindings bindings decls
+      (read-all "(malloc 1) (calloc 2) (realloc 2) (free 1) (aligned_alloc 2)
+                 (abort 0) (memmove 3) (memset 3)") "sys")
+    (rt-bindings bindings decls
+      (read-all "(ld 1 \"ldr x0,[x0]\") (st 2 \"str x1,[x0]\")
+                 (drop_one 2 \"blr x1\")") "op")
+    (let ((checked (cat3 (join decls "\n") "\n" src)))
+      (compile-file checked (read-all checked) "check" (compiler-options false)))
+    (each defs (lambda ((d node)) unit
+      (require (and (= (head d) "defun") (begins (get d 1) "lp_")
+                    (= (get d 3) "i64") (<= (size (at d 2)) 8)) "memory ABI")
+      (push! bindings (two (get d 1) (iv-num (size (at d 2))) (node (cat "bl _rt_" (get d 1)))))))
+    (let ((c (rt-context bindings 0)))
+      (move c labels)
+      (print ".text\n.p2align 2")
+      (each defs (lambda ((d node)) unit
+        (print (cat ".private_extern _rt_" (get d 1)))
+        (rt-function c d))))))
+
+(defun hp-memory-header () unit
+  (each (read-all (hp-memory-source)) (lambda ((d node)) unit
+    (let ((params (node "")))
+      (each (at d 2) (lambda ((p node)) unit
+        (require (= (get p 1) "i64") "memory parameter")
+        (put params "uint64_t")))
+      (print (cat4 "extern uint64_t rt_" (get d 1) "("
+        (cat (if (= (size params) 0) "void" (join params ",")) ");")))))))

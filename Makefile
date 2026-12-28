@@ -409,11 +409,14 @@ test-emacs-tools: emacs-module emacs-core
 
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core
-$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
+$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
 	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '(defun hp-source () str "' >> $(ARM_OUT)/core-tool.lisp
 	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-heap.lisp >> $(ARM_OUT)/core-tool.lisp
+	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
+	printf '%s\n' '(defun hp-memory-source () str "' >> $(ARM_OUT)/core-tool.lisp
+	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-memory.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
 	cat compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
@@ -453,6 +456,7 @@ verify-emacs-gap: prepare-emacs-core
 
 verify-emacs-heap: prepare-emacs-core
 	sed -n '/(defun lp_extent /,/(defun lp_min_size /{ /lp_min_size /!p; }' "$(CORE_GEN)/core.lisp" > "$(CORE_GEN)/heap.lisp"
+	sed '/^(defun lp_os_alloc /,$$d' compiler/emacs-memory.lisp >> "$(CORE_GEN)/heap.lisp"
 	cat bench/emacs/core/heap-laws.lisp >> "$(CORE_GEN)/heap.lisp"
 	$(ARM_OUT)/lispect check --safe "$(CORE_GEN)/heap.lisp"
 
@@ -460,13 +464,13 @@ sanitize-emacs-core: test-emacs-core
 	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
 	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/heap-san"
 	"$(CORE_GEN)/heap-san"
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c -o "$(CORE_GEN)/registry-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/registry-san"
 	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	awk '/^  ptrdiff_t capacity = HASH_TABLE_SIZE/ { emit=1 } emit && /^h = h->next_weak;/ { exit } emit { print }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/links-under-test.inc"
 	awk -f bench/emacs/core/registry.awk "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/registry-under-test.inc"
-	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c -o "$(CORE_GEN)/registry-check"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" -o "$(CORE_GEN)/registry-check"
 	"$(CORE_GEN)/registry-check"
 	sed -n '/^lp_mark_run (Lisp_Object /,/^\/\* Traverse and mark objects/{ /^\/\* Traverse and mark objects/!p; }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/mark-under-test.inc"
 	sed -n -e '/^xmalloc (size_t size)/,/^\/\* Like strdup/{ /^\/\* Like strdup/!p; }' \
