@@ -272,8 +272,7 @@ The driver rotates the 12 workloads over nine rounds. Output columns
 are name, calls, elapsed ticks, ticks per second, and checksum. Match
 all checksums before comparing median elapsed seconds per call. The
 two systems run identical code, including the timed dispatch loop.
-The harmonic case uses four calls on both systems due to the expense
-of software floating point. All others use 256. Compilation and the
+All twelve workloads use 256 calls on both systems. Compilation and the
 first invocation are outside the timed interval. This is a local
 optimization suite. Escape analysis can eliminate intermediate data
 structures. These times do not measure general hash table throughput.

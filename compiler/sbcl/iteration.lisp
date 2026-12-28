@@ -20,13 +20,28 @@
   (arm-word f (s64-alu "subs" true 31 3 1))
   (arm-word f (s64-branch 1409286155 (arm-pc f) (+ skip 1) true))
   (arm-patch f skip (s64-branch 1409286144 skip (arm-pc f) true)))
+; Keep the old state live until the last instruction. Address state
+; and induction operands in place instead of copying through scratch.
+(defun ui-operand ((f node) (x node) (r i64)) i64
+  (cond ((= (tag x) "state") 2) ((= (tag x) "index") 3)
+        ((= (tag x) "bound") 1) ((ur-register-tree f x r) r)
+        (else -1)))
+(defun ui-store-state ((f node) (x node)) bool
+  (cond ((and (= (size x) 3) (ci-has " + - * logand logior logxor " (head x)))
+         (let ((a (ui-operand f (at x 1) 4)) (b (ui-operand f (at x 2) 5)))
+           (if (and (>= a 0) (>= b 0))
+             (progn (arm-word f (s64-alu (head x) true 2 a b)) true) false)))
+        ((iv-arity x "fast-rem" 2)
+         (let ((a (ui-operand f (at x 1) 4)))
+           (and (>= a 0) (ui-rem-to f 2 a (pos (at x 2))))))
+        ((ur-register-tree f x 4) (arm-add f 2 4 0) true)
+        (else false)))
 (defun ui-transition ((s node) (deps node) (seed i64) (term node) (limit i64)) node
   (let ((f (ur-leaf-start)))
     (arm-imm f 2 seed)
     (let ((skip (ui-start f)))
-      (if (and (ur-safe-divisors? term) (ur-register-tree f term 4))
+      (if (and (ur-safe-divisors? term) (ui-store-state f term))
         (progn
-          (arm-add f 2 4 0)
           (ui-end f skip)
           (ur-link s deps limit (ur-leaf-end f)))
         (missing)))))
@@ -94,11 +109,11 @@
                   ((= (logand d mask) 0) (iv-bin "logand" a (iv-num mask)))
                   ((<= (dt-hi x) q) (iv-bin "fast-rem" a b))
                   (else (iv-bin "rem" a b))) 0 mask)))
-(defun ui-rem-words ((f node) (r i64) (d i64)) bool
+(defun ui-rem-to ((f node) (dest i64) (r i64) (d i64)) bool
   (arm-imm f 15 (* 2 (+ 1 (/ 9223372036854775807 d))))
   (arm-word f (s64-reg3 2613083136 15 r 15))
   (arm-imm f 16 d)
-  (arm-word f (s64-madd true true r 15 16 r))
+  (arm-word f (s64-madd true true dest 15 16 r))
   true)
 
 ; Eliminate duplicated pure recursive subexpressions. Require both
@@ -215,7 +230,8 @@
   (let* ((binding (ui-single body)) (var (ci-car binding)) (init (ci-first binding 1))
          (build (ci-first body 2)) (read (ci-first body 3)) (names (node "")))
     (if (and (found (ur-variable s names param)) (found (ur-variable s names var)))
-      (cond ((ui-form? body "let" 2) (ui-closure s names param binding build))
+      (cond ((and (ui-form? body "let" 2) (= (tag init) "double")) (ui-double-plan s names param binding build))
+            ((ui-form? body "let" 2) (ui-closure s names param binding build))
             ((not (ui-form? body "let" 3)) (missing))
             ((ui-form? init "make-array" 3) (ui-vector s names param binding build read))
             ((ui-form? init "make-hash-table" 0) (ui-table s names param var build read))
@@ -267,3 +283,67 @@
         (if (and (sr-int idx) (>= (dt-lo idx) 0) (< (dt-hi idx) (pos count)))
           (ui-counters s deps (pos count) (pos seed) (at idx 0) op) (missing)))
       (missing))))
+
+; A positive, bounded binary64 reciprocal progression. The only possible
+; IEEE exception is inexact. Accumulate strictly in source order and
+; use the vacant sign bit to carry the sticky flag back to Lispect.
+(defun ui-double-words ((seed i64) (num i64) (offset i64) (scale i64)) str
+  (let ((f (ur-leaf-start)))
+    (arm-word f 3577431049) ; MRS x9,FPCR
+    (arm-word f 3577431082) ; MRS x10,FPSR
+    (arm-word f 3575333919) ; MSR FPCR,xzr
+    (arm-word f 3575333951) ; MSR FPSR,xzr
+    (arm-imm f 5 seed) (arm-word f 2657550496) ; FMOV d0,x5
+    (arm-imm f 5 num) (arm-word f 2657550497)
+    (arm-imm f 5 scale) (arm-word f 2657550498)
+    (let ((skip (ui-start f)))
+      (arm-add f 4 3 offset)
+      (arm-word f 2657222787) ; SCVTF d3,x4
+      (arm-word f 509810723) ; FDIV d3,d1,d3
+      (arm-word f 509814784) ; FADD d0,d0,d3
+      (ui-end f skip))
+    (arm-word f 509741056) ; FMUL d0,d0,d2
+    (arm-word f 2657484802) ; FMOV x2,d0
+    (arm-word f 3577431077) ; MRS x5,FPSR
+    (arm-word f 2852514882) ; ORR x2,x2,x5,LSL #59
+    (arm-word f 3575333930) ; MSR FPSR,x10
+    (arm-word f 3575333897) ; MSR FPCR,x9
+    (ur-leaf-end f)))
+(defun ui-positive-double? ((x node)) bool
+  (and (= (tag x) "double") (not (cn-special? x)) (not (cn-sign-bit-set x))
+       (let ((e (shr (cn-float-bits x) 52))) (and (>= e 1000) (<= e 1032)))))
+(defun ui-offset ((divisor node) (idx node)) i64
+  (cond ((and (ui-form? divisor "1+" 1) (ci-eql (ci-first divisor 1) idx)) 1)
+        ((and (ui-form? divisor "+" 2) (ci-eql (ci-first divisor 1) idx)
+              (sx-fixnum? (ci-first divisor 2))) (pos (ci-first divisor 2)))
+        (else 0)))
+(defun ui-double-plan ((s node) (names node) (param node) (binding node) (loop-form node)) node
+  (let* ((spec (ci-first loop-form 1)) (ret (ci-first spec 2)) (product (ci-first ret 1))
+         (scale (ci-first product 2)) (step (ci-first loop-form 2)) (term (ci-first step 2))
+         (num (ci-first term 1)) (seed (ci-first binding 1)) (acc (ci-car binding))
+         (offset (ui-offset (ci-first term 2) (ci-car spec))))
+    (if (and (ui-form? ret "truncate" 1) (ui-form? product "*" 2)
+             (ci-eql (ci-first product 1) acc) (sx-fixnum? scale) (> (pos scale) 0) (<= (pos scale) 1000000)
+             (ui-form? step "incf" 2) (ci-eql (ci-first step 1) acc)
+             (ui-form? term "/" 2) (ui-positive-double? num)
+             (or (ui-positive-double? seed) (and (= (tag seed) "double") (not (cn-special? seed)) (= (cn-float-bits seed) 0)))
+             (> offset 0) (<= offset 4095) (found (ui-index s names param loop-form ret)))
+      (let ((deps (read-all "dotimes incf + 1+ / * truncate")))
+        (set-tag! deps "double")
+        (ur-link s deps 1000000
+          (ui-double-words (cn-float-bits seed) (cn-float-bits num) offset
+            (cn-float-bits (one "double" scale)))))
+      (missing))))
+(defun ui-double? ((plan node)) bool (= (get plan 2) "double"))
+(defun ui-double-result ((s node) (bits i64)) node
+  (when (< bits 0) (cn-note-inexact s false "+"))
+  (let ((v (cn-make-float "double" (logand bits 9223372036854775807))))
+    (cn-box-integer-result (cn-unary-integer s v "truncate" true))))
+
+; A value consumed by + cannot expose TRUNCATE's remainder. Decode
+; the positive finite primary directly. The plan bounds it below 2^51.
+(defun ui-primary ((raw i64) (flags node)) i64
+  (when (and (< raw 0) (not (found flags))) (set-tag! flags "inexact"))
+  (let ((exp (- (logand (shr raw 52) 2047) 1023)))
+    (if (< exp 0) 0
+      (shr (logior (shl 1 52) (logand raw 4503599627370495)) (- 52 exp)))))

@@ -10,7 +10,7 @@
     (push! out (one "modular-product" (node "8192 256")))
     (push! out (one "parity-fold" (node "8192 256")))
     (push! out (one "polynomial-step" (node "8192 256")))
-    (push! out (one "harmonic" (node "4096 4")))
+    (push! out (one "harmonic" (node "4096 256")))
     (push! out (one "histogram" (node "4096 256")))
     (push! out (one "dictionary" (node "512 256")))
     (push! out (one "cons-filter" (node "2048 256")))

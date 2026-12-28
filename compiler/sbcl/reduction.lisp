@@ -190,6 +190,8 @@
   (let ((deps (at plan 2)))
     (and (ci-ok s) (sx-fixnum? n) (>= (pos n) 0)
          (<= (pos n) (pos (at plan 1))) (not (found (at s 55)))
+         (or (not (ui-double? plan)) (and (= (cn-rounding-mode s) 0) (not (cn-fast-mode s))
+                                         (= (logand (cn-modes s) 4096) 0)))
          (or (= (size plan) 4) (same-node? compiled (ci-get (at s 1) (ci-key (at plan 4)))))
          (fold (i 0 (size deps)) (ok true)
            (and ok (not (found (ci-get (at s 1) (get deps i))))
@@ -199,7 +201,8 @@
            (<= (ur-cost plan (pos (at args 0))) (pos (at s 8))))
     (progn
       (move (at s 8) (- (pos (at s 8)) (ur-cost plan (pos (at args 0)))))
-      (iv-num (sb-run-i64-raw (at plan 0) (pos (at args 0)))))
+      (let ((raw (sb-run-i64-raw (at plan 0) (pos (at args 0)))))
+        (if (ui-double? plan) (ui-double-result s raw) (iv-num raw))))
     (sx-run-whole s compiled args (ci-nil))))
 
 ; Summation is linear for pure nonnegative fixnum terms. Materialize
@@ -329,6 +332,7 @@
     (if (and (ci-eval-depth-allowed? s) (< (pos (ci-native-depth s)) 96)
              (found cell) (found fn) (found arg) (= (get fn 0) "compiled")
              (> (size (at fn 0)) 3) (= (get (at fn 0) 3) "reduction")
+             (or (= (size site) 4) (not (ui-double? (at (at fn 0) 3))))
              (not (found (ci-local env "f:funcall"))) (not (found (ci-local env "m:funcall")))
              (not (found (ci-local env "m:incf"))) (not (found (ci-local env "f:+")))
              (not (found (ci-local env "m:+"))) (not (found (ci-get (at s 2) "funcall")))
@@ -412,19 +416,22 @@
                            (if (or (< input 0) (> input maximum)) (+ budget 1)
                              (+ spent 2 (ur-cost plan input)))))))
              (failed (if (> charge budget) (node "budget") (missing)))
+             (flags (missing)) (fp (ui-double? plan))
              (sum (fold (i 0 limit) (total (pos (at cell 0)))
                     (if (found failed) total
                       (let ((input (sb-run-i64-raw map-code (logior packed i))))
                         (if (or (< input 0) (> input maximum))
                           (progn (set-tag! failed "range") total)
-                          (let* ((v (sb-run-i64-raw code input)) (next (+ total v)))
+                          (let* ((raw (sb-run-i64-raw code input)) (v (if fp (ui-primary raw flags) raw))
+                                 (next (+ total v)))
                             (when (and (= (< total 0) (< v 0)) (/= (< total 0) (< next 0)))
                               (set-tag! failed "overflow"))
                             next)))))))
         ; No visible stores until every result fits. On guard failure
         ; execute the original native loop from the original environment.
         (if (found failed) false
-          (progn (set-at! cell 0 (sx-integer (iv-num sum)))
+          (progn (when (found flags) (cn-note-inexact s false "+"))
+                 (set-at! cell 0 (sx-integer (iv-num sum)))
                  (move (at s 8) (- (pos (at s 8)) charge)) true)))
       false)))
 
@@ -474,7 +481,7 @@
           ((and (iv-arity x "let" 2) (= (size (at x 1)) 1)) (ur-register-let f x r))
           ((iv-arity x "if" 3) (ur-register-choice f x r))
           ((and (iv-arity x "fast-rem" 2) (ur-register-tree f (at x 1) r))
-           (ui-rem-words f r (pos (at x 2))))
+           (ui-rem-to f r r (pos (at x 2))))
           ((and (= (size x) 3) (ci-has " + - * / rem shl shr logand logior logxor " op)
                 (ur-register-tree f (at x 1) r) (ur-register-tree f (at x 2) (+ r 1)))
            (if (= op "rem")

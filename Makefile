@@ -680,6 +680,7 @@ test-cl-image: cl-image test-cl-heap
 	LISPECT_CL_SMALL_HEAP=1 $(ARM_OUT)/lispect-cl --require-true tests/cl-image/native.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-reductions.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-iteration.cl
+	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/native-double.cl
 	$(ARM_OUT)/lispect-cl --sbcl-source-host --require-true tests/cl-image/arm64-source-host.cl
 	$(ARM_OUT)/lispect-cl --require-true tests/cl-image/reader-circle.cl
 	sh tests/cl-image/reader-case.sh "$(abspath $(ARM_OUT))/lispect-cl"
