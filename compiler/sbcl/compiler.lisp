@@ -380,12 +380,15 @@
          (lib (library)))
     (add (two "signature" params lib) (name-index lib))))
 (defun sx-emit-code-words ((sig node) (text str)) str
+  (sx-emit-unit sig text false))
+(defun sx-emit-unit ((sig node) (text str) (opt bool)) str
   ; Each component gets fresh register state and fixups. The primitive
   ; signatures and the entry lambda list are read-only throughout emission.
-  (let* ((forms (read-all text)) (params (at sig 0))
+  (let* ((forms (read-all text)) (params (if opt (at (read-all "((bound i64))") 0) (at sig 0)))
          (m (add (add (two "arm64" (at sig 1) (node "")) (node "")) (node ""))))
     (put m "0") (put m "1") (push! m (arm-unit)) (push! m (at sig 2))
-    (emit-function m "entry" params (node "node") forms 0 (node ""))
+    (when opt (push! (at m 6) (node (if (ur-safe-divisors? forms) "cl-scalar" "arm64-opt"))))
+    (emit-function m "entry" params (node (if opt "i64" "node")) forms 0 (node ""))
     (arm-link (at m 6))))
 (defun sx-code-words ((text str)) str (sx-emit-code-words (sx-native-signature) text))
 (defun sx-code ((text str)) node (sb-link-raw (sx-code-words text)))
@@ -547,6 +550,7 @@
       ((= op "closure") (sn-closure (at record 0) env))
       ((or (= op "defun") (= op "defmacro"))
        (let ((name (at record 0)) (f (sn-closure (at record 1) env)))
+         (when (= op "defun") (ur-install s f))
          (ci-put (at s (if (= op "defun") 1 2)) (sx-name name) f) name))
       ((or (= op "dotimes") (= op "dolist")) (sn-iterate s env record (dl-primary (at args 0))))
       ((= op "tagbody") (sn-go-regions s env record))
@@ -595,7 +599,9 @@
       (set-at! s 38 prior)
       (sx-finish-call s f env saved started v))))
 (defun sx-run ((s node) (compiled node) (args node)) node
-  (sx-run-whole s compiled args (ci-nil)))
+  (if (and (> (size compiled) 3) (= (get compiled 3) "reduction"))
+    (ur-invoke s compiled args (at compiled 3))
+    (sx-run-whole s compiled args (ci-nil))))
 (defun sx-run-whole ((s node) (compiled node) (args node) (whole node)) node
   (cond ((not (ci-ok s)) (ci-nil))
         ((or (>= (pos (ci-native-depth s)) 96) (not (ci-eval-depth-allowed? s)))
@@ -627,6 +633,7 @@
     ((= (tag form) "deferred-fasl-entry")
      (sx-load-top s (fo-deferred-entry s form) (+ depth 1)))
     ((= (tag form) "install-compiled")
+     (ur-install s (at form 1))
      (ci-put (at s 1) (sx-name (at form 0)) (at form 1)) (at form 0))
     ((= (tag form) "load-component")
      (sn-enter s (at form 0) (missing) (missing) (at s 4)))
@@ -651,6 +658,8 @@
 ; executable memory. A generic function can have several compiled methods.
 (defun sx-collect-components ((s node) (fn node) (out node)) unit
   (cond ((= (tag fn) "compiled")
+         (when (and (> (size fn) 3) (= (get fn 3) "reduction"))
+           (push! out (dl-vector (fp-machine-words (get (at fn 3) 3)))))
          (let ((words (fp-machine-words (get (at fn 1) 3))))
            (if (= (tag words) "words") (push! out (dl-vector words))
              (progn (ci-error s "error" "invalid ARM64 instruction buffer") (progn0)))))
@@ -764,6 +773,8 @@
                 (dl-kind (ci-first x 1) "listp") (= (tag y) "environment"))
          (let* ((name (if (= (size y) 2) (at y 1) (ci-nil)))
                 (f (ce-fn (at y 0) name (ci-cdr x))))
-           (add (two "values" (sx-lambda s f) (ci-nil)) (ci-nil)))
+           (let ((compiled (sx-lambda s f)))
+             (when (ci-ok s) (ur-install s compiled))
+             (add (two "values" compiled (ci-nil)) (ci-nil))))
          (ci-type-error s "COMPILE expects a lambda expression")))
       (else (ci-unsupported s op)))))

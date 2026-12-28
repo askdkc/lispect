@@ -52,6 +52,33 @@
       (invoke d frame 0 (services) (field o 88))
       (leave frame))))
 
+; A compiler-owned scalar entry borrows one i64 argument in its
+; caller's root frame. No dispatch closure, boxed integer or pool.
+(defun p_sb_run_i64 ((d i64) (code i64) (arg i64)) i64
+  (let* ((o (obj code)))
+    (unless (sb_code_ready o) (die (addr "invalid CL scalar component")))
+    (invoke d arg 0 (services) (field o 88)) 0))
+
+; A pure unary component cannot allocate, rebind a function, or cross a
+; safepoint. The caller keeps the component rooted throughout the batch.
+; Validate the mapping once, and call the entry for every operand.
+(defun p_sb_sum_i64 ((d i64) (code i64) (arg i64) (count i64)) i64
+  (let* ((o (obj code)))
+    (unless (sb_code_ready o) (die (addr "invalid CL scalar component")))
+    (let* ((entry (field o 88)) (table (services)) (n (ld count)))
+      ; Peel the tail and amortize the back edge. Each operand still
+      ; executes its compiled entry with the original argument.
+      (let* ((blocks (/ n 4))
+             (subtotal (fold (i 0 blocks) (sum 0)
+                         (let* ((a (progn (invoke d arg 0 table entry) (ld d)))
+                                (b (progn (invoke d arg 0 table entry) (ld d)))
+                                (c (progn (invoke d arg 0 table entry) (ld d)))
+                                (e (progn (invoke d arg 0 table entry) (ld d))))
+                           (+ sum (+ (+ a b) (+ c e)))))))
+        (number_out d (fold (i (* blocks 4) n) (sum subtotal)
+                        (invoke d arg 0 table entry)
+                        (+ sum (ld d))))))))
+
 ; Single-threaded CL image only. Keep the original stack, heap and RX
 ; mappings untouched while one child runs the rest of the invocation.
 (defun sb_retry_worker ((d i64)) i64

@@ -133,7 +133,7 @@
   (let ((v (scalar f ty (if (= n -9223372036854775808) "num(INT64_MIN)" (cat3 "num(" (decimal n) ")")))))
     (when (arm? f) (arm-imm f 9 n) (arm-mem f false 9 (tag v))) v))
 (defun arm-string ((f node) (s str)) node
-  (let ((v (scalar f "str" (c-string s))))
+  (let ((v (scalar f "str" (module-string (at f 0) s))))
     (when (arm? f)
       (let ((n (+ 1 (/ (bytes s) 4))))
         (arm-addr f 0 (tag v))
@@ -145,9 +145,49 @@
             (let ((c (peek s (+ (* 4 i) j))))
               (if (< c 0) word (+ word (shl c (* j 8))))))) 0)
         (progn0))) v))
+; Recheck the lowered tree before letting ARM-END put scalar temporaries
+; on the machine stack. Borrowed string arguments remain rooted by
+; the caller. None of the admitted operations can allocate or reach GC.
+(defun arm-scalar-tree? ((x node)) bool
+  (let ((op (head x)))
+    (cond ((not (group? x)) (and (/= (tag x) "nil") (/= (tag x) "\"")))
+          ((or (= op "let") (= op "let*"))
+           (and (= (size x) 3) (group? (at x 1))
+                (fold (i 0 (size (at x 1))) (ok true)
+                  (let ((b (at (at x 1) i)))
+                    (and ok (= (size b) 2) (arm-scalar-tree? (at b 1)))))
+                (arm-scalar-tree? (at x 2))))
+          ((iv-arity x "fold" 3)
+           (and (= (size (at x 1)) 3) (= (size (at x 2)) 2)
+                (arm-scalar-tree? (at (at x 1) 1)) (arm-scalar-tree? (at (at x 1) 2))
+                (arm-scalar-tree? (at (at x 2) 1)) (arm-scalar-tree? (at x 3))))
+          (else (and (or (scalar-op? op) (= op "/") (= op "rem")
+                         (= op "bytes") (= op "byte-at") (= op "integer") (= op "integer?"))
+                     (fold (i 1 (size x)) (ok true) (and ok (arm-scalar-tree? (at x i)))))))))
+
+(defun arm-scalar-frame? ((f node) (params node) (ret node) (body node) (start i64) (captures node)) bool
+  (and (numeric-type? (tag ret)) (= (size captures) 0)
+       (= (size (at (at f 0) 4)) 0)
+       (fold (i 0 (size params)) (ok true)
+         (let ((type (get (at params i) 1)))
+           (and ok (or (numeric-type? type) (= type "str")))))
+       (fold (i start (size body)) (ok true)
+         (and ok (arm-scalar-tree? (at body i))))))
+(defun arm-scalar-frame-marked? ((f node)) bool
+  (and (> (size f) 5) (= (get f 5) "scalar")))
 (defun arm-clear ((f node) (base i64)) unit
-  (when (arm? f)
-    (arm-add f 0 19 (* base 24)) (arm-imm f 1 (- (pos f) base)) (arm-service f 2)))
+  ; No collection can observe scratch words in a checked leaf.
+  (when (and (arm? f) (not (arm-scalar-frame-marked? f)))
+    (arm-clear-interval f base (if (> (size f) 5) (pos (at f 5)) (pos f)))))
+(defun arm-clear-interval ((f node) (base i64) (end i64)) unit
+  (when (> end base)
+    (if (and (< base 21) (<= (- end base) 2))
+      (progn
+        (fold (i base end) (n 0)
+          (arm-word f (+ 2835349504 (shl (* i 3) 15) (shl 31 10) (shl 19 5) 31))
+          (arm-word f (+ 4177526784 (shl (+ (* i 3) 2) 10) (shl 19 5) 31)) 0)
+        (progn0))
+      (progn (arm-add f 0 19 (* base 24)) (arm-imm f 1 (- end base)) (arm-service f 2)))))
 (defun arm-loop ((f node) (i node) (hi node)) i64
   (when (arm? f)
     (arm-mem f true 9 (tag i)) (arm-mem f true 10 (tag hi))
@@ -173,23 +213,47 @@
         ; Inverse condition code for CSET (CSINC X9,XZR,XZR,cond).
         ((= op "p_eq") 1) ((= op "p_lt") 10) ((= op "p_le") 12)
         ((= op "p_gt") 13) ((= op "p_ge") 11) (else -1)))
+ ; Build one slot map per translation unit, not one scan of every
+; runtime entry for each primitive. Small JIT units use the linear path.
+(defun arm-service-index ((names node)) node
+  (name-index (fold (i 0 (size names)) (rows (node ""))
+                (add rows (one (get names i) (iv-num i))))))
+(defun arm-service-id ((m node) (op str)) i64
+  (if (and (> (size m) 11) (> (size (at m 11)) 0))
+    (let ((slot (named-lookup (at m 11) op))) (if (found slot) (pos (at slot 0)) -1))
+    (let ((names (at (at m 6) 0)))
+      (fold (i 0 (size names)) (k -1) (if (= (get names i) op) i k)))))
+(defun arm-runtime-op ((f node) (dst node) (op str) (args node)) unit
+  (let ((id (arm-service-id (at f 0) op)))
+    (require (>= id 0) (cat "ARM64 missing service " op))
+    (arm-addr f 0 (tag dst))
+    (fold (i 0 (size args)) (n 0) (arm-addr f (+ i 1) (get args i)) 0)
+    (arm-service f id)))
+; SDIV truncates toward zero. Route a zero denominator to the ordinary
+; service so diagnostics and termination match the reference backend.
+(defun arm-divide ((f node) (dst node) (op str) (args node)) unit
+  (arm-mem f true 10 (get args 1))
+  (unless (and (ao-enabled f) (= (get (at (at f 0) 6) 2) "cl-scalar"))
+    (let ((skip (arm-hole f)))
+      (arm-runtime-op f dst op args)
+      (arm-patch f skip (+ 3036676106 (shl (- (arm-pc f) skip) 5)))))
+  (arm-mem f true 9 (get args 0))
+  (arm-word f 2596932907) ; sdiv x11,x9,x10
+  (if (= op "p_rem")
+    (progn (arm-word f 2601166185) (arm-mem f false 9 (tag dst))) ; msub x9,x11,x10,x9
+    (arm-mem f false 11 (tag dst))))
 (defun arm-primitive ((f node) (dst node) (op str) (args node)) unit
   (when (arm? f)
     (let ((ins (arm-alu op)))
-      (if (>= ins 0)
-        (progn
-          (arm-mem f true 9 (get args 0))
-          (when (= (size args) 2) (arm-mem f true 10 (get args 1)))
-          (if (< ins 16)
-            (progn (arm-word f 3943301439) (arm-word f (+ 2594113513 (shl ins 12)))) ; 0xeb0a013f, 0x9a9f07e9
-            (arm-word f ins))
-          (arm-mem f false 9 (tag dst)))
-        (let* ((names (at (at (at f 0) 6) 0))
-               (id (fold (i 0 (size names)) (k -1) (if (= (get names i) op) i k))))
-          (require (>= id 0) (cat "ARM64 missing service " op))
-          (arm-addr f 0 (tag dst))
-          (fold (i 0 (size args)) (n 0) (arm-addr f (+ i 1) (get args i)) 0)
-          (arm-service f id))))))
+      (cond ((>= ins 0)
+             (arm-mem f true 9 (get args 0))
+             (when (= (size args) 2) (arm-mem f true 10 (get args 1)))
+             (if (< ins 16)
+               (progn (arm-word f 3943301439) (arm-word f (+ 2594113513 (shl ins 12))))
+               (arm-word f ins))
+             (arm-mem f false 9 (tag dst)))
+            ((or (= op "p_div") (= op "p_rem")) (arm-divide f dst op args))
+            (else (arm-runtime-op f dst op args))))))
 (defun arm-prim-value ((f node) (ty str) (op str) (args node)) node
   (let ((dst (scalar f ty (cat4 op "(" (join args ",") ")"))))
     (arm-primitive f dst op args) dst))

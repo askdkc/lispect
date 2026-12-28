@@ -966,7 +966,10 @@
     (let* ((words (tag (fp-machine-unpack (at form 3)))) (code (sb-link-raw words)))
       (if (/= (tag code) "machine-code") (ci-error s "file-error" "FASL code link failed")
         (two "install-compiled" (at form 0)
-             (cg-compiled-function (at form 1) (add (two "unit" code (at form 2)) (node "fragments"))))))))
+             ; Retain the validated words for NATIVE-COMPONENTS just as
+             ; FO-FILE-ENTRY does before serialization.
+             (cg-compiled-function (at form 1)
+                (add (add (two "unit" code (at form 2)) (node "fragments")) (node words))))))))
 (defun fo-file-thaw ((s node) (octets node)) node
   (let* ((payload (fo-unseal s octets)) (data (if (ci-ok s) (fo-read-file-payload s payload) (ci-nil))))
     (if (not (ci-ok s)) (ci-nil)

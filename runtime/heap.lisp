@@ -8,16 +8,18 @@
 (defun global ((off i64)) i64 (ld (+ (state) off)))
 (defun save ((off i64) (value i64)) i64 (st (+ (state) off) value))
 (defun item ((p i64) (i i64)) i64 (+ p (* i 24)))
-(defun obj ((v i64)) i64 (field v 8))
-(defun text ((v i64)) i64 (if (= (obj v) 0) (field v 16) (+ (obj v) 96)))
-(defun length_of ((v i64)) i64 (if (= (obj v) 0) (sys_strlen (text v)) (field (obj v) 48)))
+(defun obj ((v i64)) i64 (ld (+ v 8)))
+(defun text ((v i64)) i64
+  (let* ((o (obj v))) (if (= o 0) (field v 16) (+ o 96))))
+(defun length_of ((v i64)) i64
+  (let* ((o (obj v))) (if (= o 0) (sys_strlen (field v 16)) (field o 48))))
 (defun value ((d i64) (n i64) (o i64) (s i64)) i64
   (st d n) (st (+ d 8) o) (st (+ d 16) s) 0)
 (defun number_out ((d i64) (n i64)) i64 (value d n 0 0))
 (defun boolean_out ((d i64) (b bool)) i64 (number_out d (if b 1 0)))
 (defun ref_out ((d i64) (o i64)) i64 (value d 0 o 0))
 (defun literal ((d i64) (s i64)) i64 (value d 0 0 s))
-(defun transfer ((d i64) (a i64)) i64 (value d (ld a) (obj a) (field a 16)))
+(defun transfer ((d i64) (a i64)) i64 (value d (ld a) (ld (+ a 8)) (ld (+ a 16))))
 (defun check_ptr ((p i64)) i64 (when (= p 0) (die (addr "out of memory"))) p)
 (defun storage ((n i64)) i64 (check_ptr (sys_calloc 1 n)))
 
@@ -38,21 +40,34 @@
 (defun shade ((gray i64) (v i64)) i64
   (let* ((o (obj v)))
     (if (or (= o 0) (/= (field o 16) 0)) gray
-      (progn (st (+ o 16) 1) (st (+ o 8) gray) o))))
+      (progn
+        (st (+ o 16) 1)
+        ; Childless strings and nodes are already black.
+        (if (and (= (field o 32) 0) (= (field o 64) 0)) gray
+          (progn (st (+ o 8) gray) o))))))
 (defun scan_values ((gray i64) (p i64) (n i64)) i64
-  (fold (i 0 n) (g gray) (shade g (item p i))))
+  (fold (i 0 n) (g gray)
+    (let* ((o (obj (item p i))))
+      (if (or (= o 0) (/= (field o 16) 0)) g
+        (progn
+          (st (+ o 16) 1)
+          (if (and (= (field o 32) 0) (= (field o 64) 0)) g
+            (progn (st (+ o 8) g) o)))))))
 ; Encode fixed capacity as ~n, including zero. An adjacent allocation
 ; can start exactly one byte past the header of an ordinary node.
 (defun fixed_items ((o i64)) bool (< (field o 40) 0))
 (defun free_object ((o i64)) i64
-  (unless (fixed_items o) (sys_free (field o 80)))
+  (when (and (/= (field o 80) 0) (>= (field o 40) 0)) (sys_free (field o 80)))
   (sys_free o))
 (defun collect () i64
   (let* ((gray (+ (state) 64)) (link (+ (state) 72)))
     (st gray (scan_values 0 (global 0) (global 8)))
     (while (/= (ld gray) 0)
-      (let* ((o (ld gray)) (next (shade (field o 8) (+ o 56))))
-        (st gray (scan_values next (field o 80) (field o 32)))))
+      ; Strings have no children. Conses have only a tail. Do not
+      ; enter a second scanner for either empty region.
+      (let* ((o (ld gray)) (n (field o 32)) (link0 (field o 8))
+             (next (if (= (field o 64) 0) link0 (shade link0 (+ o 56)))))
+        (st gray (if (= n 0) next (scan_values next (field o 80) n)))))
     (st link (+ (state) 24))
     (while (/= (ld (ld link)) 0)
       (let* ((o (ld (ld link))))

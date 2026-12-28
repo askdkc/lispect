@@ -27,7 +27,7 @@
            (o (if reuse old (allocate (+ cap 1)))) (p (+ o 96)))
       (unless reuse (sys_memcpy p (text a) n))
       (sys_memcpy (+ p n) (text b) m) (st8 (+ p len) 0)
-      (st (+ o 48) len) (ref_out d o))))
+      (st (+ o 48) len) (st (+ o 88) 0) (ref_out d o))))
 ; The encoder supplies 256 immutable descriptors indexed by unsigned
 ; bytes. Each input contributes at most 255 bytes. Size before allocating
 ; so even a dense substitution needs only one managed output object.
@@ -60,14 +60,21 @@
 (defun p_streq ((d i64) (a i64) (b i64)) i64 (boolean_out d (equal_text (text a) (text b))))
 ; Keep the magnitude negative so INT64_MIN fits throughout.
 (defun digits ((p i64) (n i64)) i64
-  (let* ((q (if (<= n -10) (digits p (/ n 10)) p)))
-    (st8 q (- 48 (rem n 10))) (+ q 1)))
+  (if (> n -10) (progn (st8 p (- 48 n)) (+ p 1))
+    (let* ((q (if (<= n -100) (digits p (/ n 100)) p))
+           (last (rem n 100)))
+      (st8 q (- 48 (/ last 10)))
+      (st8 (+ q 1) (- 48 (rem last 10))) (+ q 2))))
 (defun format_int ((p i64) (n i64)) i64
   (when (< n 0) (st8 p 45))
   (let* ((end (if (< n 0) (digits (+ p 1) n) (digits p (- 0 n)))))
     (st8 end 0) (- end p)))
 (defun decimal_out ((d i64) (n i64)) i64
-  (let* ((o (allocate 24))) (st (+ o 48) (format_int (+ o 96) n)) (ref_out d o)))
+  ; The immutable string payload is canonical. Keep the original
+  ; integer in the unused numeric word of its header label (not a root).
+  (let* ((o (allocate 24)))
+    (st (+ o 48) (format_int (+ o 96) n))
+    (st (+ o 56) n) (st (+ o 88) 1) (ref_out d o)))
 (defun p_decimal ((d i64) (v i64)) i64 (decimal_out d (ld v)))
 (defun digit ((b i64)) bool (and (>= b 48) (<= b 57)))
 ; A single-threaded parse keeps its end pointer and result in slots 128/136.
@@ -79,8 +86,13 @@
         (and (= (ld32 err) 0) (= (ld8 (global 128)) 0))))))
 (defun integer_out ((d i64) (p i64)) i64
   (unless (parse_int p) (die (addr "expected i64"))) (number_out d (global 136)))
-(defun p_numeric ((d i64) (v i64)) i64 (boolean_out d (parse_int (text v))))
-(defun p_integer ((d i64) (v i64)) i64 (integer_out d (text v)))
+(defun decimal_cached ((o i64)) bool
+  (and (/= o 0) (= (field o 88) 1)))
+(defun p_numeric ((d i64) (v i64)) i64
+  (boolean_out d (or (decimal_cached (obj v)) (parse_int (text v)))))
+(defun p_integer ((d i64) (v i64)) i64
+  (let* ((o (obj v)))
+    (if (decimal_cached o) (number_out d (field o 56)) (integer_out d (text v)))))
 (defun p_div ((d i64) (a i64) (b i64)) i64
   (when (= (ld b) 0) (die (addr "division by zero"))) (number_out d (/ (ld a) (ld b))))
 (defun p_rem ((d i64) (a i64) (b i64)) i64

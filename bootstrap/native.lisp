@@ -106,12 +106,30 @@
   (let* ((op (head x)) (fn (named-lookup (at c 1) op)) (n (- (size x) 1)))
     (require (found fn) (cat "unsupported runtime operation " op))
     (require (and (<= n 8) (= n (integer (get fn 0)))) (cat "runtime arity: " op))
-    (fold (i 0 n) (k 0)
-      (rt-expr c env (at x (+ 1 i)) (+ s i))
-      (when (> n 1) (rt-save c (+ s i))) 0)
-    (when (> n 1)
-      (fold (i 0 n) (k 0) (rt-out c (cat3 "ldr x" (decimal i) (rt-slot c (+ s i)))) 0)
-      (progn0))
+    ; Simple arguments already reside in immutable stack slots. Load
+    ; straight into ABI registers only when no operand can clobber them.
+    (if (and (> n 1)
+             (fold (i 1 (+ n 1)) (ok true)
+               (let ((arg (at x i)))
+                 (and ok (not (group? arg)) (/= (tag arg) "\"")
+                      (or (and (integer? (tag arg)) (>= (pos arg) 0) (< (pos arg) 65536))
+                          (and (not (integer? (tag arg))) (/= (tag arg) "true") (/= (tag arg) "false")
+                               (found (lookup env (tag arg)))))))))
+      (progn
+        (fold (i 0 n) (k 0)
+          (let ((arg (at x (+ 1 i))))
+            (rt-out c (if (integer? (tag arg))
+                          (cat4 "movz x" (decimal i) ",#" (decimal (pos arg)))
+                          (cat3 "ldr x" (decimal i) (get (lookup env (tag arg)) 0))))) 0)
+        (progn0))
+      (progn
+        (fold (i 0 n) (k 0)
+          (rt-expr c env (at x (+ 1 i)) (+ s i))
+          (when (> n 1) (rt-save c (+ s i))) 0)
+        (when (> n 1)
+          (fold (i 0 n) (k 0) (rt-out c (cat3 "ldr x" (decimal i) (rt-slot c (+ s i)))) 0)
+          (progn0))
+        (progn0)))
     (rt-out c (get fn 1))))
 (defun rt-expr ((c node) (env node) (x node) (s i64)) unit
   (let* ((op (head x)) (a (tag x)) (end (rt-label c)))
@@ -236,18 +254,94 @@
               (not (group? (at d 7))) (= (get d 7) "0")))))
 ; The same verified leaf bodies can be emitted at a call site once
 ; RT-CALL has evaluated every argument in order into x0..x3.
+(defun rt-offset-load ((d node)) str
+  (let* ((params (at d 2)) (x (at d 4)) (address (at x 1)))
+    (if (and (iv-arity address "+" 2) (= (get address 1) (head (at params 0)))
+             (not (group? (at address 1))) (integer? (get address 2))
+             (>= (pos (at address 2)) 0) (< (pos (at address 2)) 32768)
+             (= (rem (pos (at address 2)) 8) 0))
+      (cat3 "ldr x0,[x0,#" (decimal (pos (at address 2))) "]") "")))
 (defun rt-leaf-code ((d node)) str
-  (cond ((rt-indexed-load? d) "ldr x0,[x0,x1]")
+  (cond ((and (= (size (at d 2)) 0) (= (size d) 5) (= (get d 3) "i64")
+              (integer? (get d 4)) (<= 0 (pos (at d 4))) (< (pos (at d 4)) 65536))
+         (cat "movz x0,#" (decimal (pos (at d 4)))))
+        ((rt-indexed-load? d) "ldr x0,[x0,x1]")
+        ((and (= (size d) 5) (= (size (at d 2)) 1) (= (get (at (at d 2) 0) 1) "i64")
+              (= (get d 3) "i64") (iv-arity (at d 4) "ld" 1)
+              (not (rt-state-load? d))) (rt-offset-load d))
         ((rt-state-load? d) "adrp x1,_state@PAGE\nadd x1,x1,_state@PAGEOFF\nldr x0,[x1,x0]")
         ((rt-state-store? d) "adrp x2,_state@PAGE\nadd x2,x2,_state@PAGEOFF\nadd x0,x2,x0\nstr x1,[x0]")
         ((rt-triple-store? d) "str x1,[x0]\nstr x2,[x0,#8]\nstr x3,[x0,#16]\nmov x0,#0")
         ((and (= (get d 1) "item") (= (repl-text d) "(defun item ((p i64) (i i64)) i64 (+ p (* i 24)))"))
          "add x1,x1,x1,lsl #1\nadd x0,x0,x1,lsl #3")
         (else "")))
+; Only fold a wrapper if the callee is the checked three-word writer.
+; Transfer loads the entire source before writing a potentially
+; overlapping destination, preserving the evaluation order of VALUE.
+(defun rt-value-wrapper ((d node)) str
+  (let ((body (repl-text d)))
+    (cond ((= body "(defun transfer ((d i64) (a i64)) i64 (value d (ld a) (ld (+ a 8)) (ld (+ a 16))))")
+           "ldp x2,x3,[x1]\nldr x4,[x1,#16]\nstp x2,x3,[x0]\nstr x4,[x0,#16]\nmov x0,#0")
+          ((= body "(defun number_out ((d i64) (n i64)) i64 (value d n 0 0))")
+           "stp x1,xzr,[x0]\nstr xzr,[x0,#16]\nmov x0,#0")
+          ((= body "(defun ref_out ((d i64) (o i64)) i64 (value d 0 o 0))")
+           "stp xzr,x1,[x0]\nstr xzr,[x0,#16]\nmov x0,#0")
+          ((= body "(defun literal ((d i64) (s i64)) i64 (value d 0 0 s))")
+           "stp xzr,xzr,[x0]\nstr x1,[x0,#16]\nmov x0,#0")
+          (else ""))))
+; The caller may observe SAVE's returned address. Preserve both the
+; depth decrement and the signed byte-to-slot conversion, in order.
+(defun rt-leave-code () str
+  "adrp x1,_state@PAGE\nadd x1,x1,_state@PAGEOFF\nldr x2,[x1,#16]\nsub x2,x2,#1\nstr x2,[x1,#16]\nldr x2,[x1]\nsub x2,x0,x2\nmov x3,#24\nsdiv x2,x2,x3\nadd x0,x1,#8\nstr x2,[x0]")
+(defun rt-clear? ((d node)) bool
+  (and (= (get d 1) "clear")
+       (= (repl-text d) "(defun clear ((p i64) (n i64)) i64 (sys_memset p 0 (* 24 n)))")))
+; Only use the compact entry with the checked frame layout and the
+; actual depth limit from this runtime. On failure x0 is unchanged,
+; so the ordinary body signals the original error before any store.
+(defun rt-entry-limit ((defs node) (access i64)) i64
+  (let ((limit (iv-num 0)))
+    (let ((mask (fold (i 0 (size defs)) (bits access)
+                  (let ((d (at defs i)))
+                    (cond ((rt-clear? d) (logior bits 4))
+                          ((and (= (get d 1) "item")
+                                (= (repl-text d) "(defun item ((p i64) (i i64)) i64 (+ p (* i 24)))"))
+                           (logior bits 8))
+                          ((and (= (get d 1) "call_depth_limit") (= (size d) 5)
+                                (= (size (at d 2)) 0) (integer? (get d 4)))
+                           (move limit (pos (at d 4))) bits)
+                          (else bits))))))
+      (if (and (= mask 15) (> (pos limit) 0) (< (pos limit) 65536)) (pos limit) 0))))
+(defun rt-frame-entry ((d node) (limit i64)) unit
+  (when (and (> limit 0) (= (get d 1) "enter")
+             (= (repl-text d) "(defun enter ((n i64)) i64 (let* ((top (global 8)) (p (item (global 0) top))) (when (>= (global 16) (call_depth_limit)) (die (addr \"E_LIMIT: call depth exceeded\"))) (when (or (< n 0) (> n (- 1048576 top))) (die (addr \"root stack exhausted\"))) (save 16 (+ (global 16) 1)) (save 8 (+ top n)) (clear p n) p))"))
+    (print (cat3 "adrp x1,_state@PAGE
+add x1,x1,_state@PAGEOFF
+ldp x2,x3,[x1,#8]
+movz x4,#" (decimal limit) "
+cmp x3,x4
+b.hs Lrt_entry_slow
+mov x4,#1048576
+subs x4,x4,x2
+b.lo Lrt_entry_slow
+cmp x0,x4
+b.hi Lrt_entry_slow
+ldr x4,[x1]
+add x5,x2,x0
+add x3,x3,#1
+stp x5,x3,[x1,#8]
+add x2,x2,x2,lsl #1
+mov x1,x0
+add x0,x4,x2,lsl #3
+b _rt_clear
+Lrt_entry_slow:"))))
 (defun rt-function ((c node) (d node)) unit
-  (let ((code (rt-leaf-code d)))
-    (if (= code "") (rt-stack-function c d)
-      (print (cat4 "_rt_" (get d 1) ":\n" (cat code "\nret"))))))
+  (let ((code (get (named-lookup (at c 1) (get d 1)) 1)))
+    (cond ((rt-clear? d)
+           ; Tail-call memset with 3*8 bytes per V. Its return is p.
+           (print "_rt_clear:\nadd x2,x1,x1,lsl #1\nlsl x2,x2,#3\nmov x1,#0\nb _memset"))
+          ((begins code "bl _rt_") (rt-stack-function c d))
+          (else (print (cat4 "_rt_" (get d 1) ":\n" (cat code "\nret")))))))
 (defun rt-stack-function ((c node) (d node)) unit
   (let* ((ps (at d 2)) (env (node "")) (body (node "")))
     (set-at! c 0 (share body)) (move (at c 2) 0)
@@ -258,6 +352,7 @@
     (let ((frame (logand (+ 15 (* 8 (pos (at c 2)))) -16)))
       (require (< frame 4096) "runtime frame too large")
       (print (cat3 "_rt_" (get d 1) ":"))
+      (rt-frame-entry d (pos (at c 3)))
       (print "stp x29,x30,[sp,#-16]!\nmov x29,sp")
       (print (cat "sub sp,sp,#" (decimal frame)))
       (print (join body "\n"))
@@ -267,7 +362,14 @@
     (fold (i 1 (argc)) (k 0) (put files (read-file (arg i))) 0)
     (join files "\n")))
 (defun rt-assembly () unit
-  (let* ((table (node "")) (decls (node "")) (src (rt-source)) (defs (read-all src)))
+  (let* ((table (node "")) (decls (node "")) (src (rt-source)) (defs (read-all src))
+         (state-access (fold (i 0 (size defs)) (bits 0)
+                         (let ((d (at defs i)))
+                           (cond ((and (= (get d 1) "global") (rt-state-load? d)) (logior bits 1))
+                                 ((and (= (get d 1) "save") (rt-state-store? d)) (logior bits 2))
+                                 (else bits)))))
+         (writer (fold (i 0 (size defs)) (ok false)
+                   (let ((d (at defs i))) (or ok (and (= (get d 1) "value") (rt-triple-store? d)))))))
     (rt-bindings table decls (rt-imports) "sys")
     (rt-bindings table decls (rt-ops) "op")
     (rt-bindings table decls (rt-math) "math")
@@ -282,11 +384,17 @@
         (require (or (= (get d 3) "i64") (= (get d 3) "bool")) name)
         (each (at d 2) (lambda ((param node)) unit
           (require (or (= (get param 1) "i64") (= (get param 1) "bool")) name)))
-        (let ((code (rt-leaf-code d)))
+        (let ((code (cond ((and writer (= (size d) 5) (= (head (at d 4)) "value"))
+                           (rt-value-wrapper d))
+                          ((and (= state-access 3) (= name "leave")
+                                (= (repl-text d) "(defun leave ((p i64)) i64 (save 16 (- (global 16) 1)) (save 8 (/ (- p (global 0)) 24)))"))
+                           (rt-leave-code))
+                          (else (rt-leaf-code d)))))
           (push! table (two name (node (decimal (size (at d 2)))) (node (if (= code "") (cat "bl _rt_" name) code))))))))
     (let ((checked (cat3 (join decls "\n") "\n" src)))
       (compile-file checked (read-all checked) "check" (compiler-options false)))
-    (let ((c (add (two "0" (node "") (name-index table)) (node "0"))))
+    (let ((c (add (add (two "0" (node "") (name-index table)) (node "0"))
+                  (iv-num (rt-entry-limit defs state-access)))))
       (print ".text\n.p2align 2\n.globl _main\n_main:\nb _rt_start")
       (each defs (lambda ((d node)) unit (rt-function c d)))
       (print ".zerofill __DATA,__bss,_state,256,4\n.section __DATA_CONST,__const\n.p2align 3\n_services:")

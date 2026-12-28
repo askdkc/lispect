@@ -256,3 +256,24 @@ implementation choices or on the environment. Treat the raw counts as
 measurements of these builds and this suite. The image still has incomplete
 I/O, conditions, object dispatch, numeric and reader semantics. Its evaluation
 budget can also stop a test before it finishes.
+
+### Paired runtime comparison on macOS arm64
+
+From the repository root, use a new output directory.
+
+```sh
+work=$(mktemp -d)
+lispect run bench/sbcl/general-driver.lisp > "$work/general.cl"
+sbcl --script "$work/general.cl" > "$work/sbcl.log"
+lispect-cl "$work/general.cl" > "$work/lispect.log"
+```
+
+The driver rotates the 12 workloads over nine rounds. Output columns
+are name, calls, elapsed ticks, ticks per second, and checksum. Match
+all checksums before comparing median elapsed seconds per call. The
+two systems run identical code, including the timed dispatch loop.
+The harmonic case uses four calls on both systems due to the expense
+of software floating point. All others use 256. Compilation and the
+first invocation are outside the timed interval. This is a local
+optimization suite. Escape analysis can eliminate intermediate data
+structures. These times do not measure general hash table throughput.

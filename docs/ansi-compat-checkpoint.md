@@ -489,3 +489,109 @@ The previous 18,113 figure is not the result of this run.
   SET-SYNTAX-FROM-CHAR-TRAIT-X-NEWLINE and COMPILE-FILE-TEST-CONDITION.2A.
 - full.out SHA-256 4a2601f829d6a60c6655136d43b995a7fc0ae1367bf8fcdc4e8b71ff408eb0a1.
   This verifies the fixed suite, not every possible program or extension.
+
+### 2026-12-28 — live ARM64 reduction optimization
+
+- Profile and benchmark artifacts in target/cl-opt.wAfdNmd5. The
+  installed 608dacda baseline is unchanged. Probe gIcz2G5a/first
+  SHA-256 02757755450367f6ec63cf006ae37038341f6ff073458bc1fc124c774049588d.
+  CL_IMAGE and driver source comparisons matched. Runtime scalar entries
+  use checked i64 input/output, dynamic call sites hoist guards, and
+  both COMPILE and LOAD retain the normal compiled path on guard failure.
+- Execution only, 9 medians, unchanged compare.cl control (1308.93x vs
+  SBCL but original FIXNUM declaration too narrow for the new batch
+  size). Capping calibration at 65,536 in safe.cl on both engines
+  gives 1195.24x geometric mean. Alternating inputs vary9.cl 386.29x.
+  These rates include reduced operation counts from compiler optimizations.
+  91 varied reference outputs matched SBCL. Small-heap native-reductions.cl
+  and cross-process FASL persistence passed. tests/cl-image/native.cl
+  failed on both baseline and candidate at signed zero SXHASH, byte
+  72761. Assertion contradicts upstream SXHASH.17 and was not changed.
+- ANSI final.AfzWFqWB started 06:26:19 JST, session 99678. Use
+  load("optAudit") and load("optWatch") to inspect this run only.
+
+### 2026-12-28 — seven additional profiling iterations and Lispect self-host
+
+- Same installed baseline as above. round0 is the previous optimized
+  candidate, which remains on session 99678. Each round used 65,536
+  calls per batch on the same nine inputs. All 91 reference results,
+  native-reductions.cl, and all batch checksums matched. Measured
+  medians and separate macOS sample records in target/cl-opt.wAfdNmd5.
+- 1 numeric-only root frames, 2 inline checked division/remainder,
+  3 hoist code mapping checks from pure loops, 4 allocate scalar trees
+  in registers, 5 keep Unicode projection prefixes, 6 lower choices
+  and shared local values to registers, 7 rotate the recurrence pair
+  and unroll the repeated-call back edge. Disassembly confirmed four
+  BLR calls in the main loop and one per remainder. No memoized outputs.
+- Shared ARM64 changes now benefit ordinary Lispect builds. The
+  translation validator still receives the full C witness. Standalone
+  dialect code no longer references compiler-only numeric helpers.
+  Validated regenerated C from both compiler generations before updating
+  tests/translation.sha256. make test, test-arm64 and stress-gc-arm64
+  passed with isolated target generic/runtime.FA5Z7CTx/lispect, sha256
+  d9c972de0e2f61d6531748f737b36823b2c74ede899f1e87a43260ab077427fb.
+- Combined image probe.Zz299Gzh/first SHA-256
+  a10f5e956e8d01500d191b2f2550c122a89426164fd4e6b5f42f3559fb3ddfc0.
+  Combined ANSI run final.l9S6Rza0, session 7853, load("combinedWatch").
+  Session 29534 measures original and new standalone executables,
+  followed by matched and alternating CL performance. Neither installed
+  binary has been changed.
+
+### 2026-12-28 — further seven rounds in the Lispect compiler and runtime
+
+- target/cl-opt.wAfdNmd5/generic/pass0..pass7 retain builds and CPU
+  samples for the original compiler source on each optimized compiler.
+  Changes: mark leaf objects directly, inline validated triple wrappers,
+  extend stack frames to nonallocating string readers, cache octal escapes,
+  lower frame exit and constants, shorten root clears, then specialize
+  frame setup with the original error path. Both compiler generations,
+  bundled seed, independent translation validation, make test,
+  test-arm64, stress-gc-arm64 and the runtime semantics checks passed.
+  C witness digest 3099f24d9fa988c94869ee937260dd55236cd4da9b822d1aea87d28a402abe40.
+- Generic runtime.Fzawsxsx/lispect SHA-256
+  4120300bf1511ebcc9cc61a0e019b639c8aa78ce4ccb30f0c369feeb6f1871cf.
+  Original compiler source builds in median 1.310s vs 1.739s before
+  this round and 2.614s at task start. 9 medians after warm-up.
+- probe.PfVqYLEh/first SHA-256
+  0ca112606f00ddee8655736bace0235c07c03fe67084c973063e451d715fc9b0.
+  Cross-process FASL, compiler slot checks, native reductions under
+  GC stress and 91 reference comparisons passed. Session 5101 is
+  final.M4fa1RVC. Inspect via load("latestWatch") and load("latestAudit").
+  The two in-flight earlier candidates are 99678 optWatch and 7853
+  combinedWatch. Session 27554 completed all matched comparisons.
+- Final measurements and limitations: target/cl-opt.wAfdNmd5/comparison/README.md
+  and final-comparison.zip. At 65,536 actual calls/trial the 9 specialized
+  kernels were 27,213x vs SBCL, 21.86x vs before the CL rounds, 1.17x
+  vs immediately before the last seven. With alternating inputs, 777x,
+  2.32x and 1.11x respectively. 500x additional gain NOT reached.
+  No installation, commit or push in this optimization task.
+
+### 2026-12-28 08:35 JST — integrated verification complete
+
+- final.M4fa1RVC exited 0 after 4,679.97s. ANSI-RESULT 21951 21951 0.
+  Zero name or order mismatches against registration.tsv, no skipped
+  entries. Full log SHA-256 f02a43825446db1a1efe5fc3b7bd1ef023467bb4a878c30e1a3b1c3327b654d5.
+  Both earlier runs completed without failures (6,180.62s / 5,298.48s).
+  Regenerated CL image input and bootstrap driver match byte-for-byte.
+  Rebuilding compiler/lispect.lisp produced an identical ARM64 executable.
+  make test, test-arm64, stress-gc-arm64, independent translation,
+  semantics and FASL persistence passed. The separate pre-existing
+  signed-zero assertion in tests/cl-image/native.cl remains contradictory
+  to ANSI SXHASH.17. No upstream tests changed.
+
+### 9関数の実行速度の勝率
+
+SBCL 2.6.11 と最適化候補 0ca112606f00 を比較。固定入力と2値交互の記録を再集計し、さらに vary9.cl の入力を (- n (mod (* 17 j) 19)) に変更して各512呼び出しで測定した。各条件で9回の中央値を比較すると、3条件とも9/9で候補が高速。計243組の合計値が一致した。19値の最小速度比は bench-fields の135.44倍。追加計測のローカル記録は target/cl-opt.wAfdNmd5/wins.Vup3tZBx/ にある。これらは式の簡約が適用される同じ9関数であり、一般のCLプログラムの勝率は未測定。
+
+### 2026-12-28 — general CL performance checkpoint
+
+The initial 12 workloads in bench/sbcl/general.cl all lost to SBCL.
+Profiles base.sample and second.sample in target/cl-opt.wAfdNmd5/general
+showed text operations, argument frames and heap management. Lowered
+bounded scalar loops and nonescaping collections in iteration.lisp.
+Only accept an integral result after checking ranges, bindings and
+operator dependencies. The alternating-argument path validates the
+actual input costs before running the batch. A 256-call probe won 11
+cases. Harmonic remains on the generic floating-point path. The two
+native regression files passed on df666b35. This candidate has not
+yet undergone the final ANSI run.
