@@ -30,3 +30,26 @@
       (prin1 (list lc (calendar-mayan-long-count-to-string lc)
                    (calendar-mayan-long-count-to-absolute lc)
                    (calendar-french-leap-year-p (1+ i)))) (terpri))))
+
+;; Exercise argument collection, a prefix-sensitive mode command, and
+;; prompts containing characters outside Unicode.
+(require 'dired)
+(require 'ethio-util)
+(dolist (name '(cl-list* dired-next-line ethio-input-special-character))
+  (when (fboundp 'lispect--fn)
+    (cl-assert (subr-native-elisp-p (symbol-function name))))
+  (prin1 (list name (func-arity name) (command-modes name)
+               (string-to-list (or (cadr (interactive-form name)) ""))))
+  (terpri))
+(dolist (args '((x) (x y) (1 2 3 4 (5 6)) (1 2 3 4 5 6 7 8 9 10)))
+  (prin1 (apply #'cl-list* args))
+  (terpri))
+(with-temp-buffer
+  (insert "a\nb\nc\nd\n")
+  (goto-char (point-min))
+  (let ((current-prefix-arg 2) (dired-movement-style nil))
+    (call-interactively 'dired-next-line))
+  (prin1 (line-number-at-pos)) (terpri))
+(with-temp-buffer
+  (dotimes (n 5) (ethio-input-special-character (+ ?1 n)))
+  (prin1 (string-to-list (buffer-string))) (terpri))

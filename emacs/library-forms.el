@@ -18,6 +18,31 @@
            (or (multibyte-string-p x) (string-match-p "\\`[[:ascii:]]*\\'" x)))
       (and (consp x) (proper-list-p x) (seq-every-p #'lispect-literal-p x))))
 
+(defun lispect-arguments-p (args env)
+  ;; The compiler uses the MANY calling convention for rest arguments.
+  ;; Fixed-arity native subrs have at most eight positional arguments.
+  (and (proper-list-p args)
+       (let ((rest (memq '&rest args)))
+         (and (if rest (= (length rest) 2)
+                (<= (- (length args) (if (memq '&optional args) 1 0)) 8))
+              (seq-every-p (lambda (s) (or (memq s '(&optional &rest))
+                                           (lispect-binding-p s env))) args)))))
+
+(defun lispect-signature (fn)
+  ;; Preserve the command modes as well as the interactive prompt. An
+  ;; evaluated spec may contain a closure or bytecode and needs its own
+  ;; lowering, so only copy constant interactive specifications here.
+  (let ((spec (interactive-form fn)) (modes (command-modes fn)))
+    (when (and (or (null spec)
+                   (and (eq (car spec) 'interactive)
+                        (or (null (cadr spec))
+                            (and (stringp (cadr spec)) (lispect-literal-p (cadr spec))))))
+               (proper-list-p modes) (seq-every-p #'lispect-name-p modes))
+      (list (func-arity fn) spec modes))))
+
+(defun lispect-command-form (signature)
+  (append (nth 1 signature) (nth 2 signature)))
+
 (defun lispect-expr-p (x env)
   (let ((check (lambda (e) (lispect-expr-p e env))))
     (cond
@@ -35,11 +60,18 @@
                      (lispect-binding-p (car b) env) (funcall check (cadr b)))))
             (cadr x))
            (seq-every-p check (cddr x))))
+     ((eq (car x) 'setq)
+      (let ((pairs (cdr x)))
+        (while (and (consp (cdr pairs))
+                    (lispect-name-p (car pairs)) (not (memq (car pairs) '(t nil)))
+                    (funcall check (cadr pairs)))
+          (setq pairs (cddr pairs)))
+        (null pairs)))
      ((eq (car x) 'cond)
       (seq-every-p (lambda (branch)
                      (and (consp branch) (proper-list-p branch)
                           (seq-every-p check branch))) (cdr x)))
-     ((or (memq (car x) '(if and or progn prog1))
+     ((or (memq (car x) '(if and or progn prog1 while save-excursion save-current-buffer save-restriction))
           (and (lispect-name-p (car x))
                (fboundp (car x)) (not (macrop (car x)))
                (not (special-form-p (car x)))

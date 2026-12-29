@@ -17,7 +17,7 @@ def audit_libraries(build, contents, sources):
     units = {}
     edits = {}
     for row in (build / 'libraries.tsv').read_text().splitlines():
-        name, symbol, unit, slot, start, size = row.split('\t')
+        name, symbol, unit, slot, start, size, signature = row.split('\t')
         assert name in sources and name not in preloaded
         assert units.setdefault(unit, name) == name
         edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot))

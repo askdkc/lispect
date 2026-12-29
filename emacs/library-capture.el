@@ -9,42 +9,57 @@
   (let ((lispect--candidate
          (and lexical-binding (not macro) (not rest)
               (not (bound-and-true-p no-native-compile))
-              (consp body) (proper-list-p args) (<= (length args) 8)
+              (consp body) (proper-list-p args)
               (list name args body))))
     (funcall old name macro args body rest)))
 
-(defun lispect--expanded-form (name args body)
+(defun lispect--print-form (form)
+  ;; Both prompts and string literals in ethio-util.el can contain
+  ;; Emacs characters beyond Unicode. Round-trip them through the reader.
+  (let ((text (prin1-to-string form)))
+    (if (string-match-p "[^\0-\U0010ffff]" text)
+        (let ((print-escape-multibyte t)) (prin1-to-string form))
+      text)))
+
+(defun lispect--expanded-form (signature name args body)
   (let* ((env (append (mapcar #'car byte-compile--known-dynamic-vars) byte-compile--seen-defvars))
-         (doc (and (cdr body) (stringp (car body)) (pop body))))
-    (when (and (lispect-name-p name)
-               (seq-every-p (lambda (s) (or (eq s '&optional)
-                                            (lispect-binding-p s env))) args)
+         (doc (and (cdr body) (stringp (car body)) (pop body)))
+         (spec (when (eq (car-safe (car body)) 'interactive) (pop body))))
+    (when (and signature (lispect-name-p name)
+               (equal (if (equal spec '(interactive)) '(interactive nil) spec)
+                      (lispect-command-form signature))
+               (lispect-arguments-p args env)
                (or (null doc) (lispect-literal-p doc))
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
+      (when spec (push (lispect-command-form signature) body))
       (when args (setq doc (help-add-fundoc-usage doc args)))
       (let ((print-escape-newlines t) (print-escape-control-characters t)
             (print-length nil) (print-level nil) (print-quoted nil))
         (concat "(defun " (symbol-name name) " "
                 (if args (prin1-to-string args) "()") " "
-                (mapconcat #'prin1-to-string (if doc (cons doc body) body) " ") ")")))))
+                (mapconcat #'lispect--print-form (if doc (cons doc body) body) " ") ")")))))
 
 (defun lispect--capture-output (old form)
   (let ((start (with-current-buffer byte-compile--outbuffer (point))))
     (prog1 (funcall old form)
       (when (and lispect--candidate (eq (car-safe form) 'defalias)
-                 (byte-code-function-p (nth 2 form)) (not (commandp (nth 2 form)))
+                 (byte-code-function-p (nth 2 form))
                  (equal (nth 1 form) (list 'quote (bare-symbol (car lispect--candidate)))))
         (let* ((candidate (byte-run-strip-symbol-positions lispect--candidate))
-               (definition (apply #'lispect--expanded-form candidate)))
+               (signature (lispect-signature (nth 2 form)))
+               (definition (apply #'lispect--expanded-form signature candidate)))
           (when definition
             (with-current-buffer byte-compile--outbuffer
               (let* ((bytes (encode-coding-string (buffer-substring-no-properties start (point))
                                                    'no-conversion))
+                     (print-escape-newlines t) (print-escape-control-characters t)
+                     (print-length nil) (print-level nil)
                      (path (file-relative-name byte-compile-current-file (getenv "LISPECT_TREE"))))
-                (push (format "%s\t%s\t%d\t%d\t%s\t%s\n"
+                (push (format "%s\t%s\t%d\t%d\t%s\t%s\t%s\n"
                               path (car candidate) (1- (position-bytes start))
-                              (length bytes) (secure-hash 'sha256 bytes) definition)
+                              (length bytes) (secure-hash 'sha256 bytes)
+                              (lispect--print-form signature) definition)
                       lispect--sites)))))))))
 
 (defun lispect--write-sites ()

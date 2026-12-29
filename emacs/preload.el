@@ -4,13 +4,12 @@
 
 (defun lispect-definition (name fn)
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
+        (signature (lispect-signature fn))
         (doc (and (> (length fn) 4) (aref fn 4))))
-    (when (and (lispect-name-p name) (not (commandp name))
-               (<= (length fn) 5) (or (= (length fn) 3) (null (aref fn 3)))
+    (when (and (lispect-name-p name) signature
+               (<= (length fn) 6) (or (= (length fn) 3) (null (aref fn 3)))
                (memq t env) (seq-every-p #'symbolp env)
-               (proper-list-p args) (<= (length args) 8)
-               (seq-every-p (lambda (s) (or (eq s '&optional)
-                                            (lispect-binding-p s env))) args)
+               (lispect-arguments-p args env)
                (or (null doc) (and (stringp doc) (lispect-literal-p doc)))
                body (proper-list-p body)
                (not (and (stringp (car body)) (cdr body)))
@@ -20,7 +19,8 @@
                    (string-suffix-p ".el" source))
           ;; Keep argument names in the same form as byte-compile-lambda.
           (when args (setq doc (help-add-fundoc-usage doc args)))
-          (list name (file-relative-name source (car load-path)) (func-arity fn)
+          (when (nth 1 signature) (push (lispect-command-form signature) body))
+          (list name (file-relative-name source (car load-path)) signature
                 (cons 'defun (cons name (cons args (if doc (cons doc body) body))))))))))
 
 (let ((dir (pop command-line-args-left)) defs

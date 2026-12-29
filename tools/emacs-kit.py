@@ -276,13 +276,13 @@ def libraries(build, contents, native, jobs, env):
         for line in batch.read_text().split("\n"):
             if not line:
                 continue
-            name, sym, start, size, digest, form = line.split("\t", 5)
+            name, sym, start, size, digest, signature, form = line.split("\t", 6)
             if name in preloaded:
                 continue
             path = Path(name)
             if path.is_absolute() or ".." in path.parts or path.suffix != ".el":
                 raise ValueError(f"invalid library path {name}")
-            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, form))
+            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, signature, form))
     sources = build / "libraries"
     sources.mkdir()
     output = native / "lispect"
@@ -293,7 +293,7 @@ def libraries(build, contents, native, jobs, env):
         data = bytearray(target.read_bytes())
         last = 0
         forms = []
-        for start, size, digest, sym, form in sorted(records):
+        for start, size, digest, sym, signature, form in sorted(records):
             raw = data[start:start+size]
             if (start < last or not raw.startswith(f"\n(defalias '{sym} #[".encode())
                     or hashlib.sha256(raw).hexdigest() != digest):
@@ -306,7 +306,7 @@ def libraries(build, contents, native, jobs, env):
             forms.append(form)
             # Emacs stores absolute offsets into .elc for lazy doc strings.
             data[start:last] = stub.ljust(size)
-            manifest.append(f"{name}\t{sym}\t{number}\t{slot}\t{start}\t{size}\n")
+            manifest.append(f"{name}\t{sym}\t{number}\t{slot}\t{start}\t{size}\t{signature}\n")
         if forms:
             source = sources / f"lib-{len(tasks)}.el"
             source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
