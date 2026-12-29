@@ -24,6 +24,16 @@ points directly in Lispect. The build installs 26 ARM64 definitions
 from `generated/emacs.o` as `src/lispect-port.o`. The eight mark-stack
 entry points are compiled into `alloc.o` with the object visitor. The
 candidate excludes `region-cache.o` from the link. The original C cache is still built for the reference application.
+The [Darwin translator](../../../compiler/emacs-posix.lisp) emits eight
+additional entry points in `generated/posix.lisp`. It parses the POSIX
+loader calls and terminal parameters, supplies the checked output fields
+for `dladdr`, and uses the Darwin ABI for the variadic `tparm` call.
+The build links `lispect-posix.o` in place of `dynlib.o` and `terminfo.o`.
+The [ABI check](posix-check.c) compares SDK constants and layout, exercises
+the system loader and checks terminal argument order and error exits.
+The OS loader, ncurses and the validity of incoming host pointers remain
+external dependencies.
+
 The candidate removes the corresponding allocator and scanner bodies from
 its copy of `alloc.c`. Thin host accessors supply Emacs-specific macros,
 SIMD scanning, error exits and the per-object visitor. The initial
@@ -50,6 +60,7 @@ operations and joins it to the visitor at the LLVM level.
 | frame.c | Read the Cocoa client parameter directly from the frame alist on mode-line updates. |
 | font-lock.el | Create the position marker on the first anchored keyword. |
 | macfont.m | Use stack storage for up to 64 glyphs and positions, with the original allocation path for larger draws. |
+| dynlib.c, terminfo.c | Replace the seven Darwin loader functions and tparam. Keep the operating system and terminal library calls at the ABI boundary. |
 | region-cache.c | Replace all six public operations, including deferred invalidation and forward/backward boundary search. |
 | alloc.c | Replace the seven x-allocator functions, four string/environment routines, `lisp_malloc`, `lisp_free`, the heap registry, table storage, mark stack, `mark_object`, `mark_objects` and `mark_memory` with native Lispect. Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
 | process.c | Translate the non-keyboard read predicate. Enumerate active descriptors when checking buffered TLS input, preserving descriptor order. No changes to the execution thread of filters or callbacks. |
@@ -237,18 +248,31 @@ visitors and checks both input order and underflow rejection.
 
 ### Automatic and forced collection
 
-`make check-emacs-eln-gc` compiles [three functions](eln-gc.el) with
+`make check-emacs-eln-gc` compiles [five functions](eln-gc.el) with
 `eln-strict`. The [driver](eln-gc-check.el) verifies the loaded compilation
 unit, warms the function, collects once before measurement, and reads
 `gcs-done` immediately before and after the call. It also reports the cons
 counter delta, including measurement overhead, and the batch GC settings.
-All five launches per case on the clean build agreed. The empty control
-and million-iteration fixnum loop each recorded 15 conses and zero GCs.
+All five launches per case on the clean build agreed. The empty control,
+million-iteration fixnum loop, local pair loop and length-only list loop
+each recorded 15 conses and zero GCs. The probe rejects linear consing
+on these paths and checks that the returned list still allocates.
 Building and returning a million-element list recorded 1,000,017 conses
 and two automatic Emacs collections. The batch thresholds were 800,000
 bytes and a heap fraction of 1.0. These counts depend on the heap and
 GC policy. The native address checker covers the Lispect heap module.
 An ELN can still call Emacs primitives that allocate traced Lisp objects.
+
+For comparison, the compiler at `6473157` and the new compiler both
+targeted the same Emacs app (ABI `979b3093`). Five alternating fresh
+launches per compiler and case gave identical counts within each case.
+Each call used one million iterations.
+
+| Case | Prior conses | Prior automatic GCs | New conses | New automatic GCs |
+| --- | ---: | ---: | ---: | ---: |
+| Local pair | 1,000,025 | 10 | 15 | 0 |
+| Length only | 1,000,017 | 2 | 15 | 0 |
+| Returned list | 1,000,017 | 2 | 1,000,017 | 2 |
 
 The following timings explicitly request full collections. They do not
 measure how often an ELN causes collection. [Clean build samples](llvm-speed.tsv)

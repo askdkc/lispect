@@ -16,9 +16,12 @@
          (allocated (- (car (memory-use-counts)) start)))
     (if (eq fn 'lp-gc-list)
         (progn
+          (cl-assert (>= allocated n))
           (cl-assert (= n (length result)))
           (cl-assert (= 1 (car result)))
           (cl-assert (= n (car (last result)))))
-      (cl-assert (= result n)))
+      (cl-assert (= result n))
+      ;; Include fixed probe overhead, reject per-iteration consing.
+      (cl-assert (< allocated 128)))
     (princ (format "%s\t%d\t%d\t%d\t%d\t%s\n" fn n allocated during
                    gc-cons-threshold gc-cons-percentage))))

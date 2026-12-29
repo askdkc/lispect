@@ -6,7 +6,8 @@
   '(move-beginning-of-line move-end-of-line back-to-indentation
     delete-horizontal-space delete-space--internal count-words count-lines
     how-many replace-string-in-region))
-(defconst lp-work (expand-file-name "../../target/emacs/editor/" (file-name-directory load-file-name)))
+(defconst lp-work (or (getenv "LISPECT_EDITOR_DIR")
+                      (expand-file-name "../../target/emacs/editor/" (file-name-directory load-file-name))))
 (defconst lp-artifact (expand-file-name "commands.eln" lp-work))
 (defconst lp-seed
   (with-temp-buffer

@@ -906,3 +906,101 @@ static int lp_preloaded(V sym,V unit_file){
           (en-batch-words f counter)
           (en-batch-search f env test counter))
         (em-line f "}")))))
+
+; A fresh pair can be split into ordinary rooted Lisp values if all uses
+; are projections. Never create a tagged pointer to compiler-owned storage.
+(defun en-primitive? ((f node) (op str)) bool
+  (let ((u (at f 9)))
+    (and (not (found (lookup (at u 6) op)))
+         (not (found (lookup (at u 5) op)))
+         (not (found (named-lookup (at u 9) op))))))
+(defun en-projection? ((x node)) bool
+  (and (= (size x) 2) (or (= (head x) "car") (= (head x) "cdr")
+                           (= (head x) "car-safe") (= (head x) "cdr-safe"))))
+(defun en-immediate-pair ((f node) (env node) (x node)) str
+  (let* ((p (at x 1)) (a (em-expr f env (at p 1))) (b (em-expr f env (at p 2))))
+    ; Keep the same load-time checks as the ordinary primitive calls.
+    (en-slow f "cons" (node "")) (en-slow f (head x) (node ""))
+    (if (begins (head x) "car") a b)))
+
+; The grammar is closed: no stores, aliases, quoted reader expressions,
+; macro expansion, nested scopes or captures of NAME can enter this body.
+(defun en-pair-use? ((f node) (x node) (name str)) bool
+  (cond ((not (group? x)) (or (integer? (tag x)) (= (tag x) "nil") (= (tag x) "t")))
+        ((en-projection? x) (and (= (get x 1) name) (en-primitive? f (head x))))
+        (else (and (or (en-scalar-op (head x)) (= (head x) "eq") (= (head x) "list"))
+                   (en-primitive? f (head x)) (<= (size x) 160)
+                   (fold (i 1 (size x)) (ok true)
+                     (and ok (en-pair-use? f (at x i) name)))))))
+(defun en-pair-use ((f node) (env node) (x node) (a str) (b str)) str
+  (cond ((not (group? x)) (em-expr f env x))
+        ((en-projection? x) (if (begins (head x) "car") a b))
+        (else (let ((args (node "")))
+                (fold (i 1 (size x)) (k 0)
+                  (put args (en-pair-use f env (at x i) a b)) 0)
+                (em-call f (head x) args)))))
+
+; The list has a single owner. Each iteration consumes its old head
+; exactly once and the final length is its only observer. Keep the test,
+; poll and induction update, including non-fixnum arithmetic and errors.
+(defun en-independent? ((f node) (env node) (x node) (name str)) bool
+  (if (group? x)
+    (and (en-scalar-op (head x)) (en-primitive? f (head x)) (<= (size x) 3)
+         (fold (i 1 (size x)) (ok true)
+           (and ok (en-independent? f env (at x i) name))))
+    (and (/= (tag x) name)
+         (or (integer? (tag x)) (= (tag x) "nil") (= (tag x) "t")
+             (found (lookup env (tag x)))))))
+(defun en-count-loop? ((f node) (env node) (x node) (name str)) bool
+  (and (= (size x) 4) (iv-arity (at x 3) "length" 1) (= (get (at x 3) 1) name)
+       (en-primitive? f "length") (en-primitive? f "while") (en-primitive? f "setq")
+       (let ((body (at x 2)) (linked (node "")))
+         (and (= (head body) "while") (>= (size body) 3)
+              (en-independent? f env (at body 1) name)
+              (fold (i 2 (size body)) (ok true)
+                (let ((step (at body i)))
+                  (and ok (iv-arity step "setq" 2)
+                       (let ((rhs (at step 2)))
+                         (if (= (get step 1) name)
+                           (and (iv-arity rhs "cons" 2) (= (get rhs 2) name)
+                                (en-independent? f env (at rhs 1) name)
+                                (progn (set-tag! linked "yes") true))
+                           (and (= (size (lookup env (get step 1))) 1)
+                                (en-independent? f env rhs name)))))))
+              (found linked)))))
+(defun en-count-loop ((f node) (env node) (body node) (name str)) str
+  (let ((count (em-save f "FIX(0)")))
+    (em-line f "for(;;){")
+    (em-line f (cat3 "if(!TRUTH(" (em-expr f env (at body 1)) "))break;"))
+    (em-poll f)
+    (fold (i 2 (size body)) (k 0)
+      (let ((step (at body i)))
+        (if (= (get step 1) name)
+          (progn
+            ; A discarded element expression can still signal an error.
+            (em-expr f env (at (at step 2) 1))
+            (em-set f count (cat3 "lp_inc(" count ")")))
+          (progn (em-expr f env step) (progn0))) 0))
+    (em-line f "}") count))
+
+(defun en-owned-let ((f node) (env node) (x node)) str
+  (if (not (and (not (found (at f 6))) (or (= (size x) 3) (= (size x) 4))
+                (= (size (at x 1)) 1) (= (size (at (at x 1) 0)) 2)
+                (em-name? (head (at (at x 1) 0))) (en-primitive? f "cons")))
+    (en-locals f env x)
+    (let* ((p (at (at x 1) 0)) (name (head p)) (rhs (at p 1))
+           (pair (and (= (size x) 3) (iv-arity rhs "cons" 2)
+                      (en-independent? f env (at rhs 1) "") (en-independent? f env (at rhs 2) "")
+                      (en-pair-use? f (at x 2) name)))
+           (count (and (= (tag rhs) "nil") (en-count-loop? f env x name))))
+      (if (not (or pair count)) (en-locals f env x)
+        (let* ((dst (em-slot f)) (id (em-entry (at f 1) name))
+               (slot (decimal (+ (integer (get f 10)) (integer id)))))
+          ; The fallback also registers the dynamic slot and primitive guards.
+          (em-line f (cat3 "if(dynamic_slot[" slot "]){"))
+          (em-set f dst (en-locals f env x))
+          (em-line f "}else{")
+          (em-set f dst (if count (en-count-loop f env (at x 2) name)
+                          (let* ((a (em-expr f env (at rhs 1))) (b (em-expr f env (at rhs 2))))
+                            (en-pair-use f env (at x 2) a b))))
+          (em-line f "}") dst)))))

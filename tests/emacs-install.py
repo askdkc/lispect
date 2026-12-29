@@ -1,0 +1,35 @@
+"""Exercise the installer with a trusted cross build and a fresh destination."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+work = Path(sys.argv[1]).resolve()
+tool = Path("tools/lispect").resolve()
+with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
+    root = Path(tmp)
+    app = root / "Applications/Lispect Emacs.app"
+    cmd = [tool, "emacs", "install", work, app]
+    subprocess.run(cmd, check=True)
+    binary = app / "Contents/MacOS/Emacs"
+    inode = binary.stat().st_ino
+    again = subprocess.run(cmd, capture_output=True)
+    assert again.returncode and b"Existing paths" in again.stderr
+    assert binary.stat().st_ino == inode
+    # The copied app must work with a different current directory.
+    env = dict(os.environ, LISPECT_EDITOR_ELN=str(
+        app / "Contents/Resources/site-lisp/lispect-commands.eln"))
+    subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-editor.el").resolve()],
+                   cwd=root, env=env, check=True)
+    invalid = root / "broken"
+    app_link = invalid / "Lispect.app"
+    (invalid / "editor").mkdir(parents=True)
+    app_link.symlink_to(work / "Lispect.app")
+    (invalid / "editor/commands.eln").write_bytes(b"invalid unit")
+    failed_app = root / "Broken.app"
+    failed = subprocess.run([tool, "emacs", "install", invalid, failed_app],
+                            capture_output=True)
+    assert failed.returncode and not failed_app.exists()
+    assert not list(root.glob(".lispect-*"))
+    print("Bundle relocation, existing destination and invalid ELN checks passed")

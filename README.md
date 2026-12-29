@@ -115,6 +115,20 @@ for Apple silicon. The [core comparison](bench/emacs/core/README.md) describes
 the selected Emacs 31.1.90 kernels, build steps, and measurements of
 rendering, input, garbage collection and local subprocess I/O.
 
+To build a stock reference and the Lispect port, check both, compile
+the Elisp tree and install a new app on Apple silicon, run the following
+from the Lispect checkout with a trusted Emacs 31.1.90 source tree.
+
+```sh
+tools/lispect emacs cross all /path/to/emacs-emacs-31.1.90 target/emacs31
+tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+```
+
+Choose a fresh work directory and destination. The app loads nine
+strictly compiled editor commands on ordinary startup. The full ELN
+tree, including test resources, stays in the work directory. The port
+still requires the host C and Objective-C toolchain.
+
 ## Compile Common Lisp and Emacs Lisp scripts
 
 The source build accepts a [subset of both languages](docs/dialects.md)

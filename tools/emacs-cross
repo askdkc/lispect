@@ -1,0 +1,46 @@
+#!/bin/bash
+# Build from a trusted, unmodified Emacs checkout. Keep generated ELNs separate.
+set -euo pipefail
+usage() {
+  echo "usage: tools/emacs-cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS]" >&2
+  exit 2
+}
+[[ $# -ge 3 && $# -le 4 ]] || usage
+mode=$1
+case "$mode" in prepare|core|all|eln) ;; *) usage ;; esac
+jobs=${4:-6}
+[[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || usage
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+[[ -n $2 ]] || usage
+source_dir=$(cd -- "$2" && pwd -P)
+[[ -f "$source_dir/src/alloc.c" && -d "$source_dir/lisp" && -n "$3" ]] || usage
+work=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$3")
+case "$work/" in "$source_dir/"*) echo "Choose WORK outside EMACS_SOURCE" >&2; exit 2 ;; esac
+case "$source_dir/" in "$work/"*) echo "Use separate source and output trees" >&2; exit 2 ;; esac
+# These paths also enter configure, make recipes and linker flags.
+for path in "$root" "$source_dir" "$work"; do
+  [[ $path =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo "Unsupported build path: $path" >&2; exit 2; }
+done
+cd "$root"
+exe="$work/Lispect.app/Contents/MacOS/Emacs"
+build() {
+  make "$@" EMACS_SOURCE="$source_dir" CORE_WORK="$work" CORE_JOBS="$jobs" \
+    EMACS_FORMAT=eln EMACS_TARGET="$exe" EMACS_OUT="$work/eln" EMACS_JOBS="$jobs"
+}
+if [[ $mode != eln ]]; then
+  mkdir -p "$(dirname "$work")"
+  mkdir "$work" || { echo "Use a fresh WORK directory" >&2; exit 2; }
+  if [[ $mode == prepare ]]; then
+    build test-emacs-core
+    exit
+  fi
+  build build-emacs-core
+  build check-emacs-apps
+  [[ $mode != core ]] || exit 0
+fi
+[[ -x $exe ]] || { echo "Missing $exe. Build core first." >&2; exit 2; }
+build test-emacs-compat COMPAT_OUT="$work/compat"
+build emacs-editor EDITOR_OUT="$work/editor"
+LISPECT_EDITOR_ELN="$work/editor/commands.eln" "$exe" -Q --batch -l tests/emacs-editor.el
+build check-emacs-eln-gc | tee "$work/gc.log"
+build emacs-tree

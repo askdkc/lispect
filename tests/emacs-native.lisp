@@ -65,3 +65,14 @@
        (lp-exit t) (lp-exit nil) (lp-err) (lp-buf) (lp-narrow) (command-modes 'lp-narrow)
        (macroexpand '(lp-add 1 2 3)) (lp-template 3) (mapcar #'lp-kind '(a 33 nil))
        (lp-arguments 8) (lp-position) (lp-match)))")
+(nt-check "tests/emacs-native.el"
+  "(let* ((x (list 2)) (fn (lp-pair-capture x 3)))
+     (garbage-collect)
+     (list (lp-project 3) (lp-project-gc x)
+           (lp-pair-local x x) (lp-pair-local x (list 2))
+           (lp-pair-special 2 3) lp-special
+           (lp-pair-mutate 4 8) (funcall fn)
+           (lp-linear-twice 2 8 4) (lp-linear-alias 3 nil)
+           (condition-case err (lp-linear-twice 0 3 nil) (error (car err)))
+           (mapcar #'lp-linear-length '(-2 0 1 37 3.5))
+           (condition-case err (lp-linear-length nil) (error (car err)))))")

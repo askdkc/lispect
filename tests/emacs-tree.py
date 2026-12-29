@@ -1,5 +1,6 @@
 """Run from the Lispect root with a trusted Emacs target."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -146,7 +147,51 @@ def check_removal(tool, target, root):
     assert (out / "legacy.eln.log").is_file()
 
 
+def check_cross(root):
+    # Exercise the CLI and failure propagation without rebuilding Emacs here.
+    src, out = root / "checkout", root / "work"
+    (src / "src").mkdir(parents=True)
+    (src / "lisp").mkdir()
+    (src / "src/alloc.c").touch()
+    log = root / "calls"
+    make = root / "make"
+    make.write_text("""#!/bin/sh
+set -eu
+echo "$1" >> "$CALLS"
+if [ "$1" = build-emacs-core ]; then
+    for arg do
+        case $arg in CORE_WORK=*) work=${arg#*=} ;; esac
+    done
+    mkdir -p "$work/Lispect.app/Contents/MacOS"
+    ln -s /usr/bin/true "$work/Lispect.app/Contents/MacOS/Emacs"
+fi
+test "$1" != "$FAIL"
+""")
+    make.chmod(0o755)
+
+    def run(mode, dest, jobs="2", fail="", ok=True):
+        log.write_text("")
+        env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"],
+                   CALLS=str(log), FAIL=fail)
+        result = subprocess.run([Path("tools/lispect").resolve(), "emacs", "cross",
+                                 mode, src, dest, jobs], env=env, cwd=root, capture_output=True)
+        assert (result.returncode == 0) == ok, result
+        return log.read_text().splitlines()
+
+    core = ["build-emacs-core", "check-emacs-apps"]
+    eln = ["test-emacs-compat", "emacs-editor", "check-emacs-eln-gc", "emacs-tree"]
+    assert run("all", out) == core + eln
+    assert run("eln", out) == eln
+    assert run("core", root / "core") == core
+    assert run("prepare", root / "prep") == ["test-emacs-core"]
+    assert run("all", out, ok=False) == []
+    assert run("all", src / "output", ok=False) == []
+    assert run("all", root / "invalid", "0", ok=False) == []
+    assert run("eln", out, fail=eln[2], ok=False) == eln[:3]
+
+
 with tempfile.TemporaryDirectory() as work:
+    check_cross(Path(work))
     check(sys.argv[1], sys.argv[2], Path(work))
     check_removal(sys.argv[1], sys.argv[2], Path(work))
 print("ELN batch, dependency invalidation, corruption, removal and failed publication passed")

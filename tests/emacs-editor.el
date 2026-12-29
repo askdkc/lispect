@@ -5,7 +5,7 @@
 (let* ((original-count (symbol-function 'count-words))
        (original-search (symbol-function 'how-many))
        (expected-form (interactive-form 'back-to-indentation))
-       (suite (expand-file-name "target/emacs/editor/commands.eln"))
+       (suite (expand-file-name (or (getenv "LISPECT_EDITOR_ELN") "target/emacs/editor/commands.eln")))
        (tested 0))
   (load suite nil t t)
   (cl-assert (equal expected-form (interactive-form 'back-to-indentation)))

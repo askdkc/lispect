@@ -116,3 +116,17 @@ for old, new, error in port_mutations:
     assert port.count(old) == 1
     check("", error, port.replace(old, new))
 print(f"Emacs port passed, {len(port_mutations)} invalid ownership changes rejected")
+
+# The Darwin address query requires a private Dl_info with all four words.
+check("""(defun lp_dynlib_addr ((fn link) (slot (borrow-mut 32))) i64
+  (host_dladdr fn slot))""")
+check("""(defun lp_dynlib_addr ((fn link) (slot (borrow-mut 8))) i64
+  (host_dladdr fn slot))""", "E_BORROW")
+check("""(defun lp_dynlib_addr ((fn link) (slot (borrow 32))) i64
+  (host_dladdr fn slot))""", "E_BORROW")
+check("""(defun lp_dynlib_open ((path link)) i64
+  (host_dlopen path 1))""", "E_NATIVE")
+check("""(defun lp_wrong ((h link)) i64 (host_dlclose h))""", "E_NATIVE")
+check("""(defun lp_dynlib_func ((h link) (sym link)) foreign-result
+  (host_dlsym h sym))""", "E_NATIVE")
+print("Darwin ABI checks passed, 5 invalid loader operations rejected")

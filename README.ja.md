@@ -94,6 +94,10 @@ DRAFT
 
 [macOS で Lispect を使って Emacs をソースからビルドし、インストールする手順](docs/emacs-macos.ja.md)
 
+`tools/emacs-cross all /path/to/emacs-emacs-31.1.90 target/emacs31` で本体の変換、標準版との比較試験、Elisp の一括 ELN 生成を実行できます。
+`tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"` で
+編集コマンドを同梱してインストールします。既存のアプリは上書きしません。
+
 `make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
 関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
 Emacs 31.1.90 の描画、入力、GC、非同期処理のうち選んだ箇所を変換し、

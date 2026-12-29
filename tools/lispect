@@ -5,8 +5,16 @@ root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd -P)
 if [ "${1-}" != emacs ]; then
     exec "$root/target/arm64/lispect" "$@"
 fi
+if [ "${2-}" = install ]; then
+    shift 2
+    exec python3 "$root/tools/emacs-install.py" "$@"
+fi
+if [ "${2-}" = cross ]; then
+    shift 2
+    exec "$root/tools/emacs-cross" "$@"
+fi
 if [ "$#" -ne 2 ] || [ "$2" != build ]; then
-    echo 'Usage: lispect emacs build' >&2
+    echo 'Usage: lispect emacs build | lispect emacs install WORK DEST.app | lispect emacs cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS]' >&2
     exit 2
 fi
 if [ ! -f src/emacs.c ] || [ ! -d nextstep ]; then

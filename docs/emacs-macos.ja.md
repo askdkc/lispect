@@ -1,23 +1,80 @@
 # macOS で Lispect を使って Emacs をビルドする
 
-Apple シリコン搭載の Mac で、Lispect の `tools` にパスを通して実行します。
-
-```sh
-wget https://github.com/emacs-mirror/emacs/archive/refs/tags/emacs-31.1.90.tar.gz
-tar zxvf emacs-31.1.90.tar.gz
-cd emacs-emacs-31.1.90
-lispect emacs build
-sudo cp -a nextstep/Emacs.app /Applications/
-```
-
-既存の `/Applications/Emacs.app` を残す場合は、最後のコピー先を `/Applications/LispectEmacs.app` に変更してください。
-
 ## 初回の準備
 
-Command Line Tools をインストール済みの Mac で、Lispect リポジトリのルートから実行します。
+Command Line Tools をインストールした Apple シリコン搭載の Mac で、
+Lispect リポジトリのルートから実行します。
 
 ```sh
 brew install wget autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 make bootstrap
+mkdir -p "$HOME/temp/emacs"
+(
+  cd "$HOME/temp/emacs" || exit 1
+  wget https://github.com/emacs-mirror/emacs/archive/refs/tags/emacs-31.1.90.tar.gz
+  tar zxvf emacs-31.1.90.tar.gz
+)
+```
+
+すでにソースがある場合はダウンロードと展開を省略し、以下の `src` にその場所を指定してください。
+
+## 本体と Elisp の変換をまとめて検証する
+
+Lispect リポジトリのルートで、展開したままの Emacs 31.1.90 と新しい出力先を指定します。
+両方のパスには空白を含めず、別々のディレクトリにしてください。末尾は並列数で、省略時は 6 です。
+
+```sh
+src="$HOME/temp/emacs/emacs-emacs-31.1.90"
+tools/lispect emacs cross all "$src" target/emacs31 6
+```
+
+[tools/emacs-cross](../tools/emacs-cross) は macOS ARM64 用です。対象の C とヘッダーの
+ハッシュを確認し、本体の一部を Lispect に変換します。作業用コピーで標準版と移植版を
+ビルドし、両方の ERT とバッファの出力を照合します。移植版の ABI で編集コマンドを生成し、Elisp の互換性と
+割り当て回数を検査し、入力ツリー内のテキスト形式の `.el` を一括コンパイルします。
+
+| モード | 出力先と用途 |
+| --- | --- |
+| `prepare` | 新規。`generated/core.lisp`、ARM64 オブジェクト、LLVM IR、ホスト側のソースを生成して単体試験を実行 |
+| `core` | 新規。さらに `Standard.app` と `Lispect.app` をビルドして検証 |
+| `all` | 新規。本体のビルドから ELN 生成まで実行 |
+| `eln` | 既存の `Lispect.app` を使い、Elisp の検査と差分ビルドを実行 |
+
+```sh
+tools/emacs-cross eln "$src" target/emacs31
+```
+
+`eln/manifest.tsv` には各ファイルの直接コンパイル件数と Emacs 側で評価する件数が残ります。
+テスト用の入力も含むため、生成した ELN 群はアプリに一括で読み込みません。
+本体の未移植部分には C と Objective-C が残ります。動的ライブラリの読み込みと端末パラメーター処理は
+`generated/posix.lisp` に変換し、移植版のリンクから `dynlib.o` と `terminfo.o` を除外します。
+
+## アプリをインストールする
+
+`cross all` が成功したら、同じ作業ディレクトリと新しいインストール先を指定します。
+
+```sh
+tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+```
+
+インストーラーはアプリに `editor/commands.eln` を同梱し、ローカル署名と起動を確認します。
+この ELN には `simple.el`、`replace.el`、`subr.el` から抽出し、Lispect で直接コンパイルした
+9 個の編集コマンドが入ります。通常起動時にはアプリ内の `site-start.el` が読み込みます。
+`-Q` または `--no-site-file` を付けると読み込みを省略できます。
+
+既存のファイルとアプリは上書きしません。別の名前でインストールすれば旧版と併用できます。
+検証には信頼できるソースと作業ディレクトリを使用してください。再配置、上書き防止、破損した ELN の
+拒否を試験するには `python3 tests/emacs-install.py target/emacs31` を実行します。
+
+
+## 本体だけをソースディレクトリでビルドする
+
+従来の `emacs build` も使えます。この経路は `nextstep/Emacs.app` を生成します。
+上記のインストーラーで使う編集コマンドの生成には `cross all` が必要です。
+
+```sh
 export PATH="$PWD/tools:$PATH"
+cd "$HOME/temp/emacs/emacs-emacs-31.1.90"
+lispect emacs build
+open nextstep/Emacs.app
 ```

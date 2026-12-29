@@ -66,6 +66,23 @@ compilation. Keep the dependencies consistent with the loaded libraries.
   Use the manifest to distinguish a generated file from native coverage.
   An empty or host-only unit has no native functions.
 
+## Short-lived cons cells
+
+The Lispect ELN frontend can return the selected field of a fresh
+`cons` directly. Both arguments still run once, left to right. A lexical
+pair used only through `car` and `cdr` (including the safe variants)
+in a supported expression can occupy two ordinary Lisp value slots.
+A local list built by prepending in a `while` loop can become a count
+when its only final use is `length`. The compiler checks each assignment,
+keeps quit polling and evaluates discarded element expressions for
+errors. The generated code keeps a separate branch for special bindings.
+
+These checks apply to a small expression grammar. A pair returned from
+the function, stored under an alias, captured or mutated still uses the
+ordinary allocation path. The compiler never exposes a stack address as
+a Lisp object. See the [allocation probes](../bench/emacs/core/README.md#automatic-and-forced-collection)
+for the bounds of the measurement.
+
 ## Incremental tree builds
 
 Run `make emacs-tree EMACS_FORMAT=eln EMACS_SOURCE=/path/to/emacs`.
