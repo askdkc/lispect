@@ -4,6 +4,11 @@ on:
   push:
     branches: [ci/linux-self-host]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -77,3 +82,14 @@ jobs:
           test "$("$runner" target/seed.arm64 eval '(+ 20 22)')" = 42
           test "$("$runner" target/seed.arm64 verify examples/verified.lisp)" = 'verified 10 obligations'
           test "$("$runner" target/seed.arm64 run tests/windows-process.lisp)" = 'process ok'
+
+      - name: Package and smoke-test the extracted compiler
+        if: inputs.package
+        run: python3 tools/package-hosted.py
+      - uses: actions/upload-artifact@v7
+        if: inputs.package
+        with:
+          name: binary-linux-x86_64
+          path: target/dist/*
+          if-no-files-found: error
+          retention-days: 7

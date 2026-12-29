@@ -1,0 +1,36 @@
+# Lispect x86-64
+
+Extract the entire archive and keep its headers with the compiler.
+Only run programs you trust. Lispect programs can launch subprocesses.
+
+## Linux
+
+Add the extracted `bin` directory to PATH. Its launcher sets
+`LISPECT_RUNTIME_DIR` to the bundled `compiler` directory and starts
+the static x86-64 executable at the archive root. Install Clang to build
+or run programs and Z3 for proofs.
+
+```sh
+./bin/lispect eval '(+ 20 22)'
+./bin/lispect verify examples/verified.lisp
+./bin/lispect build examples/closures.lisp -o closures
+./closures
+```
+
+## Windows
+
+Use 64-bit Windows 10 (1803+) or Windows 11. Install Zig and Z3 on PATH,
+or set `LISPECT_ZIG` and `LISPECT_Z3` to their executable paths.
+Keep the three .h files next to lispect.exe.
+
+```powershell
+.\lispect.exe eval '(+ 20 22)'
+.\lispect.exe verify examples/verified.lisp
+.\lispect.exe build examples/closures.lisp -o closures.exe
+.\closures.exe
+```
+
+The expression and the closures example each print `42`. Type checking
+with `check` works without a compiler or solver. The compiler source
+is in `compiler/lispect.lisp`. The included `rosetta` or `Rosetta.exe`
+runner can execute trusted ARM64 Mach-O programs built by Lispect.
