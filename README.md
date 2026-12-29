@@ -2,7 +2,10 @@
 
 English · [日本語](README.ja.md)
 
-Lispect is a statically typed Lisp compiler.
+Lispect is a statically typed Lisp compiler. When an AI coding agent fixes a bug, it can **write the rule behind the fix into the code**.
+
+For example, a function that limits percentages to 0–100 must [leave every value in that range unchanged](GUIDE.md#make-a-regression-fail-the-build).
+The next agent may never see the original conversation. If its changes break the rule, Lispect stops the verified build.
 
 ## Install · macOS (Apple silicon) / Linux (x86_64)
 
@@ -10,7 +13,7 @@ Lispect is a statically typed Lisp compiler.
 curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
 ```
 
-Open a new terminal to use `lispect`. Running code on Linux requires Clang.
+In a new terminal, run `lispect` to start the REPL. Type `:quit` to exit. Running code on Linux requires Clang.
 
 ## Build Emacs on macOS
 

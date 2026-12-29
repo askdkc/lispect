@@ -2,7 +2,10 @@
 
 [English](README.md) · 日本語
 
-Lispect は静的型付きの Lisp コンパイラです。
+Lispect は静的型付きの Lisp コンパイラです。AI エージェントがバグを直したときに、**再発を防ぐ条件をコードに書き残せます**。
+
+たとえば、パーセント値を 0〜100 に収める関数なら、[範囲内の値はそのまま返す](GUIDE.ja.md#同じバグが再発したらビルドを止める)という条件です。
+次のエージェントが修正の経緯を知らなくても、その条件を破る変更を加えると検証付きビルドが止まります。
 
 ## インストール · macOS (Apple silicon) / Linux (x86_64)
 
@@ -10,7 +13,7 @@ Lispect は静的型付きの Lisp コンパイラです。
 curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
 ```
 
-新しいターミナルで `lispect` が使えます。Linux でコードを実行するには Clang が必要です。
+新しいターミナルで `lispect` を実行すると対話モード（REPL）が始まります。`:quit` で終了します。Linux でコードを実行するには Clang が必要です。
 
 ## macOS で Emacs をビルド
 

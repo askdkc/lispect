@@ -5043,6 +5043,13 @@
     (while (and (< (pos a) (pos b)) (<= (byte-at s (pos a)) 32)) (move a (+ (pos a) 1)))
     (while (and (< (pos a) (pos b)) (<= (byte-at s (- (pos b) 1)) 32)) (move b (- (pos b) 1)))
     (slice s (pos a) (pos b))))
+; Match a standalone command without parsing invalid input in the REPL process.
+(defun repl-quit? ((cmd str)) bool
+  (or (= cmd ":quit")
+      (and (= (peek cmd 0) 40)
+           (let* ((start (skip cmd 1)) (end (scan cmd start false)) (close (skip cmd end)))
+             (and (= (lower (slice cmd start end)) "quit") (= (peek cmd close) 41)
+                  (= (skip cmd (+ close 1)) (bytes cmd)))))))
 (defun repl-commands () str ":quit :verify :describe :reset :help")
 (defun repl-complete ((s str) (defs str)) node
   (let* ((info (repl-scan s)) (a (pos info)) (prefix (lower (slice s a (bytes s))))
@@ -5078,7 +5085,7 @@
       (put lines (repl-escape (get history i))) 0)
     (cat (join lines "\n") "\n")))
 (defun repl-remember ((history node) (s str)) unit
-  (unless (or (= (repl-trim s) "") (= (repl-trim s) ":quit") (= (peek s 0) 32)
+  (unless (or (= (repl-trim s) "") (repl-quit? (repl-trim s)) (= (peek s 0) 32)
               (and (> (size history) 0) (= (get history (- (size history) 1)) s)))
     (put history s)))
 (defun repl-contains ((s str) (part str)) bool
@@ -5167,9 +5174,10 @@
     (when tty (print "Lispect 0.13.0   :help for commands"))
     (while (not (found done))
       (let* ((s (if tty (repl-edit history (tag state) done) (repl-pipe done))) (cmd (repl-trim s)))
-        (cond ((= cmd ":quit") (set-tag! done "yes"))
+        (cond ((repl-quit? cmd) (set-tag! done "yes"))
               ((= cmd ":reset") (set-tag! state ""))
               ((= cmd ":help") (print (repl-commands))
+               (print "Exit with :quit, (quit) or Ctrl-D on an empty line.")
                (print "Up/Down: history   Ctrl-R: search   Tab: complete   Ctrl-C: cancel"))
               ((/= cmd "") (repl-submit state cmd json))
               (else (progn0)))))
