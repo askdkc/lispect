@@ -63,19 +63,26 @@
 (defun lispect--expanded-form (signature name args body)
   (let* ((env byte-compile-bound-variables)
          (lispect--has-declaration nil)
-         (original-args args)
+         (original-args args) accepted
          (lispect--converted t)
          (lispect--functions byte-compile-function-environment)
          (lispect--specials nil)
          (doc (and (cdr body) (stringp (car body)) (pop body)))
          (spec (when (eq (car-safe (car body)) 'interactive) (pop body)))
          (command (and spec (lispect-command-form signature spec env))))
-    (let ((normalized (lispect-normalize-function args body env)))
-      ;; Source optimization can eliminate an enclosing let or substitute
-      ;; lexical aliases. Those changes affect the scope of local defvars.
-      (when (and lispect--has-declaration lispect--optimized)
-        (setq normalized (lispect-normalize-function
-                          args (byte-run-strip-symbol-positions lispect--optimized) env)))
+    (let ((normalized (lispect-normalize-function args body env))
+          (command-specials lispect--specials))
+      ;; Source optimization can remove a dead compatibility branch
+      ;; or alter the scope of a local defvar. Only use the optimizer
+      ;; result for this exact body, retaining the command metadata.
+      (setq accepted (and (not (and lispect--has-declaration lispect--optimized))
+                          (seq-every-p (lambda (x) (lispect-expr-p x env))
+                                       (cdr normalized))))
+      (when (and (not accepted) lispect--optimized)
+        (setq lispect--specials command-specials
+              normalized (lispect-normalize-function
+                          args (byte-run-strip-symbol-positions lispect--optimized) env)
+              accepted (seq-every-p (lambda (x) (lispect-expr-p x env)) (cdr normalized))))
       (setq body (cdr normalized)
             args (car normalized)))
     (when (and signature (or (lispect-name-p name)
@@ -84,8 +91,7 @@
                (or command (not (or spec (nth 1 signature))))
                (lispect-arguments-p args env)
                (or (null doc) (lispect-literal-p doc))
-               (not (and (stringp (car body)) (cdr body)))
-               (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
+               accepted (not (and (stringp (car body)) (cdr body))))
       (when (and (eq name 'byte-compile-inline-expand)
                  (equal (file-name-nondirectory byte-compile-current-file) "byte-opt.el"))
         (setq body (lispect--optimizer-lookup body)))

@@ -97,6 +97,45 @@
                                         (cdr handler))))))
                     (nthcdr 3 x)))))
 
+(defun lispect--predicate-tree-p (expr arg)
+  ;; A derived type test may read its parameter, never an enclosing
+  ;; binding. The ordinary expression checker still validates each call.
+  (or (eq expr arg) (fixnump expr)
+      (and (eq (car-safe expr) 'quote) (length= expr 2) (fixnump (cadr expr)))
+      (and (consp expr) (proper-list-p expr) (lispect-name-p (car expr))
+           (or (memq (car expr) '(and or))
+               (not (special-form-p (car expr))))
+           (seq-every-p (lambda (e) (lispect--predicate-tree-p e arg)) (cdr expr)))))
+
+(defun lispect--unary-predicate (fn)
+  ;; cl-typep can embed the actual predicate object. Only translate
+  ;; closed unary tests at their call site, where identity cannot escape.
+  (cond
+   ((and (interpreted-function-p fn)
+         (proper-list-p (aref fn 0)) (length= (aref fn 0) 1)
+         (lispect-binding-p (car (aref fn 0)) nil)
+         (seq-every-p #'symbolp (aref fn 2))
+         (length= (aref fn 1) 2)
+         (equal (car (aref fn 1)) (cons 'ignore (aref fn 0)))
+         (lispect--predicate-tree-p (cadr (aref fn 1)) (car (aref fn 0))))
+    (list 'internal-make-closure (aref fn 0) nil nil (cadr (aref fn 1))))
+   ((and (byte-code-function-p fn) (eq (aref fn 0) 257)
+         (length= (aref fn 2) 1) (lispect-name-p (aref (aref fn 2) 0))
+         (equal (aref fn 1) (unibyte-string byte-constant (1+ byte-stack-ref)
+                                            (1+ byte-call) byte-return)))
+    ;; Exact sequence: push the sole callee, copy argument 0, call, return.
+    (list 'function (aref (aref fn 2) 0)))
+   ((and (byte-code-function-p fn) (eq (aref fn 0) 257)
+         (length= (aref fn 2) 2) (seq-every-p #'fixnump (aref fn 2))
+         ;; Both failed tests jump straight to the return at byte 14.
+         (equal (aref fn 1)
+                (unibyte-string byte-dup byte-integerp byte-goto-if-nil-else-pop 14 0
+                                byte-dup byte-constant byte-geq byte-goto-if-nil-else-pop 14 0
+                                byte-dup (1+ byte-constant) byte-leq byte-return)))
+    (let ((limits (aref fn 2)))
+      `(internal-make-closure (x) nil nil
+         (and (integerp x) (>= x ,(aref limits 0)) (<= x ,(aref limits 1))))))))
+
 (defun lispect--normalize (x bindings)
   (cond
    ((symbolp x)
@@ -115,6 +154,16 @@
     ;; only the exact object the compiler associated with this source call.
     (cons (cdr (assq (car x) lispect--inline-names))
           (mapcar (lambda (arg) (lispect--normalize arg bindings)) (cdr x))))
+   ((and lispect--converted
+         (or (and (eq (car x) 'funcall) (length= x 3)
+                  (eq (car-safe (cadr x)) 'function) (length= (cadr x) 2)
+                  (closurep (cadadr x)))
+             (and (closurep (car x)) (length= x 2))))
+    (let* ((direct (closurep (car x)))
+           (pred (lispect--unary-predicate (if direct (car x) (cadadr x)))))
+      (if pred
+          (list 'funcall pred (lispect--normalize (if direct (cadr x) (nth 2 x)) bindings))
+        x)))
    ((and lispect--converted (eq (car x) 'inline))
     (cons 'progn (mapcar (lambda (e) (lispect--normalize e bindings)) (cdr x))))
    ((and (eq (car x) 'function) (length= x 2)
@@ -267,7 +316,12 @@
 (defun lispect-literal-p (x &optional parents quoted)
   ;; Vectors and dotted pairs are read into the ELN relocation pool.
   ;; Cyclic objects and objects with opaque printer syntax stay in Emacs.
-  (or (fixnump x) (and (floatp x) (= x x))
+  (or (fixnump x)
+      (and (floatp x) (or (= x x) (equal (prin1-to-string x) "0.0e+NaN")))
+      (and (bool-vector-p x)
+           (let ((print-escape-newlines t) (print-escape-control-characters t)
+                 (print-length nil) (print-level nil))
+             (equal x (read (prin1-to-string x)))))
       (lispect-name-p x) (keywordp x)
       (and (or parents quoted) (lispect-quoted-symbol-p x))
       (and (stringp x)

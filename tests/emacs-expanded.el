@@ -76,3 +76,19 @@
   (cl-assert (not (lispect-literal-p s)))
   (put-text-property 1 2 'opaque s s)
   (cl-assert (not (lispect-literal-p s))))
+
+;; Recognize the entire closed predicate, including both branch targets.
+(require 'bytecomp)
+(let* ((code (unibyte-string byte-dup byte-integerp byte-goto-if-nil-else-pop 14 0
+                             byte-dup byte-constant byte-geq byte-goto-if-nil-else-pop 14 0
+                             byte-dup (1+ byte-constant) byte-leq byte-return))
+       (pred (make-byte-code 257 code [-4 9] 3))
+       (other (copy-sequence code)))
+  (cl-assert (equal (lispect--unary-predicate pred)
+                    '(internal-make-closure (x) nil nil
+                       (and (integerp x) (>= x -4) (<= x 9)))))
+  (aset other 9 8)
+  (cl-assert (not (lispect--unary-predicate (make-byte-code 257 other [-4 9] 3))))
+  (cl-assert (not (lispect--unary-predicate (make-byte-code 257 code [nil 9] 3))))
+  (let ((limit 10))
+    (cl-assert (not (lispect--unary-predicate (lambda (x) (ignore x) (< x limit)))))))

@@ -32,7 +32,7 @@ source = """;;; -*- lexical-binding: t; -*-
                  (setq lp-invocations (1+ lp-invocations))
                  (list (+ n (point)))) text-mode)
   arg)
-(defun lp-constants () (list -3.75 -2.5e-10 1.2e+27 '(a . b) [nil t (1 . 2) [3 4]]))
+(defun lp-constants () (list #&8")" (isnan 0.0e+NaN) -3.75 -2.5e-10 1.2e+27 '(a . b) [nil t (1 . 2) [3 4]]))
 (defmacro lp-define-rest ()
   (let ((x (make-symbol "arg")) (more (make-symbol "arg")) (y (make-symbol "arg")))
     `(defun lp-rest (,x &rest ,more)
@@ -103,6 +103,12 @@ source = """;;; -*- lexical-binding: t; -*-
   (list (lambda (y) (interactive "p") (list (+ x y) (called-interactively-p 'any)))
         (lambda () (interactive) x)
         (lambda (y) (interactive "p") (1+ y))))
+(require 'cl-lib)
+(cl-deftype lp-minute () '(integer 0 59))
+(defun lp-validate (n)
+  (when (featurep 'xemacs) (make-local-hook 'lp-hook))
+  (let ((i 0))
+    (list (cl-typep (progn (setq i (1+ i)) n) 'lp-minute) i)))
 (defun lp-documented ()
   (lambda (arg) "Return twice ARG." (interactive "p") (* 2 arg)))
 (defun lp-prompts (x)
@@ -158,6 +164,7 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                              (list (commandp fn) (interactive-form fn) (call-interactively fn)))
                            (lp-commands 6))
                    (funcall (car (lp-commands 19)) 8)
+                   (mapcar #'lp-validate '(-1 0 25 59 60 nil "0"))
                    (let ((cmd (lp-documented)))
                      (list (documentation cmd t) (interactive-form cmd) (call-interactively cmd)))
                    (let ((commands (lp-prompts 42)))
@@ -197,7 +204,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
-        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-ten', 'lp-wide', 'lp-shared']
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-ten', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -212,7 +219,7 @@ with tempfile.TemporaryDirectory() as tmp:
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-documented lp-prompts lp-grid! lp-ten lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-ten lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))

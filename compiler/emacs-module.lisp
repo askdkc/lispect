@@ -46,6 +46,16 @@
          (when (= (peek s (pos p)) 92) (em-advance p 1))
          (em-char s p))
        (em-advance p 1) (node (slice s i (pos p))))
+      ((and (= b 35) (= next 38))
+       ; A #& bit vector with a length and string payload is one host literal. Escapes and
+       ; delimiter bytes inside its payload follow string reader rules.
+       (em-advance p 1)
+       (let ((start (pos p)))
+         (while (and (>= (peek s (pos p)) 48) (<= (peek s (pos p)) 57))
+           (em-advance p 1))
+         (require (and (> (pos p) start) (= (peek s (pos p)) 34)) "invalid bool vector"))
+       (em-read s p (+ depth 1))
+       (node (slice s i (pos p))))
       ((= b 63) (when (> next 32) (em-character s p)) (node (slice s i (pos p))))
       ((or (= b 39) (= b 96) (= b 44)
            (and (= b 35) (or (= next 39) (= next 40) (= next 91)
