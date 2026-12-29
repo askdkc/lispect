@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import shlex
 import subprocess
 import tempfile
 
@@ -44,7 +45,20 @@ def exercise(source, exe, logs, home):
             cmd += ['-L', lisp, '-L', tests, '-l', 'ert', '-l', path,
                     '-f', 'ert-run-tests-batch-and-exit']
         log = logs / (group.replace('/', '-') + '.log')
-        with log.open('wb') as out:
+        with log.open('wb') as out, tempfile.TemporaryDirectory() as tmp:
+            # Emacs 31 simple-tests.el interpolates invocation-directory
+            # into shell-command without quoting it. Use the same bundle
+            # via a shell-safe path for this one group only.
+            if group == 'simple' and shlex.quote(str(exe)) != str(exe):
+                bundle = next((p for p in exe.parents if p.suffix == '.app'), None)
+                if bundle:
+                    alias = Path(tmp) / 'Test.app'
+                    alias.symlink_to(bundle, target_is_directory=True)
+                    cmd[0] = alias / exe.relative_to(bundle)
+                    if not cmd[0].samefile(exe) or shlex.quote(str(cmd[0])) != str(cmd[0]):
+                        raise ValueError('Cannot form a shell-safe test executable path')
+                    out.write(b'Using a temporary bundle symlink for unquoted shell commands.\n')
+                    out.flush()
             result = subprocess.run(cmd, env=env, cwd=home, stdout=out, stderr=subprocess.STDOUT)
         rows = SUMMARY.findall(log.read_text(errors='replace'))
         if result.returncode or len(rows) != 1:
