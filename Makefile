@@ -500,9 +500,9 @@ test-emacs-tools: emacs-module emacs-core
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core $(ARM_OUT)/lispect-unit
 
-$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect compiler/emacs-unit.lisp $(SOURCE)
+$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect compiler/emacs-import.lisp compiler/emacs-unit.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/unit-tool.lisp
-	cat compiler/emacs-unit.lisp >> $(ARM_OUT)/unit-tool.lisp
+	cat compiler/emacs-import.lisp compiler/emacs-unit.lisp >> $(ARM_OUT)/unit-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/unit-tool.lisp -o $@
 
 $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-defun.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
@@ -526,7 +526,7 @@ CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = data.c buffer.c window.c lread.c treesit.c fns.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c font.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
+CORE_FILES = lisp.h data.c casefiddle.c casetab.c chartab.c charset.c buffer.c marker.c editfns.c window.c lread.c treesit.c fns.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c font.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
@@ -599,6 +599,7 @@ sanitize-emacs-core: test-emacs-core
 	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
+	python3 bench/emacs/core/primitives-check.py "$(CORE_TOOL)" "$(EMACS_SOURCE)/src"
 	clang -std=gnu23 -arch arm64 -O2 bench/emacs/core/posix-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/posix.o" -o "$(CORE_GEN)/posix-check"
 	"$(CORE_GEN)/posix-check"
 	clang -std=gnu23 -arch arm64 -O2 bench/emacs/core/primitives-check.c "$(CORE_GEN)/primitives.o" -o "$(CORE_GEN)/primitives-check"

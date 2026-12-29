@@ -14,12 +14,6 @@
         (unless (funcall valid) (funcall abort-slot))
         (funcall claim))))
 
-; Never cross a quit checkpoint or allocate while publishing a fresh run.
-(defun heap-fill ((more (fn () bool)) (fresh (fn () bool))
-                  (fill (fn () unit)) (one (fn () unit))) unit
-  (while (funcall more)
-    (if (funcall fresh) (funcall fill) (funcall one))))
-
 ; Follow cons edges in depth-first order without recursion.
 (defun heap-mark ((visit (fn () unit)) (cons-cell (fn () bool))
                 (group (fn () bool)) (marked (fn () bool)) (mark (fn () unit))
@@ -137,21 +131,6 @@
   (when (funcall empty)
     (funcall detach)
     (funcall destroy)))
-
-(defun heap-vector ((valid (fn () bool)) (bad (fn () unit))
-                    (exact (fn () bool)) (take (fn () unit))
-                    (start (fn () unit)) (vacant (fn () bool))
-                    (advance (fn () unit)) (found (fn () bool))
-                    (split (fn () unit)) (create (fn () unit))
-                    (fits (fn () bool)) (publish (fn () unit))) unit
-  (unless (funcall valid) (funcall bad))
-  (if (funcall exact)
-      (funcall take)
-      (progn
-        (funcall start)
-        (while (funcall vacant) (funcall advance))
-        (if (funcall found) (funcall split) (funcall create))
-        (when (funcall fits) (funcall publish)))))
 
 ; Visit every vector once. Clean up adjacent dead objects individually
 ; before publishing one coalesced slot or retiring the entire block.
@@ -453,17 +432,6 @@
   (when (funcall is-subr) (funcall drop-subr))
   (when (funcall is-table) (funcall drop-table))
   (when (funcall is-obarray) (funcall drop-obarray)))
-
-; A cons may be explicitly recycled outside GC. Check its exact start
-; and live state before overwriting either word or publishing the link.
-(defun heap-recycle-cons ((owned (fn () bool)) (live (fn () bool))
-                          (bad (fn () unit)) (invalidate (fn () unit))
-                          (publish (fn () unit)) (poison (fn () unit))) unit
-  (unless (funcall owned) (funcall bad))
-  (unless (funcall live) (funcall bad))
-  (funcall invalidate)
-  (funcall publish)
-  (funcall poison))
 
 ; Sentinels have links but no Lisp object header. A dumped finalizer
 ; has a dump record instead of a live vector block registration.

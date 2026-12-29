@@ -84,6 +84,22 @@ int main(void) {
         except ValueError:
             continue
         raise AssertionError("accepted a changed function")
+    # Clang inlines define_symbol into Emacs lread.c.
+    labels = """define void @reader() {
+entry:
+  br label %define_symbol.exit
+define_symbol.exit:
+  br label %define.exit
+define.exit:
+  br label %define-next
+define-next:
+  ret void
+}
+"""
+    program, effects, lowered = driver["import_native"](compiler, labels, root / "reader.ll")
+    expected, report = driver["render"](labels, root / "reader.ll")
+    assert program == expected.encode() and effects == report
+    assert lowered == labels
     bad = root / "bad.ll"
     bad.write_text(fixture.replace('load i64', 'load atomic i64'))
     try:

@@ -21,15 +21,17 @@ TYPE = (rf'(?:{SCALAR}|{VECTOR}|{REG}|{ARRAY}|'
 RELOC = rf'getelementptr (?:inbounds )?(?:nuw )?\(i8, ptr {GLOBAL}, i64 -?[0-9]+\)'
 DELTA = rf'sub \(i(?:32|64) (?:0|ptrtoint \(ptr (?:{GLOBAL}|{RELOC}) to i32\)), i(?:32|64) ptrtoint \(ptr (?:{GLOBAL}|{RELOC}) to i(?:32|64)\)\)'
 VALUE = (rf'(?:{REG}|{GLOBAL}|true|false|null|undef|poison|zeroinitializer|-?[0-9]+(?:\.[0-9]+(?:e[+-]?[0-9]+)?)?'
-         rf'|\[[^%\[\]]+\]|inttoptr \(i64 add \(i64 ptrtoint \(ptr {GLOBAL} to i64\), i64 -?[0-9]+\) to ptr\)'
+         rf'|\{{ [^%{{}}]+ \}}|\[[^%\[\]]+\]|inttoptr \(i64 add \(i64 ptrtoint \(ptr {GLOBAL} to i64\), i64 -?[0-9]+\) to ptr\)'
          rf'|0x[A-F0-9]+|inttoptr \(i64 -?[0-9]+ to ptr\)|{RELOC}'
          rf'|{DELTA}|add \(i32 {DELTA}, i32 -?[0-9]+\)'
          rf'|ptrtoint \(ptr (?:{RELOC}|{GLOBAL}) to i\d+\)|splat \([^()]+\)|<[^<>%]+>)')
 TYPED = rf'({TYPE}) ({VALUE})'
 FLAGS = r'((?:(?:nsw|nuw|exact|disjoint|nneg|samesign|inbounds) )*)'
-ATTR = (r'(?:(?:zeroext|signext|noundef|noalias|readonly|readnone|writeonly|nonnull|'
+ATTR = (r'(?:(?:nofree|zeroext|signext|noundef|noalias|readonly|readnone|writeonly|nonnull|'
         r'dead_on_unwind|writable|nocapture|returned|immarg|inreg|swiftself|nest|align [0-9]+|'
         r'initializes\([0-9 ,()]+\)|(?:sret|byval)\([^)]+\)|(?:dereferenceable(?:_or_null)?|captures|range)\([^()]*\)) )*')
+# Inlined functions can produce labels such as define.exit: in a body.
+DEFINITION = re.compile(r'^[ \t]*define\b(?![-.a-zA-Z0-9_$]*:)', re.M)
 FUNC = re.compile(r'^(define [^\n]*)\n(.*?)^}', re.M | re.S)
 LABEL = re.compile(r'^(' + SYM + r'):(?:\s*;.*)?$')
 MATH = 'add sub mul udiv sdiv urem srem shl ashr lshr and or xor fadd fsub fmul fdiv frem'.split()
@@ -440,6 +442,10 @@ def checked_body(original, generated):
     if len(before) != len(after):
         raise ValueError('instruction count changed')
     for a, b in zip(before, after):
+        # Most instructions survive verbatim. Only parse representation
+        # differences after the guard and companion checks above.
+        if a == b:
+            continue
         # The bounds checker removes poison-producing flags on derived
         # addresses. No other operand or annotation may change.
         if ' = getelementptr ' in a and a != b:
@@ -569,13 +575,13 @@ def without_capacities(generated):
     lines = []
     pending = None
     for line in generated.splitlines(keepends=True):
-        match = CAPACITY.fullmatch(line.rstrip('\n'))
+        match = CAPACITY.fullmatch(line.rstrip('\n')) if line.startswith('  %lp.capacity.') else None
         if pending is not None or match:
             if not match or pending != match[1]:
                 raise ValueError('capacity snapshot does not match xpalloc')
             pending = None
             continue
-        call = GROW.match(line)
+        call = GROW.match(line) if '@xpalloc(' in line else None
         if call:
             fields = list(args(call[1]))
             if len(fields) != 5 or not fields[1].startswith('ptr '):
@@ -588,7 +594,8 @@ def without_capacities(generated):
 
 
 def without_spans(generated):
-    verify_accesses(generated)
+    if '@__lispect_span' in generated or '@__lispect_drop' in generated:
+        verify_accesses(generated)
     generated = without_capacities(generated)
     tags = 0
     if '@__lispect_tag' in generated:
@@ -623,9 +630,10 @@ def without_spans(generated):
     return clean
 
 
-def verify(original, generated):
+def verify(original, generated, functions=None):
     generated = without_spans(generated)
-    old, new = list(FUNC.finditer(original)), list(FUNC.finditer(generated))
+    old = list(FUNC.finditer(original)) if functions is None else functions
+    new = list(FUNC.finditer(generated))
     if len(old) != len(new):
         raise ValueError('function count changed')
     a = b = 0
@@ -641,14 +649,11 @@ def verify(original, generated):
         raise ValueError('module trailer changed')
 
 
-def translate(compiler, path):
+def render(original, path):
+    """Independent Python reference for differential tests."""
     path = Path(path)
-    original = path.read_text()
-    source = path.with_suffix('.lisp')
-    target = path.with_suffix('.native.ll')
-    report = path.with_suffix('.tsv')
     functions = list(FUNC.finditer(original))
-    if len(functions) != len(re.findall(r'^define\b', original, re.M)):
+    if len(functions) != len(DEFINITION.findall(original)):
         raise ValueError(f'unrecognized definition in {path}')
     layouts = dict(re.findall(r'^(' + REG + r') = type (.+)$', original, re.M))
     pieces, rows = [], []
@@ -666,11 +671,69 @@ def translate(compiler, path):
         offset = m.end(2)
         rows.append((path.stem, name, 'lispect', ','.join(sorted(fn.effects)) or 'scalar'))
     pieces.append(form('linkage', q(original[offset:])))
-    source.write_text('\n'.join(pieces) + '\n')
-    lowered = subprocess.check_output([compiler, source], text=True)
-    verify(original, lowered)
+    return '\n'.join(pieces) + '\n', ''.join('\t'.join(row) + '\n' for row in rows)
+
+
+def checked_module(original, path, packet):
+    """Validate the Lispect import before exposing any output to the build."""
+    path = Path(path)
+    sizes = []
+    cursor = 0
+    for _ in range(2):
+        end = packet.find(b"\n", cursor, cursor + 16)
+        if end <= cursor or not packet[cursor:end].isdigit():
+            raise ValueError(f"{path}: invalid native import frame")
+        sizes.append(int(packet[cursor:end]))
+        cursor = end + 1
+    length, report = sizes
+    boundary = cursor + length
+    if boundary + report > len(packet) or not length:
+        raise ValueError(f"{path}: truncated native import")
+    program = packet[cursor:boundary]
+    rows = packet[boundary:boundary+report].decode().splitlines()
+    generated = packet[boundary+report:].decode()
+    functions = list(FUNC.finditer(original))
+    if (not program.startswith(b'(linkage "') or len(rows) != len(functions)
+            or len(rows) != len(DEFINITION.findall(original))):
+        raise ValueError(f"{path}: incomplete native import")
+    for row, function in zip(rows, functions):
+        name, = match(r'define .*?(' + GLOBAL + r')\(.*', function[1], 'name')
+        fields = row.split('\t')
+        if (len(fields) != 3 or fields[:2] != [name, 'lispect']
+                or not set(fields[2].split(',')) <= {'scalar', 'read', 'write', 'stack', 'call'}):
+            raise ValueError(f"{path}: invalid effects for {name}")
+    verify(original, generated, functions)
+    effects = ''.join(f'{path.stem}\t{row}\n' for row in rows)
+    return program, effects, generated
+
+
+def import_native(compiler, original, path):
+    data = original if isinstance(original, bytes) else original.encode()
+    if isinstance(original, bytes):
+        original = original.decode()
+    try:
+        packet = subprocess.check_output([compiler, '--import-checked'],
+                                         input=data, stderr=subprocess.PIPE)
+    except subprocess.CalledProcessError as exc:
+        # Diagnose unsupported inputs without trusting a second implementation
+        # to supply replacement code for an unsuccessful Lispect translation.
+        details = exc.stderr.decode(errors='replace').strip()
+        names = re.findall(r'^define [^@\n]*(' + GLOBAL + r')\(', original, re.M)
+        where = names[0] if len(names) == 1 else path.name
+        raise ValueError(f"{path}: cannot translate {where}: {details}") from exc
+    return checked_module(original, path, packet)
+
+
+def translate(compiler, path):
+    path = Path(path)
+    original = path.read_text()
+    source = path.with_suffix('.lisp')
+    target = path.with_suffix('.native.ll')
+    report = path.with_suffix('.tsv')
+    program, effects, lowered = import_native(compiler, original, path)
+    source.write_bytes(program)
     target.write_text(lowered)
-    report.write_text(''.join('\t'.join(row) + '\n' for row in rows))
+    report.write_text(effects)
 
 
 if __name__ == '__main__':

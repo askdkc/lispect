@@ -36,17 +36,13 @@ build() {
     EMACS_FORMAT=eln EMACS_TARGET="$exe" EMACS_OUT="$work/eln" EMACS_JOBS="$jobs"
 }
 # Only reuse a trusted local core that already passed check-emacs-apps.
-# Older releases created compat/ just before probing the target ABI.
+# A pre-fix core still contains the old font lookup, even with new ELNs.
+core_version=0.13.3
 can_resume() {
   local dir check
   [[ -O "$work" && ! -L "$work_arg" && -x "$exe" && ! -L "$work/Lispect.app" ]] || return 1
-  if [[ -f "$work/core.source" ]]; then
-    [[ $(cat "$work/core.source") == "$source_dir" ]] || return 1
-  else
-    [[ -d "$work/compat" && -s "$work/units/manifest.tsv" ]] || return 1
-    cmp -s "$source_dir/configure.ac" "$work/src/configure.ac" || return 1
-    cmp -s "$source_dir/src/emacs.c" "$work/src/src/emacs.c" || return 1
-  fi
+  [[ -f "$work/core.version" && $(cat "$work/core.version") == "$core_version" ]] || return 1
+  [[ -f "$work/core.source" && $(cat "$work/core.source") == "$source_dir" ]] || return 1
   for dir in compat editor eln gc.eln gc.log; do
     [[ ! -L "$work/$dir" ]] || return 1
   done
@@ -73,6 +69,7 @@ elif [[ $mode != eln ]]; then
   build build-emacs-core
   build check-emacs-apps
   printf '%s\n' "$source_dir" > "$work/core.source"
+  echo "$core_version" > "$work/core.version"
   [[ $mode != core ]] || exit 0
 fi
 [[ -x $exe ]] || { echo "Missing $exe. Build core first." >&2; exit 2; }

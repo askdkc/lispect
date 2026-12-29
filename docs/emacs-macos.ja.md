@@ -1,5 +1,14 @@
 # macOS で Lispect を使って Emacs をビルドする
 
+0.13.2 以前で作ったアプリには以前のフォント処理が残ります。
+Lispect を更新したら、Emacs のソースディレクトリで新しい作業先と
+インストール先を指定して作り直してください。
+
+```sh
+lispect emacs cross all . ../lispect-emacs31-0133
+lispect emacs install ../lispect-emacs31-0133 "$HOME/Applications/Lispect Emacs 0.13.3.app"
+```
+
 ## macOS 配布版でビルドする
 
 `install.sh` を含む配布版を [README の手順](../README.ja.md)でインストールし、

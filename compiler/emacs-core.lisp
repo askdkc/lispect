@@ -2,13 +2,18 @@
 ; Parse only an extracted routine. Reject every unrecognized token or
 ; statement. All ABI bindings are explicit; no inferred pointer offsets.
 (defun cc-find ((s str) (needle str) (start i64)) i64
-  (let ((p (iv-num start)) (limit (- (bytes s) (bytes needle))))
-    (while (and (<= (pos p) limit)
-                (or (/= (byte-at s (pos p)) (byte-at needle 0))
-                    (/= (slice s (pos p) (+ (pos p) (bytes needle))) needle)))
-      (move p (+ (pos p) 1)))
-    (require (<= (pos p) limit) (cat "core: missing source pattern: " needle))
-    (pos p)))
+  ; C and Objective-C source offsets stay unboxed. Reject most candidates
+  ; at the first and last bytes without constructing a substring.
+  (decreases (- (bytes s) start))
+  (let ((n (bytes needle)))
+    (cond ((or (< start 0) (> start (- (bytes s) n)))
+           (error (cat "core: missing source pattern: " needle)) 0)
+          ((= n 0) start)
+          ((and (= (byte-at s start) (byte-at needle 0))
+                (or (= n 1)
+                    (and (= (byte-at s (+ start (- n 1))) (byte-at needle (- n 1)))
+                         (or (= n 2) (= (slice s start (+ start n)) needle))))) start)
+          (else (cc-find s needle (+ start 1))))))
 (defun cc-between ((s str) (left str) (right str)) str
   (let ((a (+ (cc-find s left 0) (bytes left)))) (slice s a (cc-find s right a))))
 (defun cc-replace ((s str) (from str) (to str)) str
@@ -1116,7 +1121,9 @@ lp_host_skip (struct mark_entry *lp_entry)
 /* Pop and return a value from the mark stack")))
     (hp-adapt s)))
 (defun cc-adapt ((dir str) (file str)) str
-  (let* ((src (cc-source dir file)) (s (dp-adapt src file)))
+  (cc-adapt-into dir file (dp-context) (node "")))
+(defun cc-adapt-into ((dir str) (file str) (ctx node) (out node)) str
+  (let* ((src (cc-source dir file)) (s (dp-adapt-into src file ctx out)))
     (cc-with-header
       (cond ((= file "keyboard.c")
              (cc-edit-body s "\nmake_ctrl_char (int c)"
@@ -1137,8 +1144,22 @@ lp_host_skip (struct mark_entry *lp_entry)
             ((= file "macfont.m") (cc-font s))
             ((= file "process.c") (cc-process s))
             ((= file "alloc.c") (cc-gc s))
-            ((dp-selected file) s)
+            ((dp-selected-in file (at ctx 0)) s)
             (else (error "unsupported translation unit") "")))))
+(defun cc-packet ((file str) (text str)) unit
+  (print (cat3 file "\t" (decimal (bytes text)))) (write text))
+(defun cc-adapt-batch ((dir str) (files node)) unit
+  (let* ((header (cc-source dir "lisp.h")) (out (dp-prefix header)) (ctx (dp-context)))
+    (cc-packet "lisp.h" (dp-chartab-header header))
+    ; Preserve the primitive registration order, independent of link order.
+    (each (at ctx 0) (lambda ((row node)) unit
+      (let* ((file (head row)) (text (cc-adapt-into dir file ctx out)))
+        (cc-packet file (if (= file "alloc.c") (cat (flow-header) text) text)))))
+    (cc-packet "primitives.lisp" (cat (join out "\n") "\n"))
+    (each files (lambda ((entry node)) unit
+      (let ((file (tag entry)))
+        (unless (or (= file "lisp.h") (dp-selected-in file (at ctx 0)))
+          (cc-packet file (cc-adapt-into dir file ctx (node "")))))))))
 (defun cc-build-object ((source str) (dest str)) unit
   (require (and (/= source dest) (dialect-suffix dest ".o")) "core: expected a distinct .o path")
   (let* ((text (cc-convert (read-file source)))
@@ -1181,6 +1202,10 @@ lp_host_skip (struct mark_entry *lp_entry)
       ((= op "header") (cc-header (read-file file)) (print (cc-span-code)))
       ((= op "assembly") (cc-assembly (read-file file)))
       ((= op "font-lock") (write (cc-font-lock (read-file file))))
-      ((= op "adapt") (write (cc-adapt file (arg 2))))
+      ((= op "adapt-batch")
+       (cc-adapt-batch file (fold (i 2 (argc)) (files (node "")) (add files (node (arg i))))))
+      ((= op "adapt")
+       (write (if (= (arg 2) "lisp.h") (dp-chartab-header (cc-source file "lisp.h"))
+                (cc-adapt file (arg 2)))))
       (else (error "expected convert, build, translate, function, header, assembly or adapt")))))
 (cc-main)

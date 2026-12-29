@@ -12,6 +12,15 @@ Open a new terminal to use `lispect`.
 
 ## Build Emacs
 
+After upgrading from 0.13.2 or earlier, rebuild Emacs in a fresh work
+directory. Updating Lispect alone leaves the old font lookup in the app.
+From the Emacs source directory, use a new name for both outputs.
+
+```sh
+lispect emacs cross all . ../lispect-emacs31-0133
+lispect emacs install ../lispect-emacs31-0133 "$HOME/Applications/Lispect Emacs 0.13.3.app"
+```
+
 The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
 With Command Line Tools and Homebrew installed, run this inside the
 extracted Emacs source directory. Use paths without spaces.

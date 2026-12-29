@@ -352,16 +352,25 @@
 (defun eu-two-ranges ((fn str)) bool
   (or (= fn "@memcmp") (= fn "@bcmp") (= fn "@memcpy") (= fn "@memmove")
       (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.")))
+; Older Clang emits (i64 extent, ptr object), newer LLVM emits (ptr object).
+; Both change the same ownership state and invalidate the same spill facts.
+(defun eu-lifetime-address ((slots node) (x node)) node
+  (require (or (= (size x) 7)
+               (and (= (size x) 8) (= (head (at x 6)) "i64") (= (size (at x 6)) 3)))
+           "unit: invalid lifetime signature")
+  (let ((addr (at x (- (size x) 1))))
+    (require (and (= (head addr) "ptr") (= (size addr) 3)) "unit: invalid lifetime pointer")
+    (eu-address slots (at addr 2))))
 (defun eu-call-memory ((slots node) (block i64) (x node)) unit
   (let ((fn (eu-callee x)))
     (cond
       ((or (= fn "@llvm.lifetime.start.p0") (= fn "@llvm.lifetime.end.p0"))
-       (let ((a (eu-address slots (at (at x 7) 2))))
+       (let ((a (eu-lifetime-address slots x)))
          (when (found a)
            (require (= (tag (at a 0)) "stack") "unit: lifetime on non-stack allocation")
            ; An opaque struct may have no local layout. LLVM records the
            ; byte extent of the live object on its lifetime marker.
-           (let ((extent (at (at a 0) 0)) (n (eu-literal (at (at x 6) 2))))
+           (let ((extent (at (at a 0) 0)) (n (if (= (size x) 8) (eu-literal (at (at x 6) 2)) "?")))
              (when (and (= (get a 1) "0") (/= n "?") (>= (integer n) 0))
                (if (< (pos extent) 0) (move extent (integer n))
                  (require (<= (integer n) (pos extent)) "unit: lifetime exceeds allocation"))))
@@ -652,7 +661,7 @@
            (= fn "@llvm.memset.p0.i64"))
        (eu-spill-copy slots facts x))
       ((or (= fn "@llvm.lifetime.start.p0") (= fn "@llvm.lifetime.end.p0"))
-       (eu-clobber facts (eu-address slots (at (at x 7) 2)) -1))
+       (eu-clobber facts (eu-lifetime-address slots x) -1))
       ((or (eu-free-call fn) (eu-resize fn))
        ; free cannot modify stack cells. Their payload may now be dead,
        ; so retain its owner to diagnose subsequent uses.
@@ -927,52 +936,55 @@ entry:
            (when (= fn "@xpalloc") (eu-span f slots (at (at x 7) 2) "8" guards)))
           (else (progn0)))
     guards))
+; Each site retains its physical line number before annotations and guards.
+; Do not concatenate an entire function and split it back into lines or
+; rescan preceding instructions for each guarded access.
+(defun eu-emit-lines ((out node) (text str)) unit
+  (let ((start (fold (i 0 (bytes text)) (lo 0)
+                 (if (= (byte-at text i) 10)
+                   (progn (put out (slice text lo i)) (+ i 1)) lo))))
+    (put out (if (= start 0) text (slice text start (bytes text))))))
+
 ; Keep host metadata indexed by original physical line, including
 ; multiline landing pads and switches. Prefix calls after reattachment.
-(defun eu-instrument ((records node) (f node) (slots node) (sites node) (out node) (lines node) (runtime node)) unit
-  (let ((index (node "0")) (line (node "0")))
-    (each sites (lambda ((site node)) unit
-      (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
-             (binary (= (head x) "binary"))
-             (flags (if binary 2 1))
-             (plain (and (or binary (= (head x) "offset")) (/= (eu-text (at x flags)) "")
-                         (found (at slots (pos (at s 1))))))
-             (a (if (or (= (head s) "phi") (= (head x) "choose"))
-                  (at slots (pos (at s 1))) (missing)))
-             (shadow (and (found a) (= (tag a) (get s 1)) (= (get (at a 0) 2) "merged")))
-             (capacity (= (eu-callee x) "@xpalloc"))
-             (guards (eu-guards records f slots s)))
-        (when (or capacity plain shadow (> (size guards) 0))
-          (while (< (pos index) (pos site))
-            (let ((text (get out (pos index))))
-              (move line (fold (j 0 (bytes text)) (n (+ 1 (pos line)))
-                           (if (= (byte-at text j) 10) (+ 1 n) n))))
-            (move index (+ 1 (pos index))))
-          (let* ((text (get lines (pos line)))
-                 ; Snapshot the updated count before the caller can reuse
-                 ; or overwrite its slot. The width is the final argument.
-                 (old (if capacity
-                        (cat4 text "\n  %lp.capacity." (get s 1)
-                          (cat3 " = load i64, ptr " (eu-value f "ptr" (at (at x 7) 2)) ", align 1"))
-                        text)))
-            (cond
-              (shadow (set-at! lines (pos line) (node (cat3 old "\n" (get (at a 0) 3)))))
-              ((and plain binary (= (get x 1) "or"))
-               (require (= (eu-text (at x 2)) "disjoint ") "unit: invalid pointer tag flags")
-               (set-tag! runtime "tag")
-               (set-at! lines (pos line)
-                 (node (cat4 "  call void @__lispect_tag(i64 " (eu-value f "i64" (at x 3))
-                         ", i64 " (cat3 (eu-value f "i64" (at x 4)) ")\n" old)))))
-              (plain
-               (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1))
-                                   (if binary (cat3 " = " (get x 1) " ") " = getelementptr "))))
-                (require (begins old prefix) "unit: address annotation mismatch")
-                (set-at! lines (pos line)
-                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x flags)))) (bytes old)))))))
-              ((= (size guards) 0) (set-at! lines (pos line) (node old)))
-              (else (unless (found runtime) (set-tag! runtime "yes"))
-                     (when (= (tag guards) "drop") (put runtime "drop"))
-                     (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
+(defun eu-instrument ((records node) (f node) (slots node) (sites node) (lines node) (runtime node)) unit
+  (each sites (lambda ((site node)) unit
+    (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
+           (binary (= (head x) "binary"))
+           (flags (if binary 2 1))
+           (plain (and (or binary (= (head x) "offset")) (/= (eu-text (at x flags)) "")
+                       (found (at slots (pos (at s 1))))))
+           (a (if (or (= (head s) "phi") (= (head x) "choose"))
+                (at slots (pos (at s 1))) (missing)))
+           (shadow (and (found a) (= (tag a) (get s 1)) (= (get (at a 0) 2) "merged")))
+           (capacity (= (eu-callee x) "@xpalloc"))
+           (guards (eu-guards records f slots s)))
+      (when (or capacity plain shadow (> (size guards) 0))
+        (let* ((text (get lines (pos site)))
+               ; Snapshot the updated count before the caller can reuse
+               ; or overwrite its slot. The width is the final argument.
+               (old (if capacity
+                      (cat4 text "\n  %lp.capacity." (get s 1)
+                        (cat3 " = load i64, ptr " (eu-value f "ptr" (at (at x 7) 2)) ", align 1"))
+                      text)))
+          (cond
+            (shadow (set-at! lines (pos site) (node (cat3 old "\n" (get (at a 0) 3)))))
+            ((and plain binary (= (get x 1) "or"))
+             (require (= (eu-text (at x 2)) "disjoint ") "unit: invalid pointer tag flags")
+             (set-tag! runtime "tag")
+             (set-at! lines (pos site)
+               (node (cat4 "  call void @__lispect_tag(i64 " (eu-value f "i64" (at x 3))
+                       ", i64 " (cat3 (eu-value f "i64" (at x 4)) ")\n" old)))))
+            (plain
+             (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1))
+                                 (if binary (cat3 " = " (get x 1) " ") " = getelementptr "))))
+              (require (begins old prefix) "unit: address annotation mismatch")
+              (set-at! lines (pos site)
+                (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x flags)))) (bytes old)))))))
+            ((= (size guards) 0) (set-at! lines (pos site) (node old)))
+            (else (unless (found runtime) (set-tag! runtime "yes"))
+                   (when (= (tag guards) "drop") (put runtime "drop"))
+                   (set-at! lines (pos site) (node (cat3 (join guards "\n") "\n" old)))))))))))
 
 (defun eu-compile ((records node) (f node) (runtime node)) unit
   (require (and (= (head f) "native") (> (size f) 5)) "unit: expected native function")
@@ -988,16 +1000,16 @@ entry:
         (put ends (eu-term f incoming (eu-text (at b 1)) (at b (- (size b) 1)))) 0))
     (fold (i 5 (size f)) (k 0)
       (let* ((b (at f i)) (row (at incoming (- i 5))))
-        (put out (cat (eu-text (at b 1)) ":"))
+        (eu-emit-lines out (cat (eu-text (at b 1)) ":"))
         (fold (j 0 (size row)) (z 0)
           (let ((slot (eu-define f next (at (at b 2) j))) (values (at row j)))
             (require (> (size values) 0) "unit: block parameter without incoming values")
             (push! sites (one (decimal (size out)) (two "(" (node "phi") (at (at b 2) j))))
-            (put out (cat4 "  " (eu-text (at slot 1)) " = phi "
+            (eu-emit-lines out (cat4 "  " (eu-text (at slot 1)) " = phi "
                            (cat3 (eu-type (eu-ty (at slot 0))) " " (join values ", ")))) 0))
         (fold (j 3 (- (size b) 1)) (z 0)
           (push! sites (one (decimal (size out)) (at b j)))
-          (put out (cat "  " (eu-statement f next (at b j)))) 0)
+          (eu-emit-lines out (cat "  " (eu-statement f next (at b j)))) 0)
         (let ((term (at b (- (size b) 1))))
           (when (= (head term) "try")
             (let* ((call (at term 1)) (rhs (at call (- (size call) 1)))
@@ -1007,20 +1019,20 @@ entry:
                    (text (eu-call f ty rhs)))
               (push! sites (one (decimal (size out)) call))
               (require (begins text "call ") "unit: invalid exceptional call")
-              (put out (cat4 "  " (if (found lhs) (cat (eu-text (at lhs 1)) " = ") "")
+              (eu-emit-lines out (cat4 "  " (if (found lhs) (cat (eu-text (at lhs 1)) " = ") "")
                          "invoke " (slice text 5 (bytes text))))))
-          (put out (if (= (head term) "try") (get ends (- i 5)) (cat "  " (get ends (- i 5))))) 0)))
+          (eu-emit-lines out (if (= (head term) "try") (get ends (- i 5)) (cat "  " (get ends (- i 5))))) 0)))
     (require (= (pos next) (size (at f 4))) "unit: undefined register")
     ; Attach host annotations after all edges have been rebuilt. The
     ; ABI envelope contains declarations, globals and metadata only.
-    (let* ((notes (at f 1)) (lines (split-lines (cat (join out "\n") "\n"))))
+    (let ((notes (at f 1)))
       (fold (i 1 (size notes)) (k -1)
         (let* ((note (at notes i)) (line0 (integer (head note))))
-          (require (and (> line0 k) (< line0 (size lines))) "unit: metadata outside function")
-          (set-at! lines line0 (node (cat (get lines line0) (eu-text (at note 1)))))
+          (require (and (> line0 k) (< line0 (size out))) "unit: metadata outside function")
+          (set-at! out line0 (node (cat (get out line0) (eu-text (at note 1)))))
           line0))
-      (eu-instrument records f (eu-memory records f) sites out lines runtime)
-      (print (join lines "\n")))))
+      (eu-instrument records f (eu-memory records f) sites out runtime)
+      (print (join out "\n")))))
 
 ; Match the pinned Emacs 31 closure layout at the typed block level.
 ; Do not splice through the byte-code, module, or ordinary lambda paths.
@@ -1089,8 +1101,30 @@ entry:
           (eu-compile records f runtime)) 0))
     (when (found patched) (print "\ndeclare { ptr, i64 } @lp_try_closure(i64, i64, i64, i64, ptr)"))))
 
-(let* ((forms (read-all (read-file (arg 0))))
-       (records (if (and (> (size forms) 0) (= (head (at forms 0)) "linkage"))
-                  (eu-records (eu-text (at (at forms 0) 1))) (node ""))))
-  (if (and (= (argc) 2) (= (arg 1) "--layouts"))
-    (eu-report-layouts records) (eu-module forms records)))
+(defun eu-input ((source str) (layouts bool)) unit
+  (let* ((forms (read-all source))
+         (records (if (and (> (size forms) 0) (= (head (at forms 0)) "linkage"))
+                      (eu-records (eu-text (at (at forms 0) 1))) (node ""))))
+    (if layouts (eu-report-layouts records) (eu-module forms records))))
+
+; Re-read the exact serialized source before returning the checked module.
+; Length framing preserves multiline metadata and quoted foreign names.
+(defun eu-import ((s str) (checked bool)) unit
+  (let* ((rows (node "")) (program (li-module s rows)) (effects (join rows "\n")))
+    (when checked (print (decimal (bytes program))) (print (decimal (bytes effects))))
+    (write program)
+    (when checked (write effects) (eu-input program false))))
+
+(defun eu-merge-stream ((s str) (host-size str) (mark-size str)) str
+  (let ((n (integer (li-natural host-size))) (m (integer (li-natural mark-size))))
+    (require (and (> n 0) (> m 0) (< n (bytes s)) (< m (- (bytes s) n))) "heap: invalid input sizes")
+    (li-merge (slice s 0 n) (slice s n (+ n m)) (slice s (+ n m) (bytes s)))))
+
+(cond
+  ((and (= (argc) 3) (= (arg 0) "--merge-heap-stream"))
+   (write (eu-merge-stream (read-file "-") (arg 1) (arg 2))))
+  ((and (= (argc) 4) (= (arg 0) "--merge-heap"))
+   (write (li-merge (read-file (arg 1)) (read-file (arg 2)) (read-file (arg 3)))))
+  ((and (= (argc) 1) (or (= (arg 0) "--import") (= (arg 0) "--import-checked")))
+   (eu-import (read-file "-") (= (arg 0) "--import-checked")))
+  (else (eu-input (read-file (arg 0)) (and (= (argc) 2) (= (arg 1) "--layouts")))))

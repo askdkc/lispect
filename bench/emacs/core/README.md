@@ -14,7 +14,7 @@ It parses a scalar subset of C and Objective-C and emits typed Lispect.
 The Emacs integration also has specific transformations for this version
 of the source, guarded by [source fingerprints](source.sha256). The remaining configured core units go through the
 [native block compiler](../../../compiler/emacs-unit.lisp).
-The [importer](../../../tools/emacs-unit.py) consumes optimized Clang IR
+The [Lispect importer](../../../compiler/emacs-import.lisp) consumes optimized Clang IR
 for each object selected by the configured Emacs source makefile.
 It translates complete functions into typed blocks. Each edge passes
 values to its destination's parameters. Lispect checks those tuples,
@@ -23,7 +23,10 @@ the ABI declarations, original globals, attributes and metadata. Every
 instruction must agree with the input, allowing label formatting and
 permutations of equivalent incoming phi edges. Unsupported operations
 fail the build. The [standalone test](../../../tests/emacs-unit.py)
-recompiles a loop after deleting its input IR.
+recompiles a loop after deleting its input IR. The importer treats
+`define_symbol.exit` inside a function as a block label. The
+[Python driver](../../../tools/emacs-unit.py) compares the emitted IR
+and the function report with the original input.
 
 For this Darwin build the link map contains 83 such objects. The compiler
 processed 5,746 function definitions, including private compiler helpers.
@@ -94,8 +97,8 @@ pairs. Changing the guard or loop body disables the optimization.
 The host still provides list and vector conversion, symbol constants,
 the dynamic binding depth, Lisp calls and unwind machinery in this ABI.
 
-The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 63
-selected subrs in eight translation units. It retains the declarations,
+The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 252
+selected subrs in sixteen translation units. It retains the declarations,
 registration records and help text, and replaces their C bodies with
 prototypes. The compiler writes the translated functions to
 `generated/primitives.lisp`, combines them with the
@@ -103,6 +106,10 @@ prototypes. The compiler writes the translated functions to
 closed set of operations and emits a separate LLVM module. The link
 uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
 that the host objects import those definitions and the app exports them.
+
+The generated `Flist` follows the source loop condition `nargs > 0`.
+It returns nil for a nonpositive count before accessing the argument
+array, including the -1 count seen during Emacs bootstrap.
 
 The compiler also translates the internal `list_length` entry point.
 It checks the helper bodies in `fns.c` and preserves the signed 32-bit
@@ -318,10 +325,10 @@ its result type. The generated code runs on the Emacs stack without
 allocating Lispect closures or starting another collector. Search the
 host fragments in `generated/alloc-host.c` for `Lispect: heap-`.
 The production [flow compiler](../../../compiler/emacs-flow.lisp) assigns
-successors for all 43 control sites. It uses a temporary switch and
+successors for the remaining host control sites. It uses a temporary switch and
 numbered edges so Clang can lower individual host operations with the
-original headers and local variables. The [IR adapter](../../../tools/emacs-flow.py)
-replaces these markers with 383 direct control transfers on the pinned
+original headers and local variables. The [IR adapter](../../../compiler/emacs-import.lisp)
+replaces these markers with direct control transfers on the pinned
 build. No dispatch functions are linked. The separate `generated/alloc.c`
 is the C expansion used only for the small standalone test fixtures.
 

@@ -48,7 +48,13 @@ with tempfile.TemporaryDirectory() as tmp:
             (work / f"{app}.{name}").write_text(name)
     check(False)
     (work / "compat").mkdir()
-    check(True)  # v0.13.1 reached the ABI probe
+    check(False)  # Older cores still contain the unsafe startup lookup.
+    (work / "core.source").write_text(str(src.resolve()))
+    check(False)
+    (work / "core.version").write_text("0.13.2")
+    check(False)
+    (work / "core.version").write_text("0.13.3")
+    check(True)
     (work / "core.source").write_text("another tree")
     check(False)
     (work / "core.source").write_text(str(src.resolve()))

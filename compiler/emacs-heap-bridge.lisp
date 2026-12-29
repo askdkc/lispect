@@ -37,7 +37,7 @@
                       (= (size (at sig 1)) 0) (= (get sig 2) (get b 0)))
                  (cat "heap: missing or invalid capability " (head p))))))
     (cat4 "/* Lispect: " name " */\n"
-      (if (= (arg 0) "heap-ir") (flow-program d ops) (hp-seq ops d 4)))))
+      (if (or (= (arg 0) "heap-ir") (= (arg 0) "adapt-batch")) (flow-program d ops) (hp-seq ops d 4)))))
 (defun hp-program () node
   (let* ((src (hp-source)) (forms (read-all src)) (defs (node "")))
     (compile-file src forms "check" (compiler-options false))
@@ -76,9 +76,9 @@ extern void lisp_free (void *);
 static_assert (LP_MALLOC == 0 && LP_TABLE == 3 && MEM_TYPE_NON_LISP == 0);
 
 ")))
-    (cc-replace s "  eassert (0 < len && len <= VECTOR_ELTS_MAX);\n  ptrdiff_t nbytes = header_size + len * word_size;"
-             "  ptrdiff_t nbytes = (int64_t) lp_vector_bytes (len, VECTOR_ELTS_MAX, header_size, word_size);
-  if (nbytes < 0) memory_full (SIZE_MAX);")))
+    ; dp-vector-storage has already moved the size checks and dispatch
+    ; into the native primitive module. The block refill remains below.
+    s))
 
 ; Keep the target's ASAN hooks, tag construction, block initialization
 ; and field writes. Lispect chooses reuse, refill and checked bump allocation.
@@ -164,32 +164,6 @@ lp_no_live_cells (const bits_word *marks, int capacity)
 }
 
 ")
-
-(defun hp-fill ((s str) (defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "more" "left > 0")
-    (hp-test ops "fresh" "!cons_free_list && (n = lp_list_batch (left, cons_block_index, CONS_BLOCK_SIZE)) > 0")
-    (hp-action ops "one" "val = Fcons (init, val); rarely_quit (left); --left;")
-    (hp-action ops "fill"
-"if (!cons_block || n > CONS_BLOCK_SIZE - cons_block_index) emacs_abort ();
-struct Lisp_Cons *first = &cons_block->conses[cons_block_index];
-for (int j = 0; j < n; ++j)
-  {
-    ASAN_UNPOISON_CONS (&first[j]);
-    first[j].u.s.car = init;
-    first[j].u.s.u.cdr = j ? make_lisp_ptr (&first[j-1], Lisp_Cons) : val;
-    eassert (!XCONS_MARKED_P (&first[j]));
-  }
-val = make_lisp_ptr (&first[n-1], Lisp_Cons);
-cons_block_index += n;
-consing_until_gc -= n * sizeof *first;
-cons_cells_consed += n;
-left -= n;")
-    (cc-edit s "  for (EMACS_INT size = XFIXNAT (length)" "  return val;"
-      (cat3 "  static_assert (USHRT_MAX == 65535);
-  EMACS_INT left = XFIXNAT (length);
-  int n;
-" (hp-code defs "heap-fill" ops) "\n"))))
 
 (defun hp-mark ((s str) (defs node)) str
   (let* ((ops (node "")) (body (cc-routine s "\nprocess_mark_stack (ptrdiff_t base_sp)"))
@@ -304,11 +278,7 @@ dead &= dead - 1;
 if (i >= limit) emacs_abort ();
 ++released;
 " (if cons
-"ASAN_UNPOISON_CONS (&block->conses[i]);
-block->conses[i].u.s.u.chain = cons_free_list;
-block->conses[i].u.s.car = dead_object ();
-cons_free_list = &block->conses[i];
-ASAN_POISON_CONS (cons_free_list);"
+"lp_cons_sweep (&block->conses[i]);"
 "block->floats[i].u.chain = float_free_list;
 float_free_list = &block->floats[i];
 ASAN_POISON_FLOAT (float_free_list);")))
@@ -323,15 +293,12 @@ ASAN_POISON_FLOAT (float_free_list);")))
 (defun hp-adapt ((s str)) str
   (let* ((defs (hp-program))
          (s (hp-pool (hp-allocators s) defs))
-         (s (hp-slot s defs "cons" "CONS_BLOCK_SIZE" "  XSETCAR (val, car);"))
          (s (hp-slot s defs "float" "FLOAT_BLOCK_SIZE" "  XFLOAT_INIT (val, float_value);"))
          (s (hp-slot s defs "symbol" "SYMBOL_BLOCK_SIZE" "  init_symbol (val, name);"))
          (s (hp-slot s defs "interval" "INTERVAL_BLOCK_SIZE" "  tally_consing (sizeof (struct interval));"))
-         (s (hp-fill s defs))
          (s (hp-stack s))
          (s (hp-mark s defs))
-         (s (hp-vector-addresses (hp-vector-sweep (hp-vector s defs) defs)))
-         (s (hp-recycle-cons s defs))
+         (s (hp-vector-addresses (hp-vector-sweep s defs)))
          (s (hp-string-sweep (hp-string s defs) defs))
          (s (hp-compact (hp-string-bytes s defs) defs))
          (s (hp-fixed-cells (hp-fixed-cells s defs false) defs true))
@@ -457,41 +424,6 @@ lisp_align_free (void *block)
 (defun hp-pool ((s str) (defs node)) str
   (cc-edit s "#define ABLOCKS_SIZE 16" "/* Number of intervals allocated in an interval_block"
     (cat4 (hp-pool-layout) (hp-pool-take defs) (hp-pool-return defs) "\n")))
-
-(defun hp-vector ((s str) (defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "valid" "nbytes >= VBLOCK_BYTES_MIN && nbytes <= VBLOCK_BYTES_MAX && nbytes % roundup_size == 0")
-    (hp-action ops "bad" "emacs_abort ();")
-    (hp-test ops "exact" "vector_free_lists[index = VINDEX (nbytes)] != NULL")
-    (hp-action ops "take"
-"vector = vector_free_lists[index];
-if (lp_free_vector_extent (vector) != nbytes) emacs_abort ();
-ASAN_UNPOISON_VECTOR_CONTENTS (vector, nbytes - header_size);
-vector_free_lists[index] = next_vector (vector);")
-    (hp-action ops "start" "index = max (VINDEX (nbytes + VBLOCK_BYTES_MIN), last_inserted_vector_free_idx);")
-    (hp-test ops "vacant" "index < VECTOR_FREE_LIST_ARRAY_SIZE && !vector_free_lists[index]")
-    (hp-action ops "advance" "++index;")
-    (hp-test ops "found" "index < VECTOR_FREE_LIST_ARRAY_SIZE")
-    (hp-action ops "split"
-"vector = vector_free_lists[index];
-ptrdiff_t bytes = lp_free_vector_extent (vector);
-if (bytes < nbytes + VBLOCK_BYTES_MIN || bytes > VECTOR_BLOCK_BYTES
-    || bytes % roundup_size) emacs_abort ();
-ASAN_UNPOISON_VECTOR_CONTENTS (vector, nbytes - header_size);
-vector_free_lists[index] = next_vector (vector);
-rest = bytes - nbytes;
-#if GC_ASAN_POISON_OBJECTS
-__asan_unpoison_memory_region (ADVANCE (vector, nbytes), rest);
-#endif")
-    (hp-action ops "create"
-"vector = (struct Lisp_Vector *) allocate_vector_block ()->data;
-rest = VECTOR_BLOCK_BYTES - nbytes;")
-    (hp-test ops "fits" "rest >= VBLOCK_BYTES_MIN")
-    (hp-action ops "publish" "setup_on_free_list (ADVANCE (vector, nbytes), rest);")
-    (cc-edit-body s "\nallocate_vector_from_block (ptrdiff_t nbytes)\n{"
-      (cat3 "  struct Lisp_Vector *vector;
-  ptrdiff_t index, rest;
-" (hp-code defs "heap-vector" ops) "\n  return vector;"))))
 
 (defun hp-vector-sweep ((s str) (defs node)) str
   (let* ((ops (node "")) (sig "\nsweep_vectors (void)")
@@ -824,7 +756,6 @@ extern void mem_delete (struct mem_node *);
 extern struct mem_node *mem_find (void *);
 
 "))
-         (s (cc-replace s "      MEM_TYPE_VECTOR_BLOCK);" "      MEM_TYPE_VECTOR_BLOCK, LP_VECTOR);"))
          (s (cc-edit s "/* Initialize this part of alloc.c.  */\n\nstatic void\nmem_init (void)"
                      "/* If P is a pointer into a live Lisp string object" ""))
          (s (cc-edit-body s "\nmark_maybe_pointer (void *p," (hp-candidate defs)))
@@ -1131,24 +1062,10 @@ void lp_host_tally (ptrdiff_t bytes) { tally_consing (bytes); }
 
 ")))
 
-(defun hp-recycle-cons ((s str) (defs node)) str
-  (let ((ops (node "")))
-    (hp-test ops "owned" "m != MEM_NIL && m->owner == LP_ARENA && m->type == MEM_TYPE_CONS")
-    (hp-test ops "live" "live_cons_p (m, ptr)")
-    (hp-action ops "bad" "emacs_abort ();")
-    (hp-action ops "invalidate" "ptr->u.s.car = dead_object (); ptr->u.s.u.chain = cons_free_list;")
-    (hp-action ops "publish" "cons_free_list = ptr; tally_consing (- (ptrdiff_t) sizeof *ptr);")
-    (hp-action ops "poison" "ASAN_POISON_CONS (ptr);")
-    (cc-edit-body
-      (cc-replace s "/* Explicitly free a cons cell"
-        "static bool live_cons_p (struct mem_node *, void *);\n\n/* Explicitly free a cons cell")
-      "\nfree_cons (struct Lisp_Cons *ptr)"
-      (cat "  struct mem_node *m = mem_find (ptr);\n" (hp-code defs "heap-recycle-cons" ops)))))
-
 ; Return a pointer derived from the registered base, after checking that
 ; the whole requested span fits. The initial zero vector has only a header.
 (defun hp-vector-addresses ((s str)) str
-  (let ((s (cc-edit-body s "\nADVANCE (struct Lisp_Vector *v, ptrdiff_t nbytes)"
+  (cc-edit-body s "\nADVANCE (struct Lisp_Vector *v, ptrdiff_t nbytes)"
 "  struct mem_node *m = mem_find (v);
   if (m == MEM_NIL || m->owner != LP_VECTOR || m->type != MEM_TYPE_VECTOR_BLOCK)
     emacs_abort ();
@@ -1156,20 +1073,7 @@ void lp_host_tally (ptrdiff_t bytes) { tally_consing (bytes); }
   int64_t end = (int64_t) lp_block_end ((uintptr_t) v - base, nbytes,
                                        (uintptr_t) m->end - base);
   if (end < 0) emacs_abort ();
-  return (struct Lisp_Vector *) ((char *) m->start + end);")))
-    (cc-replace s "/* Allocate vector from a vector block.  */"
-"static inline ptrdiff_t
-lp_free_vector_extent (struct Lisp_Vector *v)
-{
-  ADVANCE (v, header_size);
-  if (!PSEUDOVECTOR_TYPEP (&v->header, PVEC_FREE)) emacs_abort ();
-  ptrdiff_t bytes = pseudovector_nbytes (&v->header);
-  if (bytes < VBLOCK_BYTES_MIN) emacs_abort ();
-  ADVANCE (v, bytes);
-  return bytes;
-}
-
-/* Allocate vector from a vector block.  */")))
+  return (struct Lisp_Vector *) ((char *) m->start + end);"))
 
 (defun hp-check-link ((s str) (defs node)) str
   (let ((ops (node "")))
