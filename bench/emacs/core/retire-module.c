@@ -19,6 +19,8 @@ static emacs_value probe(emacs_env *env, ptrdiff_t argc, emacs_value *args,
     for (unsigned i = 0; i < 2 * batch; ++i) count += calls[i];
     return env->make_integer(env, count);
   }
+  if (!env->is_not_nil(env, args[0]))
+    return env->make_user_ptr(env, NULL, NULL);
   for (unsigned i = 0; i < batch; ++i) {
     env->make_user_ptr(env, finalize, &calls[i]);
     emacs_value fn = env->make_function(env, 0, 0, probe, NULL, &calls[batch + i]);

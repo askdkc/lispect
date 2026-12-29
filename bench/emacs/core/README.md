@@ -75,6 +75,23 @@ pairs. Changing the guard or loop body disables the optimization.
 The host still provides list and vector conversion, symbol constants,
 the dynamic binding depth, Lisp calls and unwind machinery in this ABI.
 
+The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 53
+selected subrs in eight translation units. It retains the declarations,
+registration records and help text, and replaces their C bodies with
+prototypes. The compiler writes the translated functions to
+`generated/primitives.lisp`, combines them with the
+[typed Lisp item operations](../../../emacs/primitives.lisp), checks the
+closed set of operations and emits a separate LLVM module. The link
+uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
+that the host objects import those definitions and the app exports them.
+
+The [layout operations](../../../compiler/emacs-defun.ll) check tags
+before field accesses. Pseudovector codes are extracted from the pinned
+`lisp.h`. Static assertions in the generated `data.c` check the expected
+ABI. The host remains responsible for object validity, the current
+`symbols-with-pos-enabled` flag and signaling type errors. The translation
+is limited to the listed routines and their supported statement forms.
+
 The translator also generates scalar definitions from source and
 Lispect helpers for the optimized paths. It emits a Darwin ARM64 object
 through the [bootstrap compiler](../../../bootstrap/native.lisp) and the
@@ -99,6 +116,8 @@ operations and joins it to the visitor at the LLVM level.
 | syntax.c | Translate eleven comment, delimiter and prefix functions, including calls between predicates. |
 | floatfns.c | Translate all four fixnum rounding routines with signed division, remainder and ties to even. The host checks for a zero divisor and handles floats and bignums. |
 | image.c | Translate the RGB hash with a 32-bit result. |
+| data.c | Translate equality, list inspection and mutation, symbol handling and the selected type predicates. |
+| fns.c, buffer.c, window.c, character.c, process.c, lread.c, treesit.c | Translate identity and predicates for hash tables, overlays, windows, window configurations, characters, processes, obarrays and the three tree-sitter types. |
 | sort.c, fns.c | Replace the sort translation unit, with a small header-dependent ABI helper in fns.c. |
 | dynlib.c, terminfo.c | Replace the seven Darwin loader functions and tparam. Keep the operating system and terminal library calls at the ABI boundary. |
 | region-cache.c | Replace all six public operations, including deferred invalidation and forward/backward boundary search. |
@@ -209,6 +228,13 @@ Other workloads and custom comparators can have different costs.
 | Permuted | 3.889 [3.703, 6.217] | 0.651 [0.500, 0.658] |
 | Reverse | 0.207 [0.194, 0.213] | 0.083 [0.079, 0.117] |
 | Repeating 19 values | 2.123 [1.923, 3.041] | 0.153 [0.151, 0.197] |
+
+The [primitive test](primitives.el) dispatches through the subrs and
+compares arities, documentation, predicate results, position-bearing
+symbols, cons mutations and error data between the two applications.
+The [ABI harness](primitives-check.c) also exercises both mark states
+for all 64 pseudovector tags and the character range. The sanitizer
+target instruments the generated primitive IR.
 
 ## Buffer and GC checks
 
@@ -487,7 +513,7 @@ clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined \
 `make test-emacs-tools` runs [callback order checks](heap-control.lisp)
 without an Emacs tree. `make check-emacs-apps` uses the real registry and
 runs [heap stress](heap.el), [graph stress](stress.el), buffer comparisons
-and 67 ERT tests per build. The heap stress includes weak chains created
+and 67 selected ERT cases plus the 62 data tests per build. The heap stress includes weak chains created
 in a separate thread, finalizers, cycles, float and cons reuse, fragmented
 vectors, text properties and string owner updates.
 

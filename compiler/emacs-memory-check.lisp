@@ -66,9 +66,9 @@
            (cat "E_NAME: duplicate or invalid native binding " name))
   (push! env (one name (if (nm-owner (tag v)) (nm-token v name) v))))
 
-(defun nm-specs ((defs node) (sorting bool)) node
-  (let ((sigs (node "")))
-    (each (if sorting (ts-specs) (read-all "
+(defun nm-specs ((defs node) (domain str)) node
+  (let ((sigs (node "")) (sorting (= domain "sort")) (items (/= domain "heap")))
+    (each (cond (sorting (ts-specs)) ((= domain "defun") (dp-specs)) (else (read-all "
       (gc_size i64) (gc_depth i64) (gc_set_depth unit i64)
       (gc_take_buffer owned) (gc_install unit owned i64)
       (gc_slot entry i64) (gc_finish unit entry i64) (gc_count i64 entry) (gc_value i64 entry)
@@ -126,19 +126,19 @@
       (take-handle! handle word-mut) (drop_one unit payload callback)
       (link-store unit word-mut borrow link) (store-link unit word-mut link)
       (new-meta metadata) (discard-meta unit metadata) (new-slots slots) (seal-arena arena metadata slots)
-      (release-arena unit arena) (resize-failed zero owned)"))
+      (release-arena unit arena) (resize-failed zero owned)")))
       (lambda ((row node)) unit (push! sigs (one (head row) row))))
     (each defs (lambda ((d node)) unit
       (require (and (group? d) (>= (size d) 5) (= (head d) "defun")
                     (begins (get d 1) "lp_") (not (found (lookup sigs (get d 1)))))
                "E_NATIVE: invalid or duplicate definition")
       (let* ((name (get d 1)) (ret (get d 3)) (spec (two "(" (node name) (node ret))))
-        (require (or (and sorting (= ret "item")) (and (= ret "foreign-result") (begins name "lp_dynlib_")) (= ret "i64") (= ret "owned") (= ret "managed") (= ret "table") (= ret "arena") (= ret "region"))
+        (require (or (and items (= ret "item")) (and (= ret "foreign-result") (begins name "lp_dynlib_")) (= ret "i64") (= ret "owned") (= ret "managed") (= ret "table") (= ret "arena") (= ret "region"))
                  "E_BORROW: native returns require a scalar or an owned result")
         (each (at d 2) (lambda ((p node)) unit
           (let ((kind (nm-kind p)))
             (require (and (= (size p) 2)
-                          (or (and sorting (or (= kind "sort-state") (= kind "item")))
+                          (or (and sorting (= kind "sort-state")) (and items (= kind "item"))
                               (= kind "i64") (= kind "owned") (= kind "managed") (= kind "table") (= kind "arena")
                               (= kind "borrow") (= kind "borrow-mut") (= kind "callback") (= kind "link") (= kind "region")))
                      "E_NATIVE: invalid argument capability")
@@ -509,10 +509,10 @@
               (each x (lambda ((a node)) unit (push! out (nm-lower a)))) out)))))
 
 (defun nm-checked ((src str)) node
-  (nm-check-module src false))
+  (nm-check-module src "heap"))
 
-(defun nm-check-module ((src str) (sorting bool)) node
-  (let* ((defs (read-all src)) (sigs (nm-specs defs sorting)) (out (node ""))
+(defun nm-check-module ((src str) (domain str)) node
+  (let* ((defs (read-all src)) (sigs (nm-specs defs domain)) (out (node ""))
          (pure (node "")))
     ; The three numerical predicates are compiled independently of all
     ; native imports. Their i64 results acquire provenance only at calls

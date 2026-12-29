@@ -1,6 +1,8 @@
 ;;; -*- lexical-binding: t; -*-
 (require 'cl-lib)
 (module-load (expand-file-name (pop command-line-args-left)))
+(cl-assert (funcall (symbol-function 'module-function-p) (symbol-function 'lp-retire-probe)))
+(cl-assert (funcall (symbol-function 'user-ptrp) (lp-retire-probe nil)))
 (cl-assert (= 0 (lp-retire-probe)))
 (cl-assert (eq t (thread-join (make-thread (lambda () (lp-retire-probe t))))))
 (dotimes (_ 4) (garbage-collect))

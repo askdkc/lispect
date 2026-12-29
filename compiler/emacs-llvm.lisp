@@ -1,3 +1,26 @@
+(defun ml-check-op ((x node) (ops node)) unit
+  (when (group? x)
+    (let ((op (head x)))
+      (require (found (lookup ops op)) (cat "native: unexpected operation " op))
+      (when (or (= op "and") (= op "or"))
+        (require (>= (size x) 3) "native: expected boolean operands"))
+      (when (or (= op "logior") (= op "logand") (= op "<=")) (arity x 2))
+      (when (= op "shr")
+        (require (and (= (size x) 3) (integer? (get x 2)) (>= (pos (at x 2)) 0) (< (pos (at x 2)) 64))
+                 "native: invalid shift"))
+      (cond ((= op "let*")
+             (require (and (>= (size x) 3) (group? (at x 1))) "native: invalid bindings")
+             (each (at x 1) (lambda ((binding node)) unit (ml-check-op (at binding 1) ops))))
+            ((= op "fold")
+             (require (and (>= (size x) 4) (= (size (at x 1)) 3) (= (size (at x 2)) 2))
+                      "native: invalid fold")
+             (ml-check-op (at (at x 1) 1) ops) (ml-check-op (at (at x 1) 2) ops)
+             (ml-check-op (at (at x 2) 1) ops))
+            (else (progn0)))
+      (fold (i (cond ((= op "fold") 3) ((= op "let*") 2) (else 1)) (size x)) (k 0)
+        (ml-check-op (at x i) ops) 0)
+      (progn0))))
+
 ; Lower checked mark-stack Lispect directly to LLVM. Named SSA values
 ; avoid collisions with anonymous temporaries in the host translation unit.
 ; Alloca slots for value-producing branches are promoted by LLVM.
