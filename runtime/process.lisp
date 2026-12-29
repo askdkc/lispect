@@ -22,8 +22,25 @@
       (redirect input 0) (redirect out 1) (redirect errors 2)
       (sys_execvp (field v 8) (+ v 8)) (sys__exit 127))
     (sys_free v) (wait_child pid)))
+; Project builds can keep compiler scratch I/O on the same volume as
+; their outputs. Preserve the libc default for other invocations.
+(defun process_scratch () i64
+  (let* ((base (sys_getenv (addr "LISPECT_STAGE_DIR"))))
+    (when (and (/= base 0) (/= (ld8 base) 47)) (die (addr "expected absolute staging directory")))
+    base))
+(defun process_stream () i64
+  (let* ((base (process_scratch)))
+    (if (= base 0) (sys_tmpfile)
+      (let* ((path (concat base (addr "/stream.XXXXXX"))) (fd (sys_mkstemp path)))
+        (when (< fd 0) (die (addr "cannot stage process stream")))
+        (when (/= (sys_unlink path) 0)
+          (sys_close fd) (die (addr "cannot anonymize process stream")))
+        (sys_free path)
+        (let* ((f (sys_fdopen fd (addr "w+"))))
+          (when (= f 0) (sys_close fd))
+          f)))))
 (defun staged ((input i64)) i64
-  (let* ((f (sys_tmpfile)))
+  (let* ((f (process_stream)))
     (when (or (= f 0) (< (sys_fputs input f) 0) (/= (sys_fseek f 0 0) 0))
       (die (addr "cannot stage process"))) f))
 (defun rewind_read ((d i64) (f i64)) i64
@@ -33,7 +50,7 @@
   (rewind_read root f) (p_node root root) (append_value (obj d) root))
 (defun p_process ((d i64) (command i64) (input i64)) i64
   (node_access command false)
-  (let* ((in (staged (text input))) (out (sys_tmpfile)) (errors (sys_tmpfile))
+  (let* ((in (staged (text input))) (out (process_stream)) (errors (process_stream))
          (name (text (+ (obj command) 56))) (n (field (obj command) 32))
          (v (arguments (if (= (ld8 name) 0) (ld (global 88)) name) n)))
     (when (or (= out 0) (= errors 0)) (die (addr "cannot stage process")))
@@ -43,7 +60,7 @@
       (decimal_out root status) (p_node d root)
       (append_output d root out) (append_output d root errors) (leave root))))
 (defun solver ((d i64) (input i64) (optional bool)) i64
-  (let* ((in (staged (text input))) (out (check_ptr (sys_tmpfile)))
+  (let* ((in (staged (text input))) (out (check_ptr (process_stream)))
          (v (arguments (addr "z3") 2)))
     (argv_push v (addr "-in")) (argv_push v (addr "-smt2"))
     (let* ((status (spawn v in out 0)))
@@ -100,9 +117,14 @@
          (ok (and (compile_exe (text code) dir exe) (= (sys_rename exe (text dest)) 0))))
     (discard dir exe)
     (unless ok (die (addr "E_BUILD: native build failed"))) (number_out d 0)))
+(defun execution_dir () i64
+  (let* ((base (process_scratch)))
+    (if (= base 0) (stage_dir (addr "/tmp/lispect-run"))
+      (let* ((prefix0 (concat base (addr "/lispect-run"))) (dir (stage_dir prefix0)))
+        (sys_free prefix0) dir))))
 (defun p_run ((d i64) (code i64) (offset i64)) i64
   (when (or (< (ld offset) 0) (> (ld offset) (global 80))) (die (addr "invalid argument offset")))
-  (let* ((dir (stage_dir (addr "/tmp/lispect-run"))) (exe (concat dir (addr "/app")))
+  (let* ((dir (execution_dir)) (exe (concat dir (addr "/app")))
          (v (arguments exe (- (global 80) (ld offset)))))
     (unless (compile_exe (text code) dir exe)
       (discard dir exe) (die (addr "E_BUILD: native build failed")))

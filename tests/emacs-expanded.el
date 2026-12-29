@@ -3,7 +3,10 @@
 (require 'ert)
 (require 'edebug)
 (require 'cl-lib)
-(load (expand-file-name "../emacs/library-forms.el" (file-name-directory load-file-name)) nil t t)
+(load (if (equal (car command-line-args-left) "--forms")
+          (progn (pop command-line-args-left) (pop command-line-args-left))
+        (expand-file-name "../emacs/library-forms.el" (file-name-directory load-file-name)))
+      nil t t)
 
 ;; The helper belongs to files-x.el, which has not yet loaded. Its
 ;; defsubst body must run without installing any global definition.

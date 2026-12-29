@@ -2,6 +2,27 @@
 set -eu
 
 root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd -P)
+# Route source trees before delegating ordinary single-file compilations.
+case "${1-}" in
+    compile) shift; exec python3 -B "$root/tools/emacs-compile.py" "$@" ;;
+    build)
+        case "${3-}/${4-}" in -o/*.app) shift; exec python3 -B "$root/tools/emacs-compile.py" "$@" ;; esac
+        if [ "${2-}" = --emacs ] || [ -f "${2-}/src/emacs.c" ] || [ -f "${2-}/kit.json" ]; then
+            shift
+            exec python3 -B "$root/tools/emacs-compile.py" "$@"
+        fi
+        ;;
+    emacs)
+        if [ "${2-}" = build ]; then
+            shift 2
+            exec python3 -B "$root/tools/emacs-compile.py" "$PWD" --in-tree "$@"
+        fi
+        if [ "${2-}" = compile ]; then
+            shift 2
+            exec python3 -B "$root/tools/emacs-compile.py" "$@"
+        fi
+        ;;
+esac
 if [ -x "$root/lispect" ] && [ "${1-}" != emacs ]; then
     export LISPECT_RUNTIME_DIR="$root/compiler"
     exec "$root/lispect" "$@"
@@ -17,17 +38,35 @@ if [ "${1-}" != emacs ]; then
     fi
     exec "$root/target/arm64/lispect" "$@"
 fi
+# Direct projects carry the exact compiler tools used for this workspace.
+case "${2-}" in
+    remaining|preflight|retry|check-mixed) compiled=${3-} ;;
+    plan-native) compiled=${4-} ;;
+    *) compiled= ;;
+esac
+if [ -n "$compiled" ] && [ -z "${LISPECT_EMACS_BIN:-}" ] && [ -d "$compiled" ]; then
+    compiled=$(cd "$compiled" && pwd -P)
+    parent=${compiled%/*}
+    if [ "${compiled##*/}" = compiled ] && [ -f "$parent/emacs-build.json" ] &&
+       [ -d "$parent/compiler" ] && [ ! -L "$parent/compiler" ]; then
+        export LISPECT_EMACS_BIN="$parent/compiler"
+    fi
+fi
 if [ "${2-}" = remaining ]; then
     shift 2
     exec python3 "$root/tools/emacs-remaining.py" "$@"
+fi
+if [ "${2-}" = plan-native ]; then
+    shift 2
+    exec python3 -B "$root/tools/emacs-native-plan.py" "$@"
 fi
 if [ "${2-}" = preflight ]; then
     shift 2
     exec python3 "$root/tools/emacs-plan.py" "$@"
 fi
-if [ "${2-}" = native ] || [ "${2-}" = export ] || [ "${2-}" = rebuild ] || [ "${2-}" = retry ]; then
+if [ "${2-}" = check-mixed ] || [ "${2-}" = native ] || [ "${2-}" = export ] || [ "${2-}" = rebuild ] || [ "${2-}" = retry ]; then
     shift
-    exec python3 "$root/tools/emacs-kit.py" "$@"
+    exec python3 -B "$root/tools/emacs-kit.py" "$@"
 fi
 if [ "${2-}" = rebuild-units ]; then
     shift 2
@@ -41,23 +80,5 @@ if [ "${2-}" = cross ]; then
     shift 2
     exec "$root/tools/emacs-cross" "$@"
 fi
-if [ "$#" -ne 2 ] || [ "$2" != build ]; then
-    echo 'Usage: lispect emacs build | lispect emacs export WORK KIT [JOBS] | lispect emacs native KIT OUT [JOBS] | lispect emacs rebuild KIT OUT [JOBS] | lispect emacs remaining WORK [JOBS] | lispect emacs preflight WORK [JOBS] | lispect emacs retry WORK [JOBS] | lispect emacs rebuild-units UNITS OUT [JOBS] | lispect emacs install [WORK DEST.app] | lispect emacs cross {prepare|core|all|eln} [EMACS_SOURCE [WORK [JOBS]]] | lispect emacs cross install EMACS_SOURCE WORK DEST.app [JOBS] [--resume]' >&2
-    exit 2
-fi
-if [ ! -f src/emacs.c ] || [ ! -d nextstep ]; then
-    echo 'Run lispect emacs build in the Emacs 31.1.90 source directory.' >&2
-    exit 1
-fi
-app=nextstep/Emacs.app
-if [ -e "$app" ] || [ -L "$app" ]; then
-    echo "$app already exists. Move it aside before building." >&2
-    exit 1
-fi
-
-mkdir -p "$root/target"
-work=$(mktemp -d "$root/target/emacs-core.XXXXXX")
-echo "Emacs build logs: $work"
-make -C "$root" build-emacs-core EMACS_SOURCE="$PWD" CORE_WORK="$work"
-mv "$work/Lispect.app" "$app"
-echo "Built $app"
+echo 'Usage: lispect emacs build [--plan] | lispect emacs compile SOURCE [OPTIONS] | lispect emacs export WORK KIT [JOBS] | lispect emacs plan-native KIT WORK [--verify] | lispect emacs native KIT OUT [JOBS] | lispect emacs rebuild KIT OUT [JOBS] | lispect emacs remaining WORK [JOBS] | lispect emacs preflight WORK [JOBS] | lispect emacs check-mixed WORK [JOBS] | lispect emacs retry WORK [JOBS] [--plan] | lispect emacs rebuild-units UNITS OUT [JOBS] | lispect emacs install [WORK DEST.app] | lispect emacs cross {prepare|core|all|eln} [EMACS_SOURCE [WORK [JOBS]]] | lispect emacs cross install EMACS_SOURCE WORK DEST.app [JOBS] [--resume] [--plan] [--bootstrap EMACS] [--compare]' >&2
+exit 2

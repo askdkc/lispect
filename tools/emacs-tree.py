@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -11,37 +12,56 @@ import sys
 import tempfile
 
 
-def digest(path):
+def digest(path, binary=None):
     h = sha256()
     with path.open("rb") as f:
+        unicode_table = False
+        first = True
         for block in iter(lambda: f.read(256 * 1024), b""):
             h.update(block)
+            if binary is not None:
+                if first:
+                    first = False
+                    if block.startswith(b";ELC"):
+                        binary[path] = "BYTECODE"
+                    elif path.name.startswith("uni-") and b"unidata-gen-file" in block[4:260]:
+                        unicode_table = True
+                if unicode_table and b"\0" in block:
+                    binary[path] = "UNIDATA"
+                    unicode_table = False
     return h.hexdigest()
 
 
-def identity(tool, target):
+def identity(tool, target, profile=None):
     def query(*args):
         return subprocess.check_output(args, text=True).strip()
 
-    # The compiler also probes the exact ABI in each batch before linking.
-    return [digest(tool), query(tool, "abi", "--emacs=" + target),
+    # A project build already has the validated, complete ABI profile.
+    abi = profile if profile is not None else query(tool, "abi-profile", target)
+    return [digest(tool), abi,
             query("clang", "--version"), query("xcrun", "--show-sdk-path"),
             sha256(query("clang", "-mcpu=native", "-dM", "-E", "-x", "c", "/dev/null").encode()).hexdigest(),
             {k: os.getenv(k) for k in ("SDKROOT", "DEVELOPER_DIR", "MACOSX_DEPLOYMENT_TARGET",
                                       "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH")}]
 
 
-def inputs():
+def inputs(index=None, binary=None):
     for directory, _, files in os.walk(".", onerror=raise_error):
         # require imports templates only from sibling .el files. Include
         # symlinked dependencies in the key even though find skips them.
         names = sorted(n for n in files if n.lower().endswith(".el"))
         if not names:
             continue
-        siblings = [Path(directory, n) for n in names]
-        key = sha256(json.dumps([(p.name, digest(p)) for p in siblings if p.is_file()]).encode()).hexdigest()
+        siblings = [p for n in names if (p := Path(directory, n)).is_file()]
+        # Match the compiler's restricted require names and the actual
+        # filesystem's case behavior. Include symlinked regular files.
+        features = sorted({p.stem.lower() for p in siblings if re.fullmatch(r"[a-zA-Z0-9_-]+", p.stem)
+                           and (p.name == p.name.lower() or p.with_name(p.name.lower()).is_file())})
+        if index is not None:
+            index[Path(directory)] = "(" + " ".join(features) + ")"
+        key = sha256(json.dumps([features, [(p.name, digest(p, binary)) for p in siblings]]).encode()).hexdigest()
         for path in siblings:
-            if path.name.endswith(".el") and path.is_file() and not path.is_symlink():
+            if path.name.endswith(".el") and not path.is_symlink():
                 if any(c in str(path) for c in "\t\r\n"):
                     raise ValueError("ELN manifest requires single-line paths without tabs")
                 yield path, key
@@ -136,12 +156,19 @@ def publish(out, changes):
     shutil.rmtree(backup)
 
 
-def build(tool, target, out, batch):
+def batch_input(profile, index, batch):
+    # One list per distinct directory, in first-use order. No filesystem
+    # paths enter the Lispect reader. Directory names stay in argv.
+    dirs = dict.fromkeys(path.parent for path in batch)
+    return ("\n".join([profile, *(index[d] for d in dirs)]) + "\n").encode()
+
+
+def build(tool, profile, index, out, batch):
     with tempfile.TemporaryDirectory(dir=out) as tmp:
-        args = [tool, "eln-batch", target]
+        args = [tool, "eln-batch", "--indexed-stdin"]
         for i, path in enumerate(batch):
             args.extend(["./" + str(path), Path(tmp, f"{i}.eln"), path.parent])
-        result = subprocess.run(args, capture_output=True)
+        result = subprocess.run(args, input=batch_input(profile, index, batch), capture_output=True)
         rows = result.stdout.decode().splitlines()
         if result.returncode or len(rows) != len(batch):
             sys.stderr.buffer.write(result.stderr)
@@ -183,20 +210,14 @@ def main(tool, target, root, out, jobs, incremental):
                     old = previous
         except (KeyError, TypeError, ValueError):
             pass
-    files = dict(inputs())
+    index, binary = {}, {}
+    files = dict(inputs(index, binary))
     records, pending, rows = {}, [], []
     checked = set()
     for path, key in files.items():
-        with path.open("rb") as f:
-            if f.read(4) == b";ELC":
-                rows.append("BYTECODE\t./" + str(path))
-                continue
-            # The configured tree also contains generated Unicode data
-            # with literal NUL bytes. Keep these as Emacs data resources.
-            if (path.name.startswith("uni-") and b"unidata-gen-file" in f.read(256)
-                    and b"\0" in path.read_bytes()):
-                rows.append("UNIDATA\t./" + str(path))
-                continue
+        if path in binary:
+            rows.append(binary[path] + "\t./" + str(path))
+            continue
         dest = artifact(out, path, checked)
         entry = old.get(str(path))
         if (isinstance(entry, list) and len(entry) == 3 and entry[0] == key and valid_row(path, entry[2])
@@ -204,7 +225,7 @@ def main(tool, target, root, out, jobs, incremental):
             records[str(path)] = entry
         else:
             pending.append(path)
-    # Spread small trees across workers. Large trees amortize Emacs startup.
+    # Spread small trees across workers. Share the validated ABI across batches.
     width = min(16, max(1, (len(pending) + jobs - 1) // jobs))
     with tempfile.TemporaryDirectory(dir=out) as tmp:
         stage = Path(tmp)
@@ -212,7 +233,7 @@ def main(tool, target, root, out, jobs, incremental):
         replacements = []
         with ThreadPoolExecutor(max_workers=jobs) as pool:
             batches = (pending[i:i+width] for i in range(0, len(pending), width))
-            for batch in pool.map(lambda b: build(tool, target, stage, b), batches):
+            for batch in pool.map(lambda b: build(tool, profile[1], index, stage, b), batches):
                 for name, (checksum, row, log_hash) in batch.items():
                     records[name] = [files[Path(name)], checksum, row]
                     new_logs[name] = log_hash

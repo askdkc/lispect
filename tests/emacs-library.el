@@ -26,6 +26,13 @@
   ;; Resolve every slot without executing arbitrary top-level library forms.
   (with-temp-buffer
     (insert-file-contents manifest)
+    (let ((init (expand-file-name "initializers.tsv" (file-name-directory manifest))))
+      (when (file-exists-p init)
+        (cl-assert (native-comp-function-p (symbol-function 'lispect--i)))
+        (cl-assert (native-comp-function-p (symbol-function 'lispect--b)))
+        (goto-char (point-max))
+        (insert-file-contents init)
+        (goto-char (point-min))))
     (while (not (eobp))
       (let* ((fields (split-string (buffer-substring (point) (line-end-position)) "\t"))
              (id (string-to-number (nth 2 fields)))

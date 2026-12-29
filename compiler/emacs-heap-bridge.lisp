@@ -1156,6 +1156,29 @@ b _abort")
 
 ; The fixed imports are only visible to the embedded memory module.
 ; User-supplied scalar programs never share this instruction table.
+; The core and the POSIX object refer to these exports by name and
+; calling convention. Keep their types and ordering stable across edits.
+; Mark-stack bodies have already been lowered into core/alloc.lisp.
+(defun hp-validate-runtime ((text str) (baseline str)) str
+  (let ((defs (read-all text)) (expected (read-all baseline)))
+    (require (= (size defs) (size expected)) "runtime: definition count changed")
+    (fold (i 0 (size defs)) (k 0)
+      (let ((d (at defs i)) (e (at expected i)))
+        (require (and (= (head d) "defun") (>= (size d) 5)
+                      (= (get d 1) (get e 1)) (iv-same (at d 2) (at e 2))
+                      (iv-same (at d 3) (at e 3))) "runtime: incompatible ABI")
+        (when (ml-mark? (get e 1))
+          (require (iv-same d e) "runtime: edit the lowered mark stack in core/alloc.lisp"))
+        0))
+    text))
+(defun hp-project-part ((file str) (baseline str)) str
+  (if (= (argc) 2) baseline
+    (progn
+      (require (and (= (argc) 3) (> (bytes (arg 2)) 0)) "runtime: expected project directory")
+      (hp-validate-runtime (read-file (cat3 (arg 2) "/" file)) baseline))))
+(defun hp-project-memory () str (hp-project-part "memory.lisp" (hp-memory-source)))
+(defun hp-project-emacs () str (hp-project-part "emacs.lisp" (hp-emacs-source)))
+
 (defun hp-memory-native ((labels i64) (source str) (emit bool) (port bool)) unit
   (let* ((bindings (node "")) (decls (node "")) (defs (nm-checked source))
          (pieces (node "")))
@@ -1265,7 +1288,7 @@ b _abort")
           (progn0))))))
 
 (defun hp-emacs-object () unit
-  (hp-memory-native 0 (cat3 (hp-memory-source) "\n" (hp-emacs-source)) true true)
+  (hp-memory-native 0 (cat3 (hp-project-memory) "\n" (hp-project-emacs)) true true)
   ; One 64-byte black leaf followed by root, low, high and table bytes.
   (print ".private_extern _lp_mem_z\n.zerofill __DATA,__bss,_lp_mem_z,96,3\n.text\n.p2align 2")
   (unless (= (arg 0) "emacs-base") (print ".private_extern _lp_mark_stk\n.zerofill __DATA,__bss,_lp_mark_stk,24,3\n.text\n.p2align 2"))

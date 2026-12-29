@@ -2,7 +2,9 @@
 
 (load (expand-file-name "library-forms.el" (file-name-directory load-file-name)) nil t t)
 
-(defun lispect-definition (name fn)
+(load (expand-file-name "preload-check.el" (file-name-directory load-file-name)) nil t t)
+
+(defun lispect-definition (name fn owners)
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
         (lispect--specials nil)
         (lispect--inline-getters t)
@@ -24,7 +26,7 @@
                (setq body (cdr normalized))
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
-      (let ((source (symbol-file name 'defun)))
+      (let ((source (lispect-preload-owner name owners)))
         (when (and source (string-prefix-p (car load-path) source)
                    (string-suffix-p ".el" source))
           ;; Keep argument names in the same form as byte-compile-lambda.
@@ -60,13 +62,14 @@
             (forward-line 1)))))))
 
 (let ((dir (pop command-line-args-left)) defs
+      (owners (lispect-preload-owners load-history))
       (print-length nil) (print-level nil) (print-quoted nil)
       (print-escape-newlines t) (print-escape-control-characters t)
       (coding-system-for-write 'utf-8-unix))
   (mapatoms (lambda (s)
               (let ((fn (symbol-function s)))
                 (when (interpreted-function-p fn)
-                  (let ((row (lispect-definition s fn)))
+                  (let ((row (lispect-definition s fn owners)))
                     (when row (push row defs)))))))
   (lispect-preload-docs dir defs)
   (setq defs (sort defs (lambda (a b) (string< (car a) (car b)))))

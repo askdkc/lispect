@@ -1,0 +1,43 @@
+;;; Compare the complete adapter batch with standalone source conversion.
+(in-package :frontend-test)
+(load-range "emacs-core" "cc-env " "cc-convert ")
+(load-range "emacs-core" "cc-routine " "cc-glyph ")
+(load-range "emacs-core" "cc-family-begin " "cc-program ")
+(load-range "emacs-core" "cc-buffer " "cc-extra ")
+(load-range "emacs-core" "cc-with-header " "cc-build-object ")
+(load-range "emacs-flow" "flow-id ")
+(load-range "emacs-sort" "ts-host " "ts-arrays ")
+(load-range "emacs-heap-bridge" "hp-allocators " "hp-reverse-fold? ")
+(defvar *operation* "adapt-batch")
+(defun arg (i) (assert (zerop i)) *operation*)
+;; The native driver embeds this source. Typecheck separately with
+;; lispect check compiler/emacs-heap.lisp when exercising the SBCL host.
+(defun hp-program ()
+  (let ((defs (node "")))
+    (loop for d across (children (read-all (read-file "compiler/emacs-heap.lisp"))) do
+      (assert (equal "defun" (head d)))
+      (push! defs (one (get d 1) d)))
+    defs))
+(let* ((dir (second sb-ext:*posix-argv*))
+       (line (with-open-file (in "Makefile")
+               (loop for row = (read-line in nil) while row
+                     when (begins row "CORE_FILES = ") return (subseq row 13))))
+       (files (read-all line))
+       (out (make-hash-table :test 'equal))
+       (*output* nil))
+  (cc-adapt-batch dir files)
+  (loop for (header text) on (reverse *output*) by #'cddr do
+    (let* ((sep (position #\Tab header)) (name (subseq header 0 sep)))
+      (assert (= (length text) (parse-integer header :start (1+ sep))))
+      (assert (not (gethash name out)))
+      (setf (gethash name out) text)))
+  (assert (= (1+ (size files)) (hash-table-count out)))
+  (assert (equal (cat (dp-source dir) (string #\Newline)) (gethash "primitives.lisp" out)))
+  (loop for entry across (children files) for name = (tag entry) do
+    (let* ((*operation* (if (equal name "alloc.c") "heap-ir" "adapt"))
+           (expected (cond ((equal name "lisp.h") (dp-chartab-header (cc-source dir name)))
+                           ((equal name "alloc.c") (cat (flow-header) (cc-adapt dir name)))
+                           (t (cc-adapt dir name)))))
+      (assert (equal expected (gethash name out)) () "Changed output for ~A" name)))
+  (assert (search "lp_flow_enter (" (gethash "alloc.c" out) :start2 (length (flow-header))))
+  (format t "~D adapter outputs matched including both Objective-C units and heap transitions~%" (size files)))

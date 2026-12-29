@@ -1,48 +1,39 @@
-(linkage "; Leaf operations for the pinned Darwin Lisp_Object layout. Each access
-; checks the tag at the point of use. No untagged address leaves a leaf.
-declare i64 @dp_positions()
-declare i64 @dp_poll()
-declare i64 @dp_bad_length(i64, i64) noreturn
-declare void @circular_list(i64) noreturn
-declare void @lp_wrong_list(i64) noreturn
-declare void @lp_wrong_cons(i64) noreturn
-declare void @abort() noreturn
-
-define internal i64 @dp_invalid() alwaysinline {
-")
-(native ("@dp_invalid") i64 0 ()
+(native-module 1)
+(comment " Leaf operations for the pinned Darwin Lisp_Object layout. Each access")
+(comment " checks the tag at the point of use. No untagged address leaves a leaf.")
+(extern "@dp_positions" i64 "" "")
+(extern "@dp_poll" i64 "" "")
+(extern "@dp_bad_length" i64 "" "noreturn" (i64 "") (i64 ""))
+(extern "@circular_list" void "" "noreturn" (i64 ""))
+(extern "@lp_wrong_list" void "" "noreturn" (i64 ""))
+(extern "@lp_wrong_cons" void "" "noreturn" (i64 ""))
+(extern "@abort" void "" "noreturn")
+(newline)
+(native ("@dp_invalid" (abi "internal" "alwaysinline")) i64 0 ()
   (block "0" ()
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_bad_list(i64 %x) alwaysinline {
-")
-(native ("@dp_bad_list") i64 1 ((i64 "%x"))
+(newline)
+(native ("@dp_bad_list" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x"))
   (block "0" ()
     (do (invoke "" "" "" "@lp_wrong_list" "" (i64 "" 0)))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_bad_cons(i64 %x) alwaysinline {
-")
-(native ("@dp_bad_cons") i64 1 ((i64 "%x"))
+(newline)
+(native ("@dp_bad_cons" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x"))
   (block "0" ()
     (do (invoke "" "" "" "@lp_wrong_cons" "" (i64 "" 0)))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cycle(i64 %tail) alwaysinline {
-")
-(native ("@dp_cycle") i64 1 ((i64 "%tail"))
+(newline)
+(native ("@dp_cycle" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%tail"))
   (block "0" ()
     (do (invoke "" "" "" "@circular_list" "" (i64 "" 0)))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_length(i64 %n) alwaysinline {
-")
-(native ("@dp_length") i64 1 ((i64 "%n") (i1 "%ok") (i64 "%bits") (i64 "%value"))
+(newline)
+(native ("@dp_length" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%n") (i1 "%ok") (i64 "%bits") (i64 "%value"))
   (block "0" ()
     (bind 1 (compare icmp "ule" i64 0 "2305843009213693951"))
     (branch 1 (1) (2)))
@@ -54,48 +45,36 @@ define internal i64 @dp_length(i64 %n) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_new_pair(i64 %key, i64 %value) alwaysinline {
-")
-(native ("@dp_new_pair") i64 2 ((i64 "%key") (i64 "%value") (i64 "%cell"))
+(newline)
+(native ("@dp_new_pair" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%key") (i64 "%value") (i64 "%cell"))
   (block "0" ()
     (bind 2 (invoke "" "" "" "@Fcons" "" (i64 "" 0) (i64 "" 1)))
     (return 2)))
 
-(linkage "}
-define internal i64 @dp_new_cons(i64 %value) alwaysinline {
-")
-(native ("@dp_new_cons") i64 1 ((i64 "%value") (i64 "%cell"))
+(newline)
+(native ("@dp_new_cons" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%value") (i64 "%cell"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@Fcons" "" (i64 "" 0) (i64 "" "0")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_nil() alwaysinline {
-")
-(native ("@dp_nil") i64 0 ()
+(newline)
+(native ("@dp_nil" (abi "internal" "alwaysinline")) i64 0 ()
   (block "0" ()
     (return "0")))
 
-(linkage "}
-define internal i64 @dp_true() alwaysinline {
-")
-(native ("@dp_true") i64 0 ()
+(newline)
+(native ("@dp_true" (abi "internal" "alwaysinline")) i64 0 ()
   (block "0" ()
     (return "48")))
 
-(linkage "}
-define internal i64 @dp_tag(i64 %x) alwaysinline {
-")
-(native ("@dp_tag") i64 1 ((i64 "%x") (i64 "%tag"))
+(newline)
+(native ("@dp_tag" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (i64 "%tag"))
   (block "0" ()
     (bind 1 (binary and "" 0 "7"))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_fix(i64 %x) alwaysinline {
-")
-(native ("@dp_fix") i64 1 ((i64 "%x") (i64 "%tag") (i1 "%ok") (i64 "%n") (i64 "%value"))
+(newline)
+(native ("@dp_fix" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (i64 "%tag") (i1 "%ok") (i64 "%n") (i64 "%value"))
   (block "0" ()
     (bind 1 (binary and "" 0 "3"))
     (bind 2 (compare icmp "eq" i64 1 "2"))
@@ -103,10 +82,8 @@ define internal i64 @dp_fix(i64 %x) alwaysinline {
     (bind 4 (choose i1 2 3 "-1"))
     (return 4)))
 
-(linkage "}
-define internal ptr @dp_base(i64 %x, i64 %tag) alwaysinline {
-")
-(native ("@dp_base") ptr 2 ((i64 "%x") (i64 "%tag") (i64 "%t") (i1 "%match") (i1 "%present") (i1 "%ok") (i64 "%addr") (ptr "%ptr"))
+(newline)
+(native ("@dp_base" (abi "internal" "alwaysinline" "" "")) ptr 2 ((i64 "%x") (i64 "%tag") (i64 "%t") (i1 "%match") (i1 "%present") (i1 "%ok") (i64 "%addr") (ptr "%ptr"))
   (block "0" ()
     (bind 2 (binary and "" 0 "7"))
     (bind 3 (compare icmp "eq" i64 2 1))
@@ -121,20 +98,16 @@ define internal ptr @dp_base(i64 %x, i64 %tag) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_chars(i64 %x) alwaysinline {
-")
-(native ("@dp_chars") i64 1 ((i64 "%x") (ptr "%p") (i64 "%len"))
+(newline)
+(native ("@dp_chars" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (i64 "%len"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "4")))
     (bind 2 (read "" 1 8))
     (return 2)))
 
-(linkage "}
-; The first non-Lisp word in a bool vector holds its bit count.
-define internal i64 @dp_bool_size(i64 %x) alwaysinline {
-")
-(native ("@dp_bool_size") i64 1 ((i64 "%x") (ptr "%p") (i64 "%h") (i64 "%kind") (i1 "%valid") (ptr "%field") (i64 "%n"))
+(newline)
+(comment " The first non-Lisp word in a bool vector holds its bit count.")
+(native ("@dp_bool_size" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (i64 "%h") (i64 "%kind") (i1 "%valid") (ptr "%field") (i64 "%n"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 2 (read "" 1 8))
@@ -149,29 +122,23 @@ define internal i64 @dp_bool_size(i64 %x) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_bytes(i64 %x) alwaysinline {
-")
-(native ("@dp_bytes") i64 1 ((i64 "%x") (ptr "%p") (ptr "%field") (i64 "%len"))
+(newline)
+(native ("@dp_bytes" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (ptr "%field") (i64 "%len"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "4")))
     (bind 2 (offset "" "i64" ptr 1 (i64 "1")))
     (bind 3 (read "" 2 8))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_header(i64 %x) alwaysinline {
-")
-(native ("@dp_header") i64 1 ((i64 "%x") (ptr "%p") (i64 "%h"))
+(newline)
+(native ("@dp_header" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (i64 "%h"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 2 (read "" 1 8))
     (return 2)))
 
-(linkage "}
-define internal i64 @dp_slot(i64 %x, i64 %kind, i64 %i) alwaysinline {
-")
-(native ("@dp_slot") i64 3 ((i64 "%x") (i64 "%kind") (i64 "%i") (ptr "%p") (i64 "%h") (i64 "%bits") (i64 "%code") (i64 "%wanted") (i1 "%match") (i64 "%size") (i1 "%enough") (i1 "%ok") (ptr "%field") (i64 "%value"))
+(newline)
+(native ("@dp_slot" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%x") (i64 "%kind") (i64 "%i") (ptr "%p") (i64 "%h") (i64 "%bits") (i64 "%code") (i64 "%wanted") (i1 "%match") (i64 "%size") (i1 "%enough") (i1 "%ok") (ptr "%field") (i64 "%value"))
   (block "0" ()
     (bind 3 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 4 (read "" 3 8))
@@ -191,75 +158,62 @@ define internal i64 @dp_slot(i64 %x, i64 %kind, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_code(i64 %x) alwaysinline {
-")
-(native ("@dp_code") i64 1 ((i64 "%x") (i64 "%v"))
+(newline)
+(native ("@dp_code" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (i64 "%v"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_slot" "" (i64 "" 0) (i64 "" "31") (i64 "" "2")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_symbol(i64 %x) alwaysinline {
-")
-(native ("@dp_symbol") i64 1 ((i64 "%x") (i64 "%v"))
+(newline)
+(native ("@dp_symbol" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (i64 "%v"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_slot" "" (i64 "" 0) (i64 "" "6") (i64 "" "1")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_first(i64 %x) alwaysinline {
-")
-(native ("@dp_first") i64 1 ((i64 "%x") (ptr "%p") (i64 "%v"))
+(newline)
+(native ("@dp_first" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (i64 "%v"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "3")))
     (bind 2 (read "" 1 8))
     (return 2)))
 
-(linkage "}
-define internal i64 @dp_rest(i64 %x) alwaysinline {
-")
-(native ("@dp_rest") i64 1 ((i64 "%x") (ptr "%p") (ptr "%q") (i64 "%v"))
+(newline)
+(native ("@dp_rest" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%x") (ptr "%p") (ptr "%q") (i64 "%v"))
   (block "0" ()
     (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "3")))
     (bind 2 (offset "" "i64" ptr 1 (i64 "1")))
     (bind 3 (read "" 2 8))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_set_first(i64 %x, i64 %v) alwaysinline {
-")
-(native ("@dp_set_first") i64 2 ((i64 "%x") (i64 "%v") (ptr "%p"))
+(newline)
+(native ("@dp_set_first" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%v") (ptr "%p"))
   (block "0" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "3")))
     (write "" i64 1 2 8)
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_set_rest(i64 %x, i64 %v) alwaysinline {
-")
-(native ("@dp_set_rest") i64 2 ((i64 "%x") (i64 "%v") (ptr "%p") (ptr "%q"))
+(newline)
+(native ("@dp_set_rest" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%v") (ptr "%p") (ptr "%q"))
   (block "0" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "3")))
     (bind 3 (offset "" "i64" ptr 2 (i64 "1")))
     (write "" i64 1 3 8)
     (return 1)))
 
-(linkage "}
-declare void @args_out_of_range(i64, i64) noreturn
-declare i64 @__gmpz_tdiv_ui(ptr, i64)
-declare i64 @dp_bad_index(i64, i64) noreturn
-define internal i64 @dp_range(i64 %array, i64 %idx) alwaysinline {
-")
-(native ("@dp_range") i64 2 ((i64 "%array") (i64 "%idx"))
+(newline)
+
+; Element access for the pinned Darwin ABI. The caller checks Lisp errors.
+; Each leaf also checks the layout and index before loading its payload.
+(extern "@args_out_of_range" void "" "noreturn" (i64 "") (i64 ""))
+(extern "@__gmpz_tdiv_ui" i64 "" "" (ptr "") (i64 ""))
+(extern "@dp_bad_index" i64 "" "noreturn" (i64 "") (i64 ""))
+(native ("@dp_range" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%array") (i64 "%idx"))
   (block "entry" ()
     (do (invoke "" "" "" "@args_out_of_range" "" (i64 "" 0) (i64 "" 1)))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_remainder(i64 %n, i64 %d) alwaysinline {
-")
-(native ("@dp_remainder") i64 2 ((i64 "%n") (i64 "%d") (i1 "%ok") (i64 "%r"))
+(newline)
+(native ("@dp_remainder" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%n") (i64 "%d") (i1 "%ok") (i64 "%r"))
   (block "entry" ()
     (bind 2 (compare icmp "sgt" i64 1 "0"))
     (branch 2 (1) (2)))
@@ -270,10 +224,8 @@ define internal i64 @dp_remainder(i64 %n, i64 %d) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_checked_kind(i64 %x, i64 %kind) alwaysinline {
-")
-(native ("@dp_checked_kind") ptr 2 ((i64 "%x") (i64 "%kind") (ptr "%p") (i64 "%h") (i64 "%bits") (i1 "%match"))
+(newline)
+(native ("@dp_checked_kind" (abi "internal" "alwaysinline" "" "")) ptr 2 ((i64 "%x") (i64 "%kind") (ptr "%p") (i64 "%h") (i64 "%bits") (i1 "%match"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 3 (read "" 2 8))
@@ -286,10 +238,8 @@ define internal ptr @dp_checked_kind(i64 %x, i64 %kind) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_big_index(i64 %x, i64 %period) alwaysinline {
-")
-(native ("@dp_big_index") i64 2 ((i64 "%x") (i64 "%period") (ptr "%p") (i1 "%test") (ptr "%field") (i32 "%size") (i64 "%v") (ptr "%mpz") (i64 "%r"))
+(newline)
+(native ("@dp_big_index" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%period") (ptr "%p") (i1 "%test") (ptr "%field") (i32 "%size") (i64 "%v") (ptr "%mpz") (i64 "%r"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018460942336")))
     (bind 3 (compare icmp "eq" i64 1 "0"))
@@ -304,10 +254,8 @@ define internal i64 @dp_big_index(i64 %x, i64 %period) alwaysinline {
     (bind 8 (invoke "" "" "" "@__gmpz_tdiv_ui" "" (ptr "" 7) (i64 "" 1)))
     (return 8)))
 
-(linkage "}
-define internal i64 @dp_char_entry(i64 %x, i64 %i) alwaysinline {
-")
-(native ("@dp_char_entry") i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i1 "%ok") (i32 "%c") (i64 "%v"))
+(newline)
+(native ("@dp_char_entry" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i1 "%ok") (i32 "%c") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018964258816")))
     (bind 3 (compare icmp "ult" i64 1 "4194304"))
@@ -320,10 +268,8 @@ define internal i64 @dp_char_entry(i64 %x, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_byte_offset(i64 %x, i64 %i) alwaysinline {
-")
-(native ("@dp_byte_offset") i64 2 ((i64 "%x") (i64 "%i") (i64 "%chars") (i1 "%ok") (i64 "%v"))
+(newline)
+(native ("@dp_byte_offset" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%i") (i64 "%chars") (i1 "%ok") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
     (bind 3 (compare icmp "ult" i64 1 2))
@@ -335,10 +281,8 @@ define internal i64 @dp_byte_offset(i64 %x, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_byte(i64 %x, i64 %i) alwaysinline {
-")
-(native ("@dp_byte") i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%bytes") (i64 "%chars") (i1 "%uni") (i64 "%n") (i1 "%ok") (ptr "%field") (ptr "%data") (i1 "%present") (ptr "%addr") (i8 "%b") (i64 "%v"))
+(newline)
+(native ("@dp_byte" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%bytes") (i64 "%chars") (i1 "%uni") (i64 "%n") (i1 "%ok") (ptr "%field") (ptr "%data") (i1 "%present") (ptr "%addr") (i8 "%b") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "4")))
     (bind 3 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
@@ -361,10 +305,8 @@ define internal i64 @dp_byte(i64 %x, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_bit(i64 %x, i64 %i) alwaysinline {
-")
-(native ("@dp_bit") i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%n") (i1 "%ok") (i64 "%byte") (i64 "%bit") (ptr "%data") (ptr "%addr") (i8 "%b") (i64 "%wide") (i64 "%shifted") (i64 "%v"))
+(newline)
+(native ("@dp_bit" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%n") (i1 "%ok") (i64 "%byte") (i64 "%bit") (ptr "%data") (ptr "%addr") (i8 "%b") (i64 "%wide") (i64 "%shifted") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 3 (invoke "" "" "" "@dp_bool_size" "" (i64 "" 0)))
@@ -384,10 +326,8 @@ define internal i64 @dp_bit(i64 %x, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_vector_entry(i64 %x, i64 %i) alwaysinline {
-")
-(native ("@dp_vector_entry") i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%h") (i64 "%flag") (i1 "%plain") (i64 "%kind") (i1 "%record") (i1 "%closure") (i1 "%special") (i1 "%supported") (i64 "%slots") (i64 "%n") (i1 "%inside") (i1 "%ok") (ptr "%data") (ptr "%addr") (i64 "%v"))
+(newline)
+(native ("@dp_vector_entry" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%i") (ptr "%p") (i64 "%h") (i64 "%flag") (i1 "%plain") (i64 "%kind") (i1 "%record") (i1 "%closure") (i1 "%special") (i1 "%supported") (i64 "%slots") (i64 "%n") (i1 "%inside") (i1 "%ok") (ptr "%data") (ptr "%addr") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 3 (read "" 2 8))
@@ -412,16 +352,15 @@ define internal i64 @dp_vector_entry(i64 %x, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-; Each copy constructor gets tagged items. Never carry a string's
-; data pointer across an allocation or publish an uninitialized item.
-declare i64 @make_uninit_string(i64)
-declare i64 @make_uninit_multibyte_string(i64, i64)
-declare ptr @copy_intervals(ptr, i64, i64)
-declare void @llvm.memmove.p0.p0.i64(ptr, ptr, i64, i1 immarg)
-define internal i64 @dp_clone_slots(i64 %x, i64 %n) alwaysinline {
-")
-(native ("@dp_clone_slots") i64 2 ((i64 "%x") (i64 "%n") (ptr "%p") (i64 "%h") (i64 "%flags") (i64 "%flag") (i1 "%plain") (i1 "%record") (i1 "%allowed") (i64 "%bits") (i64 "%length") (i1 "%same") (i1 "%fits") (i1 "%valid") (i1 "%ok") (ptr "%data") (i64 "%v") (i64 "%r"))
+(newline)
+
+(comment " Each copy constructor gets tagged items. Never carry a string's")
+(comment " data pointer across an allocation or publish an uninitialized item.")
+(extern "@make_uninit_string" i64 "" "" (i64 ""))
+(extern "@make_uninit_multibyte_string" i64 "" "" (i64 "") (i64 ""))
+(extern "@copy_intervals" ptr "" "" (ptr "") (i64 "") (i64 ""))
+(extern "@llvm.memmove.p0.p0.i64" void "" "" (ptr "") (ptr "") (i64 "") (i1 "immarg"))
+(native ("@dp_clone_slots" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%x") (i64 "%n") (ptr "%p") (i64 "%h") (i64 "%flags") (i64 "%flag") (i1 "%plain") (i1 "%record") (i1 "%allowed") (i64 "%bits") (i64 "%length") (i1 "%same") (i1 "%fits") (i1 "%valid") (i1 "%ok") (ptr "%data") (i64 "%v") (i64 "%r"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 3 (read "" 2 8))
@@ -450,10 +389,8 @@ define internal i64 @dp_clone_slots(i64 %x, i64 %n) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_clone_bits(i64 %x, i64 %bits, i64 %bytes) alwaysinline {
-")
-(native ("@dp_clone_bits") i64 3 ((i64 "%x") (i64 "%bits") (i64 "%bytes") (i64 "%n") (i1 "%same") (i1 "%fits") (i64 "%rounded") (i64 "%width") (i1 "%exact") (i1 "%valid") (i1 "%ok") (i64 "%v") (i64 "%capacity") (i1 "%match") (ptr "%from") (ptr "%to") (ptr "%src") (ptr "%dst"))
+(newline)
+(native ("@dp_clone_bits" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%x") (i64 "%bits") (i64 "%bytes") (i64 "%n") (i1 "%same") (i1 "%fits") (i64 "%rounded") (i64 "%width") (i1 "%exact") (i1 "%valid") (i1 "%ok") (i64 "%v") (i64 "%capacity") (i1 "%match") (ptr "%from") (ptr "%to") (ptr "%src") (ptr "%dst"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bool_size" "" (i64 "" 0)))
     (bind 4 (compare icmp "eq" i64 3 1))
@@ -480,10 +417,8 @@ define internal i64 @dp_clone_bits(i64 %x, i64 %bits, i64 %bytes) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_text_extent(i64 %x, i64 %chars, i64 %bytes, i1 %multi) alwaysinline {
-")
-(native ("@dp_text_extent") ptr 4 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i1 "%multi") (ptr "%p") (i64 "%c") (i64 "%b") (i1 "%m") (i64 "%size") (i1 "%mode") (i1 "%cc") (i1 "%bc") (i1 "%positive") (i1 "%fits") (i1 "%counts") (i1 "%lengths") (i1 "%valid") (i1 "%ok"))
+(newline)
+(native ("@dp_text_extent" (abi "internal" "alwaysinline" "" "" "" "")) ptr 4 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i1 "%multi") (ptr "%p") (i64 "%c") (i64 "%b") (i1 "%m") (i64 "%size") (i1 "%mode") (i1 "%cc") (i1 "%bc") (i1 "%positive") (i1 "%fits") (i1 "%counts") (i1 "%lengths") (i1 "%valid") (i1 "%ok"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "4")))
     (bind 5 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
@@ -506,20 +441,16 @@ define internal ptr @dp_text_extent(i64 %x, i64 %chars, i64 %bytes, i1 %multi) a
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare void @args_out_of_range_3(i64, i64, i64) noreturn
-declare i64 @copy_text_properties(i64, i64, i64, i64, i64, i64)
-define internal i64 @dp_subrange(i64 %seq, i64 %from, i64 %to) alwaysinline {
-")
-(native ("@dp_subrange") i64 3 ((i64 "%seq") (i64 "%from") (i64 "%to"))
+(newline)
+(extern "@args_out_of_range_3" void "" "noreturn" (i64 "") (i64 "") (i64 ""))
+(extern "@copy_text_properties" i64 "" "" (i64 "") (i64 "") (i64 "") (i64 "") (i64 "") (i64 ""))
+(native ("@dp_subrange" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%seq") (i64 "%from") (i64 "%to"))
   (block "entry" ()
     (do (invoke "" "" "" "@args_out_of_range_3" "" (i64 "" 0) (i64 "" 1) (i64 "" 2)))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_slice_vector(i64 %x, i64 %lo, i64 %hi) alwaysinline {
-")
-(native ("@dp_slice_vector") i64 3 ((i64 "%x") (i64 "%lo") (i64 "%hi") (ptr "%p") (i64 "%size") (i1 "%plain") (i1 "%ordered") (i1 "%inside") (i1 "%range") (i1 "%ok") (ptr "%base") (ptr "%ptr") (i64 "%n") (i64 "%v"))
+(newline)
+(native ("@dp_slice_vector" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%x") (i64 "%lo") (i64 "%hi") (ptr "%p") (i64 "%size") (i1 "%plain") (i1 "%ordered") (i1 "%inside") (i1 "%range") (i1 "%ok") (ptr "%base") (ptr "%ptr") (i64 "%n") (i64 "%v"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
     (bind 4 (read "" 3 8))
@@ -539,10 +470,8 @@ define internal i64 @dp_slice_vector(i64 %x, i64 %lo, i64 %hi) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_boundary(i64 %x, i64 %index, i64 %chars, i64 %bytes) alwaysinline {
-")
-(native ("@dp_boundary") i64 4 ((i64 "%x") (i64 "%index") (i64 "%chars") (i64 "%bytes") (i1 "%end") (i1 "%zero") (i64 "%pos"))
+(newline)
+(native ("@dp_boundary" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%x") (i64 "%index") (i64 "%chars") (i64 "%bytes") (i1 "%end") (i1 "%zero") (i64 "%pos"))
   (block "entry" ()
     (bind 4 (compare icmp "eq" i64 1 2))
     (branch 4 (1) (2)))
@@ -557,12 +486,10 @@ define internal i64 @dp_boundary(i64 %x, i64 %index, i64 %chars, i64 %bytes) alw
     (bind 6 (invoke "" "" "" "@dp_byte_offset" "" (i64 "" 0) (i64 "" 1)))
     (return 6)))
 
-(linkage "}
-; Convert both boundaries before allocation. Only tagged roots and
-; integer offsets survive across the call into the string allocator.
-define internal i64 @dp_text_window(i64 %x, i64 %lo, i64 %hi, i64 %expectedLo, i64 %expectedHi) alwaysinline {
-")
-(native ("@dp_text_window") i64 5 ((i64 "%x") (i64 "%lo") (i64 "%hi") (i64 "%expectedLo") (i64 "%expectedHi") (i64 "%size") (i64 "%raw") (i1 "%multi") (i64 "%total") (i1 "%ordered") (i1 "%inside") (i1 "%ok") (ptr "%checked") (i64 "%start") (i64 "%end") (i64 "%chars") (i64 "%bytes") (i1 "%forward") (i1 "%fits") (i1 "%wideEnough") (i1 "%same") (i1 "%encoding") (i1 "%span") (i1 "%width") (i1 "%valid") (i1 "%auto") (i1 "%left") (i1 "%right") (i1 "%pair") (i1 "%offsets") (i1 "%safe") (i64 "%wide") (i64 "%narrow") (i64 "%v") (ptr "%to") (i1 "%empty") (ptr "%from") (ptr "%source") (ptr "%dest") (ptr "%base") (ptr "%dst") (i1 "%a") (i1 "%b") (i1 "%present") (ptr "%src"))
+(newline)
+(comment " Convert both boundaries before allocation. Only tagged roots and")
+(comment " integer offsets survive across the call into the string allocator.")
+(native ("@dp_text_window" (abi "internal" "alwaysinline" "" "" "" "" "")) i64 5 ((i64 "%x") (i64 "%lo") (i64 "%hi") (i64 "%expectedLo") (i64 "%expectedHi") (i64 "%size") (i64 "%raw") (i1 "%multi") (i64 "%total") (i1 "%ordered") (i1 "%inside") (i1 "%ok") (ptr "%checked") (i64 "%start") (i64 "%end") (i64 "%chars") (i64 "%bytes") (i1 "%forward") (i1 "%fits") (i1 "%wideEnough") (i1 "%same") (i1 "%encoding") (i1 "%span") (i1 "%width") (i1 "%valid") (i1 "%auto") (i1 "%left") (i1 "%right") (i1 "%pair") (i1 "%offsets") (i1 "%safe") (i64 "%wide") (i64 "%narrow") (i64 "%v") (ptr "%to") (i1 "%empty") (ptr "%from") (ptr "%source") (ptr "%dest") (ptr "%base") (ptr "%dst") (i1 "%a") (i1 "%b") (i1 "%present") (ptr "%src"))
   (block "entry" ()
     (bind 5 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
     (bind 6 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
@@ -625,10 +552,8 @@ define internal i64 @dp_text_window(i64 %x, i64 %lo, i64 %hi, i64 %expectedLo, i
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_slice_text(i64 %x, i64 %lo, i64 %hi, i64 %props, i64 %expectedLo, i64 %expectedHi) alwaysinline {
-")
-(native ("@dp_slice_text") i64 6 ((i64 "%x") (i64 "%lo") (i64 "%hi") (i64 "%props") (i64 "%expectedLo") (i64 "%expectedHi") (i64 "%v") (i1 "%keep") (i64 "%a") (i64 "%b") (i64 "%ignored"))
+(newline)
+(native ("@dp_slice_text" (abi "internal" "alwaysinline" "" "" "" "" "" "")) i64 6 ((i64 "%x") (i64 "%lo") (i64 "%hi") (i64 "%props") (i64 "%expectedLo") (i64 "%expectedHi") (i64 "%v") (i1 "%keep") (i64 "%a") (i64 "%b") (i64 "%ignored"))
   (block "entry" ()
     (bind 6 (invoke "" "" "" "@dp_text_window" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i64 "" 4) (i64 "" 5)))
     (bind 7 (compare icmp "ne" i64 3 "0"))
@@ -641,10 +566,8 @@ define internal i64 @dp_slice_text(i64 %x, i64 %lo, i64 %hi, i64 %props, i64 %ex
   (block "done" ()
     (return 6)))
 
-(linkage "}
-define internal i64 @dp_clone_text(i64 %x, i64 %chars, i64 %bytes, i64 %encoding) alwaysinline {
-")
-(native ("@dp_clone_text") i64 4 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i64 "%encoding") (i1 "%multi") (ptr "%checked") (i64 "%v") (i1 "%empty") (ptr "%from") (ptr "%root") (ptr "%tree") (i1 "%has") (ptr "%new") (i1 "%present") (ptr "%owner") (ptr "%flags") (i8 "%prior") (i8 "%updated") (ptr "%target") (ptr "%slot"))
+(newline)
+(native ("@dp_clone_text" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i64 "%encoding") (i1 "%multi") (ptr "%checked") (i64 "%v") (i1 "%empty") (ptr "%from") (ptr "%root") (ptr "%tree") (i1 "%has") (ptr "%new") (i1 "%present") (ptr "%owner") (ptr "%flags") (i8 "%prior") (i8 "%updated") (ptr "%target") (ptr "%slot"))
   (block "entry" ()
     (bind 4 (compare icmp "ne" i64 3 "0"))
     (bind 5 (invoke "" "" "" "@dp_text_extent" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i1 "" 4)))
@@ -675,39 +598,31 @@ define internal i64 @dp_clone_text(i64 %x, i64 %chars, i64 %bytes, i64 %encoding
   (block "done" ()
     (return 6)))
 
-(linkage "}
-@string_char_byte_cache_string = external global i64, align 8
-@lp_pos_char = internal global i64 0, align 8
-@lp_pos_byte = internal global i64 0, align 8
-define internal i64 @dp_pos_match(i64 %s) alwaysinline {
-")
-(native ("@dp_pos_match") i64 1 ((i64 "%s") (i64 "%owner") (i1 "%hit") (i64 "%result"))
+(newline)
+
+; The host registers this cache key with staticpro. The other two
+; fields are offsets, never references into movable string storage.
+(global "@string_char_byte_cache_string" mutable i64 "external" "" "align 8")
+(global "@lp_pos_char" mutable i64 "internal" "0" "align 8")
+(global "@lp_pos_byte" mutable i64 "internal" "0" "align 8")
+(native ("@dp_pos_match" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%s") (i64 "%owner") (i1 "%hit") (i64 "%result"))
   (block "entry" ()
     (bind 1 (read "" "@string_char_byte_cache_string" 8))
     (bind 2 (compare icmp "eq" i64 0 1))
     (bind 3 (cast zext "" i1 2))
     (return 3)))
-
-(linkage "}
-define internal i64 @dp_pos_char() alwaysinline {
-")
-(native ("@dp_pos_char") i64 0 ((i64 "%c"))
+(newline)
+(native ("@dp_pos_char" (abi "internal" "alwaysinline")) i64 0 ((i64 "%c"))
   (block "entry" ()
     (bind 0 (read "" "@lp_pos_char" 8))
     (return 0)))
-
-(linkage "}
-define internal i64 @dp_pos_byte() alwaysinline {
-")
-(native ("@dp_pos_byte") i64 0 ((i64 "%b"))
+(newline)
+(native ("@dp_pos_byte" (abi "internal" "alwaysinline")) i64 0 ((i64 "%b"))
   (block "entry" ()
     (bind 0 (read "" "@lp_pos_byte" 8))
     (return 0)))
-
-(linkage "}
-define internal i64 @dp_pos_save(i64 %s, i64 %c, i64 %b) alwaysinline {
-")
-(native ("@dp_pos_save") i64 3 ((i64 "%s") (i64 "%c") (i64 "%b") (i64 "%chars") (i64 "%bytes") (i1 "%validc") (i1 "%validb") (i1 "%ok"))
+(newline)
+(native ("@dp_pos_save" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%s") (i64 "%c") (i64 "%b") (i64 "%chars") (i64 "%bytes") (i1 "%validc") (i1 "%validb") (i1 "%ok"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
     (bind 4 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
@@ -723,11 +638,9 @@ define internal i64 @dp_pos_save(i64 %s, i64 %c, i64 %b) alwaysinline {
   (block "invalid" ()
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
+(newline)
 
-(linkage "}
-define internal i64 @dp_signed_index(i64 %n) alwaysinline {
-")
-(native ("@dp_signed_index") i64 1 ((i64 "%n") (i64 "%bias") (i1 "%fits") (i64 "%bits") (i64 "%value"))
+(native ("@dp_signed_index" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%n") (i64 "%bias") (i1 "%fits") (i64 "%bits") (i64 "%value"))
   (block "entry" ()
     (bind 1 (binary add "" 0 "2305843009213693952"))
     (bind 2 (compare icmp "ult" i64 1 "4611686018427387904"))
@@ -739,13 +652,11 @@ define internal i64 @dp_signed_index(i64 %n) alwaysinline {
   (block "overflow" ()
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
+(newline)
 
-(linkage "}
-@lispsym = external global i8
-declare i32 @memcmp(ptr, ptr, i64)
-define internal i64 @dp_name(i64 %sym) alwaysinline {
-")
-(native ("@dp_name") i64 1 ((i64 "%sym") (i64 "%tag") (i1 "%bare") (i64 "%base") (i64 "%addr") (i1 "%ok") (ptr "%p") (ptr "%slot") (i64 "%name") (i64 "%kind") (i1 "%string"))
+(global "@lispsym" mutable i8 "external" "")
+(extern "@memcmp" i32 "" "" (ptr "") (ptr "") (i64 ""))
+(native ("@dp_name" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%sym") (i64 "%tag") (i1 "%bare") (i64 "%base") (i64 "%addr") (i1 "%ok") (ptr "%p") (ptr "%slot") (i64 "%name") (i64 "%kind") (i1 "%string"))
   (block "entry" ()
     (bind 1 (binary and "" 0 "7"))
     (bind 2 (compare icmp "eq" i64 1 "0"))
@@ -768,10 +679,8 @@ define internal i64 @dp_name(i64 %sym) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_compare_data(i64 %x, i64 %chars, i64 %bytes) alwaysinline {
-")
-(native ("@dp_compare_data") ptr 3 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i64 "%raw") (i1 "%multi") (ptr "%p") (ptr "%field") (ptr "%data") (i1 "%ok"))
+(newline)
+(native ("@dp_compare_data" (abi "internal" "alwaysinline" "" "" "")) ptr 3 ((i64 "%x") (i64 "%chars") (i64 "%bytes") (i64 "%raw") (i1 "%multi") (ptr "%p") (ptr "%field") (ptr "%data") (i1 "%ok"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
     (bind 4 (compare icmp "sge" i64 3 "0"))
@@ -786,10 +695,8 @@ define internal ptr @dp_compare_data(i64 %x, i64 %chars, i64 %bytes) alwaysinlin
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_equal_data(i64 %a, i64 %b, i64 %chars, i64 %bytes) alwaysinline {
-")
-(native ("@dp_equal_data") i64 4 ((i64 "%a") (i64 "%b") (i64 "%chars") (i64 "%bytes") (ptr "%left") (ptr "%right") (i32 "%cmp") (i1 "%same") (i64 "%result"))
+(newline)
+(native ("@dp_equal_data" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%a") (i64 "%b") (i64 "%chars") (i64 "%bytes") (ptr "%left") (ptr "%right") (i32 "%cmp") (i1 "%same") (i64 "%result"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_compare_data" "" (i64 "" 0) (i64 "" 2) (i64 "" 3)))
     (bind 5 (invoke "" "" "" "@dp_compare_data" "" (i64 "" 1) (i64 "" 2) (i64 "" 3)))
@@ -798,10 +705,9 @@ define internal i64 @dp_equal_data(i64 %a, i64 %b, i64 %chars, i64 %bytes) alway
     (bind 8 (cast zext "" i1 7))
     (return 8)))
 
-(linkage "}
-define internal i64 @dp_prefix16(i64 %x, i64 %y, i64 %nx, i64 %ny) alwaysinline {
-")
-(native ("@dp_prefix16") i64 4 ((i64 "%x") (i64 "%y") (i64 "%nx") (i64 "%ny") (i64 "%cx") (i64 "%cy") (ptr "%a") (ptr "%b") (i1 "%shorter") (i64 "%n") (i64 "%pos") (i64 "%remaining") (i1 "%fits") (ptr "%p") (ptr "%q") (i128 "%left") (i128 "%right") (i1 "%same") (i64 "%next"))
+(newline)
+
+(native ("@dp_prefix16" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%x") (i64 "%y") (i64 "%nx") (i64 "%ny") (i64 "%cx") (i64 "%cy") (ptr "%a") (ptr "%b") (i1 "%shorter") (i64 "%n") (i64 "%pos") (i64 "%remaining") (i1 "%fits") (ptr "%p") (ptr "%q") (i128 "%left") (i128 "%right") (i1 "%same") (i64 "%next"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
     (bind 5 (invoke "" "" "" "@dp_chars" "" (i64 "" 1)))
@@ -827,24 +733,21 @@ define internal i64 @dp_prefix16(i64 %x, i64 %y, i64 %nx, i64 %ny) alwaysinline 
   (block "done" ()
     (return 10)))
 
-(linkage "}
-declare void @error(ptr, ...) noreturn
-@lp_byte_error = private constant [28 x i8] c\"Not a unibyte character: %d\\00\"
-define internal i64 @dp_bad_byte(i64 %code) alwaysinline {
-")
-(native ("@dp_bad_byte") i64 1 ((i64 "%code") (i32 "%value"))
+(newline)
+
+(extern "@error" void "" "noreturn" (ptr "") variadic)
+(global "@lp_byte_error" constant "[28 x i8]" "private" (octets "Not a unibyte character: %d\\00"))
+(native ("@dp_bad_byte" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%code") (i32 "%value"))
   (block "entry" ()
     (bind 1 (cast trunc "" i64 0))
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_byte_error") (i32 "" 1)))
     (unreachable)))
+(newline)
 
-(linkage "}
-declare i64 @dp_case_table(i64)
-declare i64 @dp_case_multi()
-declare i64 @dp_case_word(i64)
-define internal i64 @dp_case_write(i64 %src, i64 %dst, i64 %index, i64 %byte) alwaysinline {
-")
-(native ("@dp_case_write") i64 4 ((i64 "%src") (i64 "%dst") (i64 "%index") (i64 "%byte") (i64 "%n") (i64 "%a") (i64 "%b") (i1 "%raw1") (i1 "%raw2") (i1 "%both") (i1 "%inside") (i1 "%fits") (i1 "%bounds") (i1 "%ok") (ptr "%p") (ptr "%q") (i1 "%separate") (ptr "%slot") (i8 "%v"))
+(extern "@dp_case_table" i64 "" "" (i64 ""))
+(extern "@dp_case_multi" i64 "" "")
+(extern "@dp_case_word" i64 "" "" (i64 ""))
+(native ("@dp_case_write" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%src") (i64 "%dst") (i64 "%index") (i64 "%byte") (i64 "%n") (i64 "%a") (i64 "%b") (i1 "%raw1") (i1 "%raw2") (i1 "%both") (i1 "%inside") (i1 "%fits") (i1 "%bounds") (i1 "%ok") (ptr "%p") (ptr "%q") (i1 "%separate") (ptr "%slot") (i8 "%v"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
     (bind 5 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
@@ -871,19 +774,16 @@ define internal i64 @dp_case_write(i64 %src, i64 %dst, i64 %index, i64 %byte) al
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare void @string_overflow() noreturn
-define internal i64 @dp_case_overflow() alwaysinline {
-")
-(native ("@dp_case_overflow") i64 0 ()
+(newline)
+
+(extern "@string_overflow" void "" "noreturn")
+(native ("@dp_case_overflow" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "" "@string_overflow" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_case_new(i64 %chars, i64 %bytes) alwaysinline {
-")
-(native ("@dp_case_new") i64 2 ((i64 "%chars") (i64 "%bytes") (i1 "%ordered") (i1 "%fits") (i1 "%ok") (i64 "%dst") (ptr "%checked"))
+(newline)
+(native ("@dp_case_new" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%chars") (i64 "%bytes") (i1 "%ordered") (i1 "%fits") (i1 "%ok") (i64 "%dst") (ptr "%checked"))
   (block "entry" ()
     (bind 2 (compare icmp "ule" i64 0 1))
     (bind 3 (compare icmp "ule" i64 1 "2305843009213693951"))
@@ -897,10 +797,8 @@ define internal i64 @dp_case_new(i64 %chars, i64 %bytes) alwaysinline {
     (do (invoke "" "" "" "@string_overflow" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_case_put(i64 %dst, i64 %pos, i64 %byte) alwaysinline {
-")
-(native ("@dp_case_put") i64 3 ((i64 "%dst") (i64 "%pos") (i64 "%byte") (i64 "%bytes") (i64 "%chars") (i1 "%multi") (i1 "%inside") (i1 "%fits") (i1 "%bounds") (i1 "%valid") (ptr "%data") (ptr "%slot") (i8 "%v"))
+(newline)
+(native ("@dp_case_put" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%dst") (i64 "%pos") (i64 "%byte") (i64 "%bytes") (i64 "%chars") (i1 "%multi") (i1 "%inside") (i1 "%fits") (i1 "%bounds") (i1 "%valid") (ptr "%data") (ptr "%slot") (i8 "%v"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bytes" "" (i64 "" 0)))
     (bind 4 (invoke "" "" "" "@dp_chars" "" (i64 "" 0)))
@@ -920,37 +818,30 @@ define internal i64 @dp_case_put(i64 %dst, i64 %pos, i64 %byte) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare i64 @dp_ct_purpose()
-declare i64 @dp_ct_standard()
-declare i64 @dp_ct_publish(i64, i64, i64, i64, i64)
-define internal void @lp_ct_identity(i64 %table, i64 %range, i64 %elt) {
-")
-(native ("@lp_ct_identity") void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
+(newline)
+
+(extern "@dp_ct_purpose" i64 "" "")
+(extern "@dp_ct_standard" i64 "" "")
+(extern "@dp_ct_publish" i64 "" "" (i64 "") (i64 "") (i64 "") (i64 "") (i64 ""))
+(native ("@lp_ct_identity" (abi "internal" "" "" "" "")) void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@ml_lp_dp_ct_visit" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i64 "" "0")))
     (return)))
 
-(linkage "}
-define internal void @lp_ct_shuffle(i64 %table, i64 %range, i64 %elt) {
-")
-(native ("@lp_ct_shuffle") void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
+(newline)
+(native ("@lp_ct_shuffle" (abi "internal" "" "" "" "")) void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@ml_lp_dp_ct_visit" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i64 "" "1")))
     (return)))
 
-(linkage "}
-define internal void @lp_ct_canon(i64 %table, i64 %range, i64 %elt) {
-")
-(native ("@lp_ct_canon") void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
+(newline)
+(native ("@lp_ct_canon" (abi "internal" "" "" "" "")) void 3 ((i64 "%table") (i64 "%range") (i64 "%elt") (i64 "%ignored"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@ml_lp_dp_ct_visit" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i64 "" "2")))
     (return)))
 
-(linkage "}
-define internal i64 @dp_ct_map(i64 %src, i64 %dst, i64 %which) alwaysinline {
-")
-(native ("@dp_ct_map") i64 3 ((i64 "%src") (i64 "%dst") (i64 "%which") (ptr "%a") (ptr "%b") (i1 "%valid") (i1 "%first") (i1 "%last") (ptr "%pair") (ptr "%callback") (i64 "%ignored"))
+(newline)
+(native ("@dp_ct_map" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%src") (i64 "%dst") (i64 "%which") (ptr "%a") (ptr "%b") (i1 "%valid") (i1 "%first") (i1 "%last") (ptr "%pair") (ptr "%callback") (i64 "%ignored"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018964258816")))
     (bind 4 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 1) (i64 "" "4611686018964258816")))
@@ -967,12 +858,11 @@ define internal i64 @dp_ct_map(i64 %src, i64 %dst, i64 %which) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare i64 @dp_ct_capacity(i64)
-@lp_ct_cycle_error = private constant [46 x i8] c\"Attempt to make a chartable be its own parent\\00\"
-define internal i64 @dp_ct_allocate(i64 %purpose, i64 %init, i64 %slots) alwaysinline {
-")
-(native ("@dp_ct_allocate") i64 3 ((i64 "%purpose") (i64 "%init") (i64 "%slots") (i1 "%enough") (i1 "%fits") (i1 "%ok") (i64 "%v") (ptr "%p") (i64 "%len") (i1 "%exact") (ptr "%parent") (ptr "%kind") (i64 "%header"))
+(newline)
+
+(extern "@dp_ct_capacity" i64 "" "" (i64 ""))
+(global "@lp_ct_cycle_error" constant "[46 x i8]" "private" (octets "Attempt to make a chartable be its own parent\\00"))
+(native ("@dp_ct_allocate" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%purpose") (i64 "%init") (i64 "%slots") (i1 "%enough") (i1 "%fits") (i1 "%ok") (i64 "%v") (ptr "%p") (i64 "%len") (i1 "%exact") (ptr "%parent") (ptr "%kind") (i64 "%header"))
   (block "entry" ()
     (bind 3 (compare icmp "uge" i64 2 "68"))
     (bind 4 (compare icmp "ule" i64 2 "4095"))
@@ -996,26 +886,20 @@ define internal i64 @dp_ct_allocate(i64 %purpose, i64 %init, i64 %slots) alwaysi
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_ct_type(i64 %table) alwaysinline {
-")
-(native ("@dp_ct_type") i64 1 ((i64 "%table") (i64 "%v"))
+(newline)
+(native ("@dp_ct_type" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%table") (i64 "%v"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_slot" "" (i64 "" 0) (i64 "" "32") (i64 "" "3")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_ct_parent(i64 %table) alwaysinline {
-")
-(native ("@dp_ct_parent") i64 1 ((i64 "%table") (i64 "%v"))
+(newline)
+(native ("@dp_ct_parent" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%table") (i64 "%v"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_slot" "" (i64 "" 0) (i64 "" "32") (i64 "" "2")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_ct_attach(i64 %table, i64 %parent) alwaysinline {
-")
-(native ("@dp_ct_attach") i64 2 ((i64 "%table") (i64 "%parent") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%valid") (i1 "%empty") (ptr "%other") (i1 "%different") (ptr "%field"))
+(newline)
+(native ("@dp_ct_attach" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%table") (i64 "%parent") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%valid") (i1 "%empty") (ptr "%other") (i1 "%different") (ptr "%field"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018964258816")))
     (bind 3 (read "" 2 8))
@@ -1037,18 +921,14 @@ define internal i64 @dp_ct_attach(i64 %table, i64 %parent) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_ct_cycle() alwaysinline {
-")
-(native ("@dp_ct_cycle") i64 0 ()
+(newline)
+(native ("@dp_ct_cycle" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_ct_cycle_error")))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_ct_access(i64 %table, i64 %index, i64 %value, i64 %write) alwaysinline {
-")
-(native ("@dp_ct_access") i64 4 ((i64 "%table") (i64 "%index") (i64 "%value") (i64 "%write") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%valid") (i64 "%extras") (i1 "%inside") (i1 "%bounds") (i1 "%mode") (i1 "%ok") (i64 "%offset") (ptr "%slot") (i1 "%set") (i64 "%v"))
+(newline)
+(native ("@dp_ct_access" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%table") (i64 "%index") (i64 "%value") (i64 "%write") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%valid") (i64 "%extras") (i1 "%inside") (i1 "%bounds") (i1 "%mode") (i1 "%ok") (i64 "%offset") (ptr "%slot") (i1 "%set") (i64 "%v"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018964258816")))
     (bind 5 (read "" 4 8))
@@ -1075,11 +955,10 @@ define internal i64 @dp_ct_access(i64 %table, i64 %index, i64 %value, i64 %write
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare i64 @dp_ct_unicode()
-define internal i64 @dp_ct_root(i64 %table, i64 %word) alwaysinline {
-")
-(native ("@dp_ct_root") i64 2 ((i64 "%table") (i64 "%word") (i1 "%low") (i1 "%high") (i1 "%ok") (i64 "%v"))
+(newline)
+
+(extern "@dp_ct_unicode" i64 "" "")
+(native ("@dp_ct_root" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%table") (i64 "%word") (i1 "%low") (i1 "%high") (i1 "%ok") (i64 "%v"))
   (block "entry" ()
     (bind 2 (compare icmp "uge" i64 1 "1"))
     (bind 3 (compare icmp "ule" i64 1 "68"))
@@ -1092,18 +971,14 @@ define internal i64 @dp_ct_root(i64 %table, i64 %word) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_sub_info(i64 %sub) alwaysinline {
-")
-(native ("@dp_sub_info") i64 1 ((i64 "%sub") (i64 "%info"))
+(newline)
+(native ("@dp_sub_info" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%sub") (i64 "%info"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_slot" "" (i64 "" 0) (i64 "" "33") (i64 "" "1")))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_sub_get(i64 %sub, i64 %i) alwaysinline {
-")
-(native ("@dp_sub_get") i64 2 ((i64 "%sub") (i64 "%i") (i1 "%ok") (i64 "%word") (i64 "%v"))
+(newline)
+(native ("@dp_sub_get" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%sub") (i64 "%i") (i1 "%ok") (i64 "%word") (i64 "%v"))
   (block "entry" ()
     (bind 2 (compare icmp "ult" i64 1 "128"))
     (branch 2 (1) (2)))
@@ -1115,10 +990,8 @@ define internal i64 @dp_sub_get(i64 %sub, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_sub_new(i64 %depth, i64 %base, i64 %init, i64 %count) alwaysinline {
-")
-(native ("@dp_sub_new") i64 4 ((i64 "%depth") (i64 "%base") (i64 "%init") (i64 "%count") (i1 "%one") (i1 "%two") (i1 "%three") (i64 "%rest") (i64 "%expected") (i1 "%shallow") (i1 "%known") (i1 "%matches") (i1 "%inside") (i1 "%a") (i1 "%valid") (i64 "%size") (i64 "%v") (ptr "%p") (i64 "%len") (i1 "%same") (ptr "%slot") (i64 "%hi") (i64 "%info") (i64 "%header"))
+(newline)
+(native ("@dp_sub_new" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%depth") (i64 "%base") (i64 "%init") (i64 "%count") (i1 "%one") (i1 "%two") (i1 "%three") (i64 "%rest") (i64 "%expected") (i1 "%shallow") (i1 "%known") (i1 "%matches") (i1 "%inside") (i1 "%a") (i1 "%valid") (i64 "%size") (i64 "%v") (ptr "%p") (i64 "%len") (i1 "%same") (ptr "%slot") (i64 "%hi") (i64 "%info") (i64 "%header"))
   (block "entry" ()
     (bind 4 (compare icmp "eq" i64 0 "1"))
     (bind 5 (compare icmp "eq" i64 0 "2"))
@@ -1151,10 +1024,9 @@ define internal i64 @dp_sub_new(i64 %depth, i64 %base, i64 %init, i64 %count) al
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_ct_write(i64 %table, i64 %word, i64 %value) alwaysinline {
-")
-(native ("@dp_ct_write") i64 3 ((i64 "%table") (i64 "%word") (i64 "%value") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%capacity") (i1 "%lo") (i1 "%hi") (i1 "%inside") (i1 "%default") (i1 "%allowed") (i1 "%valid") (ptr "%slot"))
+(newline)
+
+(native ("@dp_ct_write" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%table") (i64 "%word") (i64 "%value") (ptr "%p") (i64 "%header") (i64 "%slots") (i1 "%capacity") (i1 "%lo") (i1 "%hi") (i1 "%inside") (i1 "%default") (i1 "%allowed") (i1 "%valid") (ptr "%slot"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018964258816")))
     (bind 4 (read "" 3 8))
@@ -1175,10 +1047,8 @@ define internal i64 @dp_ct_write(i64 %table, i64 %word, i64 %value) alwaysinline
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_sub_write(i64 %sub, i64 %i, i64 %v, i64 %depth) alwaysinline {
-")
-(native ("@dp_sub_write") i64 4 ((i64 "%sub") (i64 "%i") (i64 "%v") (i64 "%depth") (i64 "%meta") (i64 "%level") (i1 "%matches") (i1 "%one") (i1 "%two") (i1 "%three") (i1 "%inner") (i1 "%valid") (i64 "%small") (i64 "%count") (i64 "%header") (i64 "%len") (i64 "%size") (i1 "%same") (i1 "%inside") (i1 "%a") (i1 "%b") (i1 "%ok") (ptr "%p") (i64 "%word") (ptr "%dest"))
+(newline)
+(native ("@dp_sub_write" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%sub") (i64 "%i") (i64 "%v") (i64 "%depth") (i64 "%meta") (i64 "%level") (i1 "%matches") (i1 "%one") (i1 "%two") (i1 "%three") (i1 "%inner") (i1 "%valid") (i64 "%small") (i64 "%count") (i64 "%header") (i64 "%len") (i64 "%size") (i1 "%same") (i1 "%inside") (i1 "%a") (i1 "%b") (i1 "%ok") (ptr "%p") (i64 "%word") (ptr "%dest"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_sub_info" "" (i64 "" 0)))
     (bind 5 (binary and "" 4 "4294967295"))
@@ -1209,48 +1079,40 @@ define internal i64 @dp_sub_write(i64 %sub, i64 %i, i64 %v, i64 %depth) alwaysin
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-@lp_ct_corrupt_error = private constant [41 x i8] c\"Invalid compressed Unicode property data\\00\"
-define internal i64 @dp_ct_corrupt() alwaysinline {
-")
-(native ("@dp_ct_corrupt") i64 0 ()
+(newline)
+(global "@lp_ct_corrupt_error" constant "[41 x i8]" "private" (octets "Invalid compressed Unicode property data\\00"))
+(native ("@dp_ct_corrupt" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_ct_corrupt_error")))
     (unreachable)))
+(newline)
 
-(linkage "}
-@lp_ct_range_error = private constant [49 x i8] c\"Invalid RANGE argument to `set-char-table-range'\\00\"
-define internal i64 @dp_ct_bad_range() alwaysinline {
-")
-(native ("@dp_ct_bad_range") i64 0 ()
+(global "@lp_ct_range_error" constant "[49 x i8]" "private" (octets "Invalid RANGE argument to `set-char-table-range'\\00"))
+(native ("@dp_ct_bad_range" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_ct_range_error")))
     (unreachable)))
+(newline)
 
-(linkage "}
-@lp_ct_query_error = private constant [45 x i8] c\"Invalid RANGE argument to `char-table-range'\\00\"
-define internal i64 @dp_ct_bad_query() alwaysinline {
-")
-(native ("@dp_ct_bad_query") i64 0 ()
+(global "@lp_ct_query_error" constant "[45 x i8]" "private" (octets "Invalid RANGE argument to `char-table-range'\\00"))
+(native ("@dp_ct_bad_query" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_ct_query_error")))
     (unreachable)))
+(newline)
 
-(linkage "}
-declare i64 @dp_ct_eq_symbol()
-declare i64 @Fequal(i64, i64)
-define internal i64 @dp_ct_equal(i64 %value, i64 %first) alwaysinline {
-")
-(native ("@dp_ct_equal") i64 2 ((i64 "%value") (i64 "%first") (i64 "%answer"))
+; Keep the host argument array local to one call. The native visitor
+; address never becomes a Lisp item or leaves the synchronous traversal.
+(extern "@dp_ct_eq_symbol" i64 "" "")
+(extern "@Fequal" i64 "" "" (i64 "") (i64 ""))
+(native ("@dp_ct_equal" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%value") (i64 "%first") (i64 "%answer"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@Fequal" "" (i64 "" 0) (i64 "" 1)))
     (return 2)))
+(newline)
 
-(linkage "}
-declare i64 @Ffuncall(i64, ptr)
-define internal i64 @dp_ct_invoke(i64 %fn, i64 %key, i64 %value) {
-")
-(native ("@dp_ct_invoke") i64 3 ((i64 "%fn") (i64 "%key") (i64 "%value") (ptr "%args") (ptr "%a") (ptr "%b") (i64 "%v"))
+(extern "@Ffuncall" i64 "" "" (i64 "") (ptr ""))
+(native ("@dp_ct_invoke" (abi "internal" "" "" "" "")) i64 3 ((i64 "%fn") (i64 "%key") (i64 "%value") (ptr "%args") (ptr "%a") (ptr "%b") (i64 "%v"))
   (block "entry" ()
     (bind 3 (stack "[3 x i64]" 16))
     (bind 4 (offset "" "i64" ptr 3 (i64 "1")))
@@ -1261,18 +1123,14 @@ define internal i64 @dp_ct_invoke(i64 %fn, i64 %key, i64 %value) {
     (bind 6 (invoke "" "" "" "@Ffuncall" "" (i64 "" "3") (ptr "" 3)))
     (return 6)))
 
-(linkage "}
-define internal i64 @dp_ct_each(i64 %function, i64 %table) alwaysinline {
-")
-(native ("@dp_ct_each") i64 2 ((i64 "%function") (i64 "%table") (i64 "%result"))
+(newline)
+(native ("@dp_ct_each" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%function") (i64 "%table") (i64 "%result"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_ct_foreign" "" (ptr "" "null") (i64 "" 0) (i64 "" 1) (i64 "" 1)))
     (return 2)))
 
-(linkage "}
-define internal i64 @dp_ct_foreign(ptr %callback, i64 %function, i64 %table, i64 %arg) {
-")
-(native ("@dp_ct_foreign") i64 4 ((ptr "%callback") (i64 "%function") (i64 "%table") (i64 "%arg") (ptr "%checked") (i64 "%range") (i1 "%native") (i64 "%pos") (i64 "%val") (i1 "%empty") (i64 "%first") (i64 "%last") (i1 "%single") (i64 "%k") (i64 "%end") (i1 "%progress") (i1 "%inside") (i1 "%valid") (i64 "%decoded") (i64 "%ignored") (i64 "%next"))
+(newline)
+(native ("@dp_ct_foreign" (abi "internal" "" "" "" "" "")) i64 4 ((ptr "%callback") (i64 "%function") (i64 "%table") (i64 "%arg") (ptr "%checked") (i64 "%range") (i1 "%native") (i64 "%pos") (i64 "%val") (i1 "%empty") (i64 "%first") (i64 "%last") (i1 "%single") (i64 "%k") (i64 "%end") (i1 "%progress") (i1 "%inside") (i1 "%valid") (i64 "%decoded") (i64 "%ignored") (i64 "%next"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 2) (i64 "" "4611686018964258816")))
     (bind 5 (invoke "" "" "" "@dp_new_pair" "" (i64 "" "2") (i64 "" "2")))
@@ -1310,11 +1168,10 @@ define internal i64 @dp_ct_foreign(ptr %callback, i64 %function, i64 %table, i64
   (block "done" ()
     (return "0")))
 
-(linkage "}
-declare i64 @dp_cs_lookup(i64)
-define internal i64 @dp_cs_foreign(ptr %cb, i64 %fn, i64 %table, i64 %arg, i64 %id, i64 %lo, i64 %hi) {
-")
-(native ("@dp_cs_foreign") i64 7 ((ptr "%cb") (i64 "%fn") (i64 "%table") (i64 "%arg") (i64 "%id") (i64 "%lo") (i64 "%hi") (ptr "%checked") (i64 "%range") (i1 "%native") (i64 "%pos") (i64 "%next") (i1 "%done") (i1 "%advanced") (i1 "%inside") (i1 "%ok") (i64 "%ignored"))
+(newline)
+
+(extern "@dp_cs_lookup" i64 "" "" (i64 ""))
+(native ("@dp_cs_foreign" (abi "internal" "" "" "" "" "" "" "" "")) i64 7 ((ptr "%cb") (i64 "%fn") (i64 "%table") (i64 "%arg") (i64 "%id") (i64 "%lo") (i64 "%hi") (ptr "%checked") (i64 "%range") (i1 "%native") (i64 "%pos") (i64 "%next") (i1 "%done") (i1 "%advanced") (i1 "%inside") (i1 "%ok") (i64 "%ignored"))
   (block "entry" ()
     (bind 7 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 2) (i64 "" "4611686018964258816")))
     (bind 8 (invoke "" "" "" "@dp_new_pair" "" (i64 "" "0") (i64 "" "0")))
@@ -1345,13 +1202,12 @@ define internal i64 @dp_cs_foreign(ptr %cb, i64 %fn, i64 %table, i64 %arg, i64 %
   (block "finish" ()
     (return "0")))
 
-(linkage "}
-@charset_table = external global [24 x i8]
-declare i32 @dp_host_encode(ptr, i32)
-declare void @map_charset_chars(ptr, i64, i64, ptr, i32, i32)
-define internal ptr @dp_cs_checked(i64 %id) alwaysinline {
-")
-(native ("@dp_cs_checked") ptr 1 ((i64 "%id") (ptr "%base") (ptr "%capacity") (ptr "%count") (i32 "%size") (i32 "%used") (i64 "%n") (i1 "%present") (i1 "%positive") (i1 "%fits") (i1 "%inside") (i1 "%a") (i1 "%b") (i1 "%ok") (i64 "%offset") (ptr "%ptr") (i32 "%stored") (i64 "%index") (i1 "%same"))
+(newline)
+
+(global "@charset_table" mutable "[24 x i8]" "external" "")
+(extern "@dp_host_encode" i32 "" "" (ptr "") (i32 ""))
+(extern "@map_charset_chars" void "" "" (ptr "") (i64 "") (i64 "") (ptr "") (i32 "") (i32 ""))
+(native ("@dp_cs_checked" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%id") (ptr "%base") (ptr "%capacity") (ptr "%count") (i32 "%size") (i32 "%used") (i64 "%n") (i1 "%present") (i1 "%positive") (i1 "%fits") (i1 "%inside") (i1 "%a") (i1 "%b") (i1 "%ok") (i64 "%offset") (ptr "%ptr") (i32 "%stored") (i64 "%index") (i1 "%same"))
   (block "entry" ()
     (bind 1 (read "" "@charset_table" 8))
     (bind 2 (offset "" "i8" ptr "@charset_table" (i64 "8")))
@@ -1380,10 +1236,8 @@ define internal ptr @dp_cs_checked(i64 %id) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cs_id(ptr %record) alwaysinline {
-")
-(native ("@dp_cs_id") i64 1 ((ptr "%record") (i1 "%none") (ptr "%base") (i64 "%addr") (i64 "%first") (i64 "%delta") (i64 "%id") (ptr "%checked") (i1 "%same"))
+(newline)
+(native ("@dp_cs_id" (abi "internal" "alwaysinline" "")) i64 1 ((ptr "%record") (i1 "%none") (ptr "%base") (i64 "%addr") (i64 "%first") (i64 "%delta") (i64 "%id") (ptr "%checked") (i1 "%same"))
   (block "entry" ()
     (bind 1 (compare icmp "eq" ptr 0 "null"))
     (branch 1 (1) (2)))
@@ -1404,10 +1258,8 @@ define internal i64 @dp_cs_id(ptr %record) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cs_min(i64 %id) alwaysinline {
-")
-(native ("@dp_cs_min") i64 1 ((i64 "%id") (ptr "%ptr") (ptr "%slot") (i32 "%value") (i64 "%code"))
+(newline)
+(native ("@dp_cs_min" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%id") (ptr "%ptr") (ptr "%slot") (i32 "%value") (i64 "%code"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_cs_checked" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "100")))
@@ -1415,10 +1267,8 @@ define internal i64 @dp_cs_min(i64 %id) alwaysinline {
     (bind 4 (cast zext "" i32 3))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_cs_max(i64 %id) alwaysinline {
-")
-(native ("@dp_cs_max") i64 1 ((i64 "%id") (ptr "%ptr") (ptr "%slot") (i32 "%value") (i64 "%code"))
+(newline)
+(native ("@dp_cs_max" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%id") (ptr "%ptr") (ptr "%slot") (i32 "%value") (i64 "%code"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_cs_checked" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "104")))
@@ -1426,10 +1276,8 @@ define internal i64 @dp_cs_max(i64 %id) alwaysinline {
     (bind 4 (cast zext "" i32 3))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_cs_encode(i64 %id, i64 %ch) alwaysinline {
-")
-(native ("@dp_cs_encode") i64 2 ((i64 "%id") (i64 "%ch") (i1 "%ok") (ptr "%ptr") (i32 "%c") (i32 "%value") (i64 "%code"))
+(newline)
+(native ("@dp_cs_encode" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%id") (i64 "%ch") (i1 "%ok") (ptr "%ptr") (i32 "%c") (i32 "%value") (i64 "%code"))
   (block "entry" ()
     (bind 2 (compare icmp "ult" i64 1 "4194304"))
     (branch 2 (1) (2)))
@@ -1443,10 +1291,8 @@ define internal i64 @dp_cs_encode(i64 %id, i64 %ch) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cs_dispatch(i64 %fn, i64 %arg, i64 %id, i64 %lo, i64 %hi) alwaysinline {
-")
-(native ("@dp_cs_dispatch") i64 5 ((i64 "%fn") (i64 "%arg") (i64 "%id") (i64 "%lo") (i64 "%hi") (ptr "%ptr") (i32 "%from") (i32 "%to"))
+(newline)
+(native ("@dp_cs_dispatch" (abi "internal" "alwaysinline" "" "" "" "" "")) i64 5 ((i64 "%fn") (i64 "%arg") (i64 "%id") (i64 "%lo") (i64 "%hi") (ptr "%ptr") (i32 "%from") (i32 "%to"))
   (block "entry" ()
     (bind 5 (invoke "" "" "" "@dp_cs_checked" "" (i64 "" 2)))
     (bind 6 (cast trunc "" i64 3))
@@ -1454,31 +1300,26 @@ define internal i64 @dp_cs_dispatch(i64 %fn, i64 %arg, i64 %id, i64 %lo, i64 %hi
     (do (invoke "" "" "" "@map_charset_chars" "" (ptr "" "null") (i64 "" 0) (i64 "" 1) (ptr "" 5) (i32 "" 6) (i32 "" 7)))
     (return "0")))
 
-(linkage "}
-@selected_window = external global i64
-@old_selected_window = external global i64
-declare i64 @dp_win_error(i64, i64) noreturn
-define internal i64 @dp_win_selected(i64 %old) alwaysinline {
-")
-(native ("@dp_win_selected") i64 1 ((i64 "%old") (i1 "%current") (ptr "%addr") (i64 "%v"))
+(newline)
+
+(global "@selected_window" mutable i64 "external" "")
+(global "@old_selected_window" mutable i64 "external" "")
+(extern "@dp_win_error" i64 "" "noreturn" (i64 "") (i64 ""))
+(native ("@dp_win_selected" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%old") (i1 "%current") (ptr "%addr") (i64 "%v"))
   (block "entry" ()
     (bind 1 (compare icmp "eq" i64 0 "0"))
     (bind 2 (choose i1 1 "@selected_window" "@old_selected_window"))
     (bind 3 (read "" 2 8))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_win_marker(i64 %marker) alwaysinline {
-")
-(native ("@dp_win_marker") i64 1 ((i64 "%marker") (i64 "%v"))
+(newline)
+(native ("@dp_win_marker" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (i64 "%v"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@Fmarker_position" "" (i64 "" 0)))
     (return 1)))
 
-(linkage "}
-define internal ptr @dp_win_base(i64 %window) alwaysinline {
-")
-(native ("@dp_win_base") ptr 1 ((i64 "%window") (ptr "%p") (i64 "%header") (i64 "%slots") (i64 "%bits") (i64 "%rest") (i1 "%tagged") (i1 "%extent") (i1 "%ok"))
+(newline)
+(native ("@dp_win_base" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%window") (ptr "%p") (i64 "%header") (i64 "%slots") (i64 "%bits") (i64 "%rest") (i1 "%tagged") (i1 "%extent") (i1 "%ok"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018611937280")))
     (bind 2 (read "" 1 8))
@@ -1495,10 +1336,8 @@ define internal ptr @dp_win_base(i64 %window) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_win_item(i64 %window, i64 %offset) alwaysinline {
-")
-(native ("@dp_win_item") i64 2 ((i64 "%window") (i64 "%offset") (ptr "%p") (i1 "%low") (i1 "%high") (i64 "%rem") (i1 "%aligned") (i1 "%inside") (i1 "%ok") (ptr "%slot") (i64 "%v"))
+(newline)
+(native ("@dp_win_item" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%window") (i64 "%offset") (ptr "%p") (i1 "%low") (i1 "%high") (i64 "%rem") (i1 "%aligned") (i1 "%inside") (i1 "%ok") (ptr "%slot") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_win_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "uge" i64 1 "8"))
@@ -1516,10 +1355,8 @@ define internal i64 @dp_win_item(i64 %window, i64 %offset) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_win_number(i64 %window, i64 %offset) alwaysinline {
-")
-(native ("@dp_win_number") i64 2 ((i64 "%window") (i64 "%offset") (ptr "%p") (i1 "%time") (i1 "%scroll") (i1 "%wide") (ptr "%a") (i64 "%v") (i1 "%low") (i1 "%high") (i1 "%inside") (i1 "%flags") (i1 "%known") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (ptr "%b") (i32 "%n") (i64 "%signed") (i64 "%masked") (i64 "%out"))
+(newline)
+(native ("@dp_win_number" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%window") (i64 "%offset") (ptr "%p") (i1 "%time") (i1 "%scroll") (i1 "%wide") (ptr "%a") (i64 "%v") (i1 "%low") (i1 "%high") (i1 "%inside") (i1 "%flags") (i1 "%known") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (ptr "%b") (i32 "%n") (i64 "%signed") (i64 "%masked") (i64 "%out"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_win_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "240"))
@@ -1551,10 +1388,8 @@ define internal i64 @dp_win_number(i64 %window, i64 %offset) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_win_store(i64 %window, i64 %offset, i64 %value) alwaysinline {
-")
-(native ("@dp_win_store") i64 3 ((i64 "%window") (i64 "%offset") (i64 "%value") (ptr "%p") (i1 "%normal") (i1 "%prev") (i1 "%next") (i1 "%display") (i1 "%dedicated") (i1 "%history") (i1 "%settings") (i1 "%live") (i1 "%ok") (ptr "%slot"))
+(newline)
+(native ("@dp_win_store" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%window") (i64 "%offset") (i64 "%value") (ptr "%p") (i1 "%normal") (i1 "%prev") (i1 "%next") (i1 "%display") (i1 "%dedicated") (i1 "%history") (i1 "%settings") (i1 "%live") (i1 "%ok") (ptr "%slot"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_win_base" "" (i64 "" 0)))
     (bind 4 (compare icmp "eq" i64 1 "64"))
@@ -1575,15 +1410,14 @@ define internal i64 @dp_win_store(i64 %window, i64 %offset, i64 %value) alwaysin
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-@selected_frame = external global i64
-@old_selected_frame = external global i64
-@Vframe_list = external global i64
-declare i64 @dp_fr_symbol(i64)
-declare i64 @dp_fr_error(i64, i64) noreturn
-define internal i64 @dp_fr_global(i64 %which) alwaysinline {
-")
-(native ("@dp_fr_global") i64 1 ((i64 "%which") (i1 "%ok") (i1 "%current") (i1 "%old") (ptr "%other") (ptr "%field") (i64 "%v"))
+(newline)
+
+(global "@selected_frame" mutable i64 "external" "")
+(global "@old_selected_frame" mutable i64 "external" "")
+(global "@Vframe_list" mutable i64 "external" "")
+(extern "@dp_fr_symbol" i64 "" "" (i64 ""))
+(extern "@dp_fr_error" i64 "" "noreturn" (i64 "") (i64 ""))
+(native ("@dp_fr_global" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%which") (i1 "%ok") (i1 "%current") (i1 "%old") (ptr "%other") (ptr "%field") (i64 "%v"))
   (block "entry" ()
     (bind 1 (compare icmp "ult" i64 0 "3"))
     (branch 1 (1) (2)))
@@ -1598,10 +1432,8 @@ define internal i64 @dp_fr_global(i64 %which) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_fr_base(i64 %frame) alwaysinline {
-")
-(native ("@dp_fr_base") ptr 1 ((i64 "%frame") (ptr "%p") (i64 "%header") (i64 "%fields") (i64 "%high") (i64 "%rest") (i1 "%first") (i1 "%last") (i1 "%ok"))
+(newline)
+(native ("@dp_fr_base" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%frame") (ptr "%p") (i64 "%header") (i64 "%fields") (i64 "%high") (i64 "%rest") (i1 "%first") (i1 "%last") (i1 "%ok"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018595160064")))
     (bind 2 (read "" 1 8))
@@ -1618,10 +1450,8 @@ define internal ptr @dp_fr_base(i64 %frame) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_fr_live(i64 %frame) alwaysinline {
-")
-(native ("@dp_fr_live") i64 1 ((i64 "%frame") (ptr "%p") (ptr "%slot") (ptr "%terminal") (i1 "%open") (i64 "%live"))
+(newline)
+(native ("@dp_fr_live" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%frame") (ptr "%p") (ptr "%slot") (ptr "%terminal") (i1 "%open") (i64 "%live"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_fr_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "472")))
@@ -1630,10 +1460,8 @@ define internal i64 @dp_fr_live(i64 %frame) alwaysinline {
     (bind 5 (cast zext "" i1 4))
     (return 5)))
 
-(linkage "}
-define internal i64 @dp_fr_item(i64 %frame, i64 %offset) alwaysinline {
-")
-(native ("@dp_fr_item") i64 2 ((i64 "%frame") (i64 "%offset") (ptr "%p") (i1 "%parent") (i1 "%lo") (i1 "%hi") (i1 "%range") (i1 "%allowed") (i64 "%rem") (i1 "%word") (i1 "%ok") (ptr "%slot") (i64 "%v"))
+(newline)
+(native ("@dp_fr_item" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%frame") (i64 "%offset") (ptr "%p") (i1 "%parent") (i1 "%lo") (i1 "%hi") (i1 "%range") (i1 "%allowed") (i64 "%rem") (i1 "%word") (i1 "%ok") (ptr "%slot") (i64 "%v"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_fr_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "32"))
@@ -1653,10 +1481,8 @@ define internal i64 @dp_fr_item(i64 %frame, i64 %offset) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_fr_num(i64 %frame, i64 %offset) alwaysinline {
-")
-(native ("@dp_fr_num") i64 2 ((i64 "%frame") (i64 "%offset") (ptr "%p") (i1 "%id") (i1 "%flags") (i1 "%wide") (ptr "%a") (i64 "%v") (i64 "%bits") (i64 "%out") (i1 "%lo0") (i1 "%hi0") (i1 "%in0") (i1 "%lo1") (i1 "%hi1") (i1 "%in1") (i1 "%known1") (i1 "%lo2") (i1 "%hi2") (i1 "%in2") (i1 "%known2") (i1 "%lo3") (i1 "%hi3") (i1 "%in3") (i1 "%known3") (i1 "%lo4") (i1 "%hi4") (i1 "%in4") (i1 "%known4") (i1 "%lo5") (i1 "%hi5") (i1 "%in5") (i1 "%known5") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (ptr "%b") (i32 "%number") (i64 "%signed"))
+(newline)
+(native ("@dp_fr_num" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%frame") (i64 "%offset") (ptr "%p") (i1 "%id") (i1 "%flags") (i1 "%wide") (ptr "%a") (i64 "%v") (i64 "%bits") (i64 "%out") (i1 "%lo0") (i1 "%hi0") (i1 "%in0") (i1 "%lo1") (i1 "%hi1") (i1 "%in1") (i1 "%known1") (i1 "%lo2") (i1 "%hi2") (i1 "%in2") (i1 "%known2") (i1 "%lo3") (i1 "%hi3") (i1 "%in3") (i1 "%known3") (i1 "%lo4") (i1 "%hi4") (i1 "%in4") (i1 "%known4") (i1 "%lo5") (i1 "%hi5") (i1 "%in5") (i1 "%known5") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (ptr "%b") (i32 "%number") (i64 "%signed"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_fr_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "224"))
@@ -1706,10 +1532,9 @@ define internal i64 @dp_fr_num(i64 %frame, i64 %offset) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_ct_bounds(i64 %table, i32 %code, ptr %from, ptr %to) {
-")
-(native ("@dp_ct_bounds") i64 4 ((i64 "%table") (i32 "%code") (ptr "%from") (ptr "%to") (i1 "%a") (i1 "%b") (i1 "%missing") (i1 "%same") (i1 "%bad") (i64 "%frombits") (i64 "%tobits") (i64 "%bits") (i64 "%low") (i1 "%misaligned") (i1 "%reject") (i32 "%l") (i32 "%h") (i64 "%c") (i64 "%lo") (i64 "%hi") (i64 "%value") (i64 "%left") (i64 "%right") (i32 "%first") (i32 "%last"))
+(newline)
+
+(native ("@dp_ct_bounds" (abi "internal" "" "" "" "" "")) i64 4 ((i64 "%table") (i32 "%code") (ptr "%from") (ptr "%to") (i1 "%a") (i1 "%b") (i1 "%missing") (i1 "%same") (i1 "%bad") (i64 "%frombits") (i64 "%tobits") (i64 "%bits") (i64 "%low") (i1 "%misaligned") (i1 "%reject") (i32 "%l") (i32 "%h") (i64 "%c") (i64 "%lo") (i64 "%hi") (i64 "%value") (i64 "%left") (i64 "%right") (i32 "%first") (i32 "%last"))
   (block "entry" ()
     (bind 4 (compare icmp "eq" ptr 2 "null"))
     (bind 5 (compare icmp "eq" ptr 3 "null"))
@@ -1741,30 +1566,26 @@ define internal i64 @dp_ct_bounds(i64 %table, i32 %code, ptr %from, ptr %to) {
     (write "" i32 24 3 4)
     (return 20)))
 
-(linkage "}
-declare i64 @dp_uc_registry()
-declare i64 @make_string(ptr, i64)
-declare i64 @concat2(i64, i64)
-declare i64 @save_match_data_load(i64, i64, i64, i64, i64)
-declare i64 @Fvconcat(i64, ptr)
-declare void @wrong_type_argument(i64, i64) noreturn
-@lp_uc_prefix = private constant [15 x i8] c\"international/\\00\"
-@lp_uc_property = private constant [23 x i8] c\"Unicode property value\\00\"
-@lp_uc_error = private constant [31 x i8] c\"Invalid Unicode property table\\00\"
-define internal i64 @dp_uc_load(i64 %filename) {
-")
-(native ("@dp_uc_load") i64 1 ((i64 "%filename") (i64 "%prefix") (i64 "%path") (i64 "%t") (i64 "%loaded"))
+(newline)
+
+(extern "@dp_uc_registry" i64 "" "")
+(extern "@make_string" i64 "" "" (ptr "") (i64 ""))
+(extern "@concat2" i64 "" "" (i64 "") (i64 ""))
+(extern "@save_match_data_load" i64 "" "" (i64 "") (i64 "") (i64 "") (i64 "") (i64 ""))
+(extern "@Fvconcat" i64 "" "" (i64 "") (ptr ""))
+(extern "@wrong_type_argument" void "" "noreturn" (i64 "") (i64 ""))
+(global "@lp_uc_prefix" constant "[15 x i8]" "private" (octets "international/\\00"))
+(global "@lp_uc_property" constant "[23 x i8]" "private" (octets "Unicode property value\\00"))
+(global "@lp_uc_error" constant "[31 x i8]" "private" (octets "Invalid Unicode property table\\00"))
+(native ("@dp_uc_load" (abi "internal" "" "")) i64 1 ((i64 "%filename") (i64 "%prefix") (i64 "%path") (i64 "%t") (i64 "%loaded"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@make_string" "" (ptr "" "@lp_uc_prefix") (i64 "" "14")))
     (bind 2 (invoke "" "" "" "@concat2" "" (i64 "" 1) (i64 "" 0)))
     (bind 3 (invoke "" "" "" "@dp_true" ""))
     (bind 4 (invoke "" "" "" "@save_match_data_load" "" (i64 "" 2) (i64 "" 3) (i64 "" 3) (i64 "" 3) (i64 "" 3)))
     (return 4)))
-
-(linkage "}
-define internal i64 @dp_uc_append(i64 %values, i64 %index) {
-")
-(native ("@dp_uc_append") i64 2 ((i64 "%values") (i64 "%index") (i64 "%tail") (ptr "%args") (ptr "%second") (i64 "%fresh"))
+(newline)
+(native ("@dp_uc_append" (abi "internal" "" "" "")) i64 2 ((i64 "%values") (i64 "%index") (i64 "%tail") (ptr "%args") (ptr "%second") (i64 "%fresh"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@make_vector" "" (i64 "" "1") (i64 "" 1)))
     (bind 3 (stack "[2 x i64]" 16))
@@ -1773,32 +1594,26 @@ define internal i64 @dp_uc_append(i64 %values, i64 %index) {
     (write "" i64 2 4 8)
     (bind 5 (invoke "" "" "" "@Fvconcat" "" (i64 "" "2") (ptr "" 3)))
     (return 5)))
-
-(linkage "}
-define internal i64 @dp_uc_bad_table() {
-")
-(native ("@dp_uc_bad_table") i64 0 ()
+(newline)
+(native ("@dp_uc_bad_table" (abi "internal" "")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_uc_error")))
     (unreachable)))
-
-(linkage "}
-define internal i64 @dp_uc_bad_value(i64 %value) {
-")
-(native ("@dp_uc_bad_value") i64 1 ((i64 "%value") (i64 "%predicate"))
+(newline)
+(native ("@dp_uc_bad_value" (abi "internal" "" "")) i64 1 ((i64 "%value") (i64 "%predicate"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@make_string" "" (ptr "" "@lp_uc_property") (i64 "" "22")))
     (do (invoke "" "" "" "@wrong_type_argument" "" (i64 "" 1) (i64 "" 0)))
     (unreachable)))
+(newline)
 
-(linkage "}
-declare i64 @dp_proc_registry()
-declare i64 @dp_proc_waiting()
-declare i64 @dp_proc_refresh(i64)
-declare i64 @dp_proc_resolve(i64)
-define internal ptr @dp_proc_base(i64 %proc) alwaysinline {
-")
-(native ("@dp_proc_base") ptr 1 ((i64 "%proc") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
+; Process layout: 21 traced and 21 untraced words. The read mask
+; selects only the 12 fields used by the typed accessors.
+(extern "@dp_proc_registry" i64 "" "")
+(extern "@dp_proc_waiting" i64 "" "")
+(extern "@dp_proc_refresh" i64 "" "" (i64 ""))
+(extern "@dp_proc_resolve" i64 "" "" (i64 ""))
+(native ("@dp_proc_base" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%proc") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018578382848")))
     (bind 2 (read "" 1 8))
@@ -1811,18 +1626,14 @@ define internal ptr @dp_proc_base(i64 %proc) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_proc_buffer(i64 %buffer) alwaysinline {
-")
-(native ("@dp_proc_buffer") i64 1 ((i64 "%buffer") (i64 "%buf"))
+(newline)
+(native ("@dp_proc_buffer" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%buffer") (i64 "%buf"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@Fget_buffer" "" (i64 "" 0)))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_proc_item(i64 %proc, i64 %offset) alwaysinline {
-")
-(native ("@dp_proc_item") i64 2 ((i64 "%proc") (i64 "%offset") (ptr "%p") (i1 "%in") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (i64 "%index") (i64 "%bits") (i64 "%bit") (i1 "%allowed") (ptr "%slot") (i64 "%value"))
+(newline)
+(native ("@dp_proc_item" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%proc") (i64 "%offset") (ptr "%p") (i1 "%in") (i64 "%rem") (i1 "%aligned") (i1 "%ok") (i64 "%index") (i64 "%bits") (i64 "%bit") (i1 "%allowed") (ptr "%slot") (i64 "%value"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_proc_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "ule" i64 1 "168"))
@@ -1844,20 +1655,16 @@ define internal i64 @dp_proc_item(i64 %proc, i64 %offset) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_proc_store(i64 %proc, i64 %plist) alwaysinline {
-")
-(native ("@dp_proc_store") i64 2 ((i64 "%proc") (i64 "%plist") (ptr "%p") (ptr "%slot"))
+(newline)
+(native ("@dp_proc_store" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%proc") (i64 "%plist") (ptr "%p") (ptr "%slot"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_proc_base" "" (i64 "" 0)))
     (bind 3 (offset "" "i8" ptr 2 (i64 "72")))
     (write "" i64 1 3 8)
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_proc_pid(i64 %proc) alwaysinline {
-")
-(native ("@dp_proc_pid") i64 1 ((i64 "%proc") (ptr "%p") (ptr "%slot") (i32 "%number") (i64 "%pid"))
+(newline)
+(native ("@dp_proc_pid" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%proc") (ptr "%p") (ptr "%slot") (i32 "%number") (i64 "%pid"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_proc_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "176")))
@@ -1865,10 +1672,8 @@ define internal i64 @dp_proc_pid(i64 %proc) alwaysinline {
     (bind 4 (cast sext "" i32 3))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_proc_flags(i64 %proc) alwaysinline {
-")
-(native ("@dp_proc_flags") i64 1 ((i64 "%proc") (ptr "%p") (ptr "%slot") (i8 "%flags") (i64 "%bits"))
+(newline)
+(native ("@dp_proc_flags" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%proc") (ptr "%p") (ptr "%slot") (i8 "%flags") (i64 "%bits"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_proc_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "264")))
@@ -1876,10 +1681,8 @@ define internal i64 @dp_proc_flags(i64 %proc) alwaysinline {
     (bind 4 (cast zext "" i8 3))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_proc_bit(i64 %proc, i64 %mask, i64 %flag) alwaysinline {
-")
-(native ("@dp_proc_bit") i64 3 ((i64 "%proc") (i64 "%mask") (i64 "%flag") (ptr "%p") (i1 "%query") (i1 "%inherit") (i1 "%ok") (ptr "%slot") (i8 "%old") (i8 "%keep") (i8 "%clear") (i1 "%nil") (i8 "%ifnil") (i8 "%ifset") (i8 "%bit") (i8 "%bits"))
+(newline)
+(native ("@dp_proc_bit" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%proc") (i64 "%mask") (i64 "%flag") (ptr "%p") (i1 "%query") (i1 "%inherit") (i1 "%ok") (ptr "%slot") (i8 "%old") (i8 "%keep") (i8 "%clear") (i1 "%nil") (i8 "%ifnil") (i8 "%ifset") (i8 "%bit") (i8 "%bits"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_proc_base" "" (i64 "" 0)))
     (bind 4 (compare icmp "eq" i64 1 "1"))
@@ -1902,20 +1705,19 @@ define internal i64 @dp_proc_bit(i64 %proc, i64 %mask, i64 %flag) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare i64 @dp_buf_autosaved()
-@Vbuffer_alist = external global i64
-define internal i64 @dp_buf_registry() alwaysinline {
-")
-(native ("@dp_buf_registry") i64 0 ((i64 "%head"))
+(newline)
+
+; The weak marker pointer is compared, never followed. Text reads use
+; the checked owner and require the shared pointer to match its storage.
+(extern "@dp_buf_autosaved" i64 "" "")
+(global "@Vbuffer_alist" mutable i64 "external" "")
+(native ("@dp_buf_registry" (abi "internal" "alwaysinline")) i64 0 ((i64 "%head"))
   (block "entry" ()
     (bind 0 (read "" "@Vbuffer_alist" 8))
     (return 0)))
 
-(linkage "}
-define internal ptr @dp_buf_base(i64 %object) alwaysinline {
-")
-(native ("@dp_buf_base") ptr 1 ((i64 "%object") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
+(newline)
+(native ("@dp_buf_base" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%object") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018645491712")))
     (bind 2 (read "" 1 8))
@@ -1928,10 +1730,8 @@ define internal ptr @dp_buf_base(i64 %object) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_mk_base(i64 %object) alwaysinline {
-")
-(native ("@dp_mk_base") ptr 1 ((i64 "%object") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
+(newline)
+(native ("@dp_mk_base" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%object") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%ok"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_checked_kind" "" (i64 "" 0) (i64 "" "4611686018477719552")))
     (bind 2 (read "" 1 8))
@@ -1944,10 +1744,8 @@ define internal ptr @dp_mk_base(i64 %object) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_buf_parent(i64 %buffer) alwaysinline {
-")
-(native ("@dp_buf_parent") i64 1 ((i64 "%buffer") (ptr "%p") (ptr "%slot") (ptr "%base") (i1 "%none") (i64 "%addr") (i64 "%tagged") (ptr "%checked") (i1 "%same"))
+(newline)
+(native ("@dp_buf_parent" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%buffer") (ptr "%p") (ptr "%slot") (ptr "%base") (i1 "%none") (i64 "%addr") (i64 "%tagged") (ptr "%checked") (i1 "%same"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "816")))
@@ -1968,10 +1766,8 @@ define internal i64 @dp_buf_parent(i64 %buffer) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_buf_item(i64 %buffer, i64 %off) alwaysinline {
-")
-(native ("@dp_buf_item") i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (ptr "%slot") (i64 "%value"))
+(newline)
+(native ("@dp_buf_item" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (ptr "%slot") (i64 "%value"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "8"))
@@ -1990,10 +1786,8 @@ define internal i64 @dp_buf_item(i64 %buffer, i64 %off) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_buf_num(i64 %buffer, i64 %off) alwaysinline {
-")
-(native ("@dp_buf_num") i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (i1 "%is4") (i1 "%or4") (i1 "%is5") (i1 "%or5") (i1 "%is6") (i1 "%or6") (ptr "%slot") (i64 "%value"))
+(newline)
+(native ("@dp_buf_num" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (i1 "%is4") (i1 "%or4") (i1 "%is5") (i1 "%or5") (i1 "%is6") (i1 "%or6") (ptr "%slot") (i64 "%value"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "768"))
@@ -2018,10 +1812,8 @@ define internal i64 @dp_buf_num(i64 %buffer, i64 %off) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_buf_text(i64 %buffer, i64 %off) alwaysinline {
-")
-(native ("@dp_buf_text") i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (i1 "%is4") (i1 "%or4") (i1 "%is5") (i1 "%or5") (i1 "%is6") (i1 "%or6") (i64 "%base") (i1 "%own") (i64 "%owner") (ptr "%root") (ptr "%storage") (ptr "%ref") (ptr "%actual") (i1 "%matches") (ptr "%slot") (i64 "%value"))
+(newline)
+(native ("@dp_buf_text" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%buffer") (i64 "%off") (ptr "%p") (i1 "%is0") (i1 "%is1") (i1 "%or1") (i1 "%is2") (i1 "%or2") (i1 "%is3") (i1 "%or3") (i1 "%is4") (i1 "%or4") (i1 "%is5") (i1 "%or5") (i1 "%is6") (i1 "%or6") (i64 "%base") (i1 "%own") (i64 "%owner") (ptr "%root") (ptr "%storage") (ptr "%ref") (ptr "%actual") (i1 "%matches") (ptr "%slot") (i64 "%value"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 3 (compare icmp "eq" i64 1 "8"))
@@ -2056,10 +1848,8 @@ define internal i64 @dp_buf_text(i64 %buffer, i64 %off) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_mk_attached(i64 %marker) alwaysinline {
-")
-(native ("@dp_mk_attached") i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (ptr "%weak") (i1 "%live") (i64 "%bit"))
+(newline)
+(native ("@dp_mk_attached" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (ptr "%weak") (i1 "%live") (i64 "%bit"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "8")))
@@ -2068,10 +1858,8 @@ define internal i64 @dp_mk_attached(i64 %marker) alwaysinline {
     (bind 5 (cast zext "" i1 4))
     (return 5)))
 
-(linkage "}
-define internal i64 @dp_buf_matches(i64 %marker, i64 %candidate) alwaysinline {
-")
-(native ("@dp_buf_matches") i64 2 ((i64 "%marker") (i64 "%candidate") (ptr "%p") (ptr "%slot") (ptr "%weak") (ptr "%base") (i1 "%same") (i64 "%bit"))
+(newline)
+(native ("@dp_buf_matches" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%marker") (i64 "%candidate") (ptr "%p") (ptr "%slot") (ptr "%weak") (ptr "%base") (i1 "%same") (i64 "%bit"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 3 (offset "" "i8" ptr 2 (i64 "8")))
@@ -2081,20 +1869,16 @@ define internal i64 @dp_buf_matches(i64 %marker, i64 %candidate) alwaysinline {
     (bind 7 (cast zext "" i1 6))
     (return 7)))
 
-(linkage "}
-define internal i64 @dp_mk_position(i64 %marker) alwaysinline {
-")
-(native ("@dp_mk_position") i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i64 "%pos"))
+(newline)
+(native ("@dp_mk_position" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i64 "%pos"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "32")))
     (bind 3 (read "" 2 8))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_mk_type(i64 %marker) alwaysinline {
-")
-(native ("@dp_mk_type") i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i8 "%flags") (i8 "%bit") (i64 "%v"))
+(newline)
+(native ("@dp_mk_type" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i8 "%flags") (i8 "%bit") (i64 "%v"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "16")))
@@ -2103,10 +1887,8 @@ define internal i64 @dp_mk_type(i64 %marker) alwaysinline {
     (bind 5 (cast zext "" i8 4))
     (return 5)))
 
-(linkage "}
-define internal i64 @dp_mk_set(i64 %marker, i64 %type) alwaysinline {
-")
-(native ("@dp_mk_set") i64 2 ((i64 "%marker") (i64 "%type") (ptr "%p") (ptr "%slot") (i8 "%flags") (i8 "%clear") (i1 "%nil") (i8 "%bit") (i8 "%merged"))
+(newline)
+(native ("@dp_mk_set" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%marker") (i64 "%type") (ptr "%p") (ptr "%slot") (i8 "%flags") (i8 "%clear") (i1 "%nil") (i8 "%bit") (i8 "%merged"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 3 (offset "" "i8" ptr 2 (i64 "16")))
@@ -2118,11 +1900,12 @@ define internal i64 @dp_mk_set(i64 %marker, i64 %type) alwaysinline {
     (write "" i8 8 3 1)
     (return 1)))
 
-(linkage "}
-@current_thread = external global ptr
-define internal i64 @dp_buf_current() alwaysinline {
-")
-(native ("@dp_buf_current") i64 0 ((ptr "%thread") (i1 "%empty") (i64 "%addr") (i64 "%obj") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%main") (i1 "%worker") (i1 "%ok") (ptr "%slot") (ptr "%raw") (i1 "%missing") (i64 "%word") (i64 "%buffer") (ptr "%checked"))
+(newline)
+
+; The static main thread header counts the full vector as rest. A
+; dynamically allocated thread subtracts its nine Lisp slots.
+(global "@current_thread" mutable ptr "external" "")
+(native ("@dp_buf_current" (abi "internal" "alwaysinline")) i64 0 ((ptr "%thread") (i1 "%empty") (i64 "%addr") (i64 "%obj") (ptr "%p") (i64 "%header") (i64 "%layout") (i1 "%main") (i1 "%worker") (i1 "%ok") (ptr "%slot") (ptr "%raw") (i1 "%missing") (i64 "%word") (i64 "%buffer") (ptr "%checked"))
   (block "entry" ()
     (bind 0 (read "" "@current_thread" 8))
     (bind 1 (compare icmp "eq" ptr 0 "null"))
@@ -2151,39 +1934,33 @@ define internal i64 @dp_buf_current() alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare i64 @buf_charpos_to_bytepos(ptr, i64)
-@lp_mk_error = private constant [31 x i8] c\"Marker does not point anywhere\\00\"
-define internal i64 @dp_mk_error() alwaysinline {
-")
-(native ("@dp_mk_error") i64 0 ()
+(newline)
+
+; Marker chain operations are allocation-free after the head is borrowed.
+(extern "@buf_charpos_to_bytepos" i64 "" "" (ptr "") (i64 ""))
+(global "@lp_mk_error" constant "[31 x i8]" "private" (octets "Marker does not point anywhere\\00"))
+(native ("@dp_mk_error" (abi "internal" "alwaysinline")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_mk_error")))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_mk_byte(i64 %marker) alwaysinline {
-")
-(native ("@dp_mk_byte") i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i64 "%pos"))
+(newline)
+(native ("@dp_mk_byte" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (i64 "%pos"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "40")))
     (bind 3 (read "" 2 8))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_mk_convert(i64 %buffer, i64 %pos) alwaysinline {
-")
-(native ("@dp_mk_convert") i64 2 ((i64 "%buffer") (i64 "%pos") (ptr "%b") (i64 "%bytepos"))
+(newline)
+(native ("@dp_mk_convert" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%buffer") (i64 "%pos") (ptr "%b") (i64 "%bytepos"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 3 (invoke "" "" "" "@buf_charpos_to_bytepos" "" (ptr "" 2) (i64 "" 1)))
     (return 3)))
 
-(linkage "}
-define internal ptr @dp_mk_chain(i64 %buffer) alwaysinline {
-")
-(native ("@dp_mk_chain") ptr 1 ((i64 "%buffer") (ptr "%b") (i64 "%base") (i1 "%own") (i64 "%owner") (ptr "%root") (ptr "%text") (ptr "%ref") (ptr "%actual") (i1 "%ok") (ptr "%head"))
+(newline)
+(native ("@dp_mk_chain" (abi "internal" "alwaysinline" "")) ptr 1 ((i64 "%buffer") (ptr "%b") (i64 "%base") (i1 "%own") (i64 "%owner") (ptr "%root") (ptr "%text") (ptr "%ref") (ptr "%actual") (i1 "%ok") (ptr "%head"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_buf_base" "" (i64 "" 0)))
     (bind 2 (invoke "" "" "" "@dp_buf_parent" "" (i64 "" 0)))
@@ -2202,10 +1979,8 @@ define internal ptr @dp_mk_chain(i64 %buffer) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_mk_tag(ptr %raw) alwaysinline {
-")
-(native ("@dp_mk_tag") i64 1 ((ptr "%raw") (i1 "%empty") (i64 "%addr") (i64 "%marker") (ptr "%checked"))
+(newline)
+(native ("@dp_mk_tag" (abi "internal" "alwaysinline" "")) i64 1 ((ptr "%raw") (i1 "%empty") (i64 "%addr") (i64 "%marker") (ptr "%checked"))
   (block "entry" ()
     (bind 1 (compare icmp "eq" ptr 0 "null"))
     (branch 1 (1) (2)))
@@ -2217,20 +1992,16 @@ define internal i64 @dp_mk_tag(ptr %raw) alwaysinline {
     (bind 4 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 3)))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_mk_head(i64 %buffer) alwaysinline {
-")
-(native ("@dp_mk_head") i64 1 ((i64 "%buffer") (ptr "%slot") (ptr "%raw") (i64 "%marker"))
+(newline)
+(native ("@dp_mk_head" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%buffer") (ptr "%slot") (ptr "%raw") (i64 "%marker"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_chain" "" (i64 "" 0)))
     (bind 2 (read "" 1 8))
     (bind 3 (invoke "" "" "" "@dp_mk_tag" "" (ptr "" 2)))
     (return 3)))
 
-(linkage "}
-define internal i64 @dp_mk_next(i64 %marker) alwaysinline {
-")
-(native ("@dp_mk_next") i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (ptr "%raw") (i64 "%next"))
+(newline)
+(native ("@dp_mk_next" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%marker") (ptr "%p") (ptr "%slot") (ptr "%raw") (i64 "%next"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 0)))
     (bind 2 (offset "" "i8" ptr 1 (i64 "24")))
@@ -2238,10 +2009,8 @@ define internal i64 @dp_mk_next(i64 %marker) alwaysinline {
     (bind 4 (invoke "" "" "" "@dp_mk_tag" "" (ptr "" 3)))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_mk_cut(i64 %buffer, i64 %marker, i64 %prev) alwaysinline {
-")
-(native ("@dp_mk_cut") i64 3 ((i64 "%buffer") (i64 "%marker") (i64 "%prev") (ptr "%head") (ptr "%p") (ptr "%b") (ptr "%owner") (ptr "%old") (i1 "%matched") (i1 "%distinct") (i1 "%ok") (i1 "%first") (ptr "%a") (i1 "%ishead") (ptr "%nextslot") (ptr "%after") (ptr "%before") (ptr "%link") (ptr "%cur") (i1 "%correct") (ptr "%slot") (ptr "%next"))
+(newline)
+(native ("@dp_mk_cut" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%buffer") (i64 "%marker") (i64 "%prev") (ptr "%head") (ptr "%p") (ptr "%b") (ptr "%owner") (ptr "%old") (i1 "%matched") (i1 "%distinct") (i1 "%ok") (i1 "%first") (ptr "%a") (i1 "%ishead") (ptr "%nextslot") (ptr "%after") (ptr "%before") (ptr "%link") (ptr "%cur") (i1 "%correct") (ptr "%slot") (ptr "%next"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_mk_chain" "" (i64 "" 0)))
     (bind 4 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 1)))
@@ -2282,10 +2051,8 @@ define internal i64 @dp_mk_cut(i64 %buffer, i64 %marker, i64 %prev) alwaysinline
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_mk_place(i64 %buffer, i64 %marker, i64 %pos, i64 %bytepos) alwaysinline {
-")
-(native ("@dp_mk_place") i64 4 ((i64 "%buffer") (i64 "%marker") (i64 "%pos") (i64 "%bytepos") (ptr "%head") (ptr "%p") (ptr "%b") (ptr "%owner") (ptr "%old") (i1 "%free") (i1 "%same") (i1 "%ok") (ptr "%first") (i1 "%self") (i1 "%bad") (ptr "%char") (ptr "%byte") (ptr "%next"))
+(newline)
+(native ("@dp_mk_place" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%buffer") (i64 "%marker") (i64 "%pos") (i64 "%bytepos") (ptr "%head") (ptr "%p") (ptr "%b") (ptr "%owner") (ptr "%old") (i1 "%free") (i1 "%same") (i1 "%ok") (ptr "%first") (i1 "%self") (i1 "%bad") (ptr "%char") (ptr "%byte") (ptr "%next"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_mk_chain" "" (i64 "" 0)))
     (bind 5 (invoke "" "" "" "@dp_mk_base" "" (i64 "" 1)))
@@ -2319,20 +2086,19 @@ define internal i64 @dp_mk_place(i64 %buffer, i64 %marker, i64 %pos, i64 %bytepo
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-declare void @llvm.memset.p0.i64(ptr, i8, i64, i1 immarg)
-@lp_record_error = private constant [53 x i8] c\"Attempt to allocate a record of %ld slots; max is %d\\00\"
-define internal i64 @dp_record_error(i64 %n) {
-")
-(native ("@dp_record_error") i64 1 ((i64 "%n"))
+(newline)
+
+; Check returned capacity before the first store. No safepoint between
+; reserving plain vector storage and publishing the final header.
+(extern "@llvm.memset.p0.i64" void "" "" (ptr "") (i8 "") (i64 "") (i1 "immarg"))
+(global "@lp_record_error" constant "[53 x i8]" "private" (octets "Attempt to allocate a record of %ld slots; max is %d\\00"))
+(native ("@dp_record_error" (abi "internal" "" "")) i64 1 ((i64 "%n"))
   (block "entry" ()
     (do (invoke "" "" "(ptr, ...) " "@error" "" (ptr "" "@lp_record_error") (i64 "" 0) (i32 "" "4095")))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_pv_allocate(i64 %words, i64 %clear, i64 %header) alwaysinline {
-")
-(native ("@dp_pv_allocate") i64 3 ((i64 "%words") (i64 "%clear") (i64 "%header") (i64 "%traced") (i64 "%shifted") (i64 "%rest") (i64 "%total") (i1 "%exact") (i1 "%positive") (i1 "%enough") (i1 "%fits") (i64 "%tag") (i64 "%kind") (i1 "%valid") (i1 "%layout") (i1 "%bounds") (i1 "%sized") (i1 "%ok") (ptr "%p") (i64 "%size") (i1 "%match") (ptr "%contents") (i64 "%bytes") (i64 "%raw") (i64 "%value"))
+(newline)
+(native ("@dp_pv_allocate" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%words") (i64 "%clear") (i64 "%header") (i64 "%traced") (i64 "%shifted") (i64 "%rest") (i64 "%total") (i1 "%exact") (i1 "%positive") (i1 "%enough") (i1 "%fits") (i64 "%tag") (i64 "%kind") (i1 "%valid") (i1 "%layout") (i1 "%bounds") (i1 "%sized") (i1 "%ok") (ptr "%p") (i64 "%size") (i1 "%match") (ptr "%contents") (i64 "%bytes") (i64 "%raw") (i64 "%value"))
   (block "entry" ()
     (bind 3 (binary and "" 2 "4095"))
     (bind 4 (binary lshr "" 2 "12"))
@@ -2367,10 +2133,8 @@ define internal i64 @dp_pv_allocate(i64 %words, i64 %clear, i64 %header) alwaysi
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_vec_init(i64 %n, i64 %init, i64 %type, i64 %record) {
-")
-(native ("@dp_vec_init") i64 4 ((i64 "%n") (i64 "%init") (i64 "%type") (i64 "%record") (i1 "%ordinary") (i64 "%limit") (i1 "%fits") (i1 "%nonempty") (i1 "%enough") (i1 "%valid") (i1 "%nil") (ptr "%z") (ptr "%v") (ptr "%p") (i64 "%len") (i1 "%exact") (i64 "%start") (i1 "%done") (i1 "%skip") (i64 "%i") (i64 "%next") (ptr "%slot") (i1 "%last") (ptr "%first") (i64 "%header") (i64 "%addr") (i64 "%value"))
+(newline)
+(native ("@dp_vec_init" (abi "internal" "" "" "" "" "")) i64 4 ((i64 "%n") (i64 "%init") (i64 "%type") (i64 "%record") (i1 "%ordinary") (i64 "%limit") (i1 "%fits") (i1 "%nonempty") (i1 "%enough") (i1 "%valid") (i1 "%nil") (ptr "%z") (ptr "%v") (ptr "%p") (i64 "%len") (i1 "%exact") (i64 "%start") (i1 "%done") (i1 "%skip") (i64 "%i") (i64 "%next") (ptr "%slot") (i1 "%last") (ptr "%first") (i64 "%header") (i64 "%addr") (i64 "%value"))
   (block "entry" ()
     (bind 4 (compare icmp "eq" i64 3 "0"))
     (bind 5 (choose i1 4 "2305843009213693951" "4095"))
@@ -2419,10 +2183,8 @@ define internal i64 @dp_vec_init(i64 %n, i64 %init, i64 %type, i64 %record) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_vec_args(i64 %n, ptr %args, i64 %record) {
-")
-(native ("@dp_vec_args") i64 3 ((i64 "%n") (ptr "%args") (i64 "%record") (i1 "%ordinary") (i64 "%limit") (i1 "%fits") (i1 "%empty") (i1 "%null") (i1 "%missing") (i1 "%zero") (i1 "%present") (i1 "%valid") (i1 "%ok") (ptr "%p") (i64 "%size") (i1 "%exact") (ptr "%dst") (i64 "%bytes") (i64 "%header") (i64 "%addr") (i64 "%value"))
+(newline)
+(native ("@dp_vec_args" (abi "internal" "" "" "" "")) i64 3 ((i64 "%n") (ptr "%args") (i64 "%record") (i1 "%ordinary") (i64 "%limit") (i1 "%fits") (i1 "%empty") (i1 "%null") (i1 "%missing") (i1 "%zero") (i1 "%present") (i1 "%valid") (i1 "%ok") (ptr "%p") (i64 "%size") (i1 "%exact") (ptr "%dst") (i64 "%bytes") (i64 "%header") (i64 "%addr") (i64 "%value"))
   (block "entry" ()
     (bind 3 (compare icmp "eq" i64 2 "0"))
     (bind 4 (choose i1 3 "2305843009213693951" "4095"))
@@ -2459,24 +2221,23 @@ define internal i64 @dp_vec_args(i64 %n, ptr %args, i64 %record) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-@zero_vector = external global i64
-@consing_until_gc = external global i64
-@dp_vector_cells_slot = external constant ptr
-@dp_large_vectors_slot = external constant ptr
-declare ptr @lisp_malloc(i64, i1 zeroext, i32)
-declare void @memory_full(i64) noreturn
-define internal i64 @dp_vec_oom() {
-")
-(native ("@dp_vec_oom") i64 0 ()
+(newline)
+
+; The large object list owns an extra link word before the vector.
+; Initialize the header before publication. GC counts only vector bytes.
+(global "@zero_vector" mutable i64 "external" "")
+(global "@consing_until_gc" mutable i64 "external" "")
+(global "@dp_vector_cells_slot" constant ptr "external" "")
+(global "@dp_large_vectors_slot" constant ptr "external" "")
+(extern "@lisp_malloc" ptr "" "" (i64 "") (i1 "zeroext") (i32 ""))
+(extern "@memory_full" void "" "noreturn" (i64 ""))
+(native ("@dp_vec_oom" (abi "internal" "")) i64 0 ()
   (block "entry" ()
     (do (invoke "" "" "" "@memory_full" "" (i64 "" "-1")))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_vec_empty() alwaysinline {
-")
-(native ("@dp_vec_empty") i64 0 ((i64 "%obj") (i64 "%h") (i64 "%length") (i1 "%ok"))
+(newline)
+(native ("@dp_vec_empty" (abi "internal" "alwaysinline")) i64 0 ((i64 "%obj") (i64 "%h") (i64 "%length") (i1 "%ok"))
   (block "entry" ()
     (bind 0 (read "" "@zero_vector" 8))
     (bind 1 (invoke "" "" "" "@dp_header" "" (i64 "" 0)))
@@ -2489,10 +2250,8 @@ define internal i64 @dp_vec_empty() alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_vec_storage(i64 %n, i64 %bytes, i64 %clear, i64 %large) alwaysinline {
-")
-(native ("@dp_vec_storage") i64 4 ((i64 "%n") (i64 "%bytes") (i64 "%clear") (i64 "%large") (i1 "%nonempty") (i1 "%fits") (i1 "%bounds") (i64 "%payload") (i64 "%size") (i1 "%exact") (i1 "%big") (i64 "%route") (i1 "%correct") (i1 "%flag") (i1 "%zero") (i1 "%shape") (i1 "%mode") (i1 "%ok") (ptr "%block") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%usable") (ptr "%slots") (i64 "%total") (ptr "%node") (i64 "%raw") (i64 "%bits") (i1 "%clean") (i1 "%live") (i1 "%valid") (ptr "%root") (ptr "%prior") (i1 "%fresh") (ptr "%vector") (ptr "%p") (i64 "%remaining") (i64 "%left") (ptr "%counter") (i64 "%old") (i64 "%count") (i64 "%address") (i64 "%obj"))
+(newline)
+(native ("@dp_vec_storage" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%n") (i64 "%bytes") (i64 "%clear") (i64 "%large") (i1 "%nonempty") (i1 "%fits") (i1 "%bounds") (i64 "%payload") (i64 "%size") (i1 "%exact") (i1 "%big") (i64 "%route") (i1 "%correct") (i1 "%flag") (i1 "%zero") (i1 "%shape") (i1 "%mode") (i1 "%ok") (ptr "%block") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%usable") (ptr "%slots") (i64 "%total") (ptr "%node") (i64 "%raw") (i64 "%bits") (i1 "%clean") (i1 "%live") (i1 "%valid") (ptr "%root") (ptr "%prior") (i1 "%fresh") (ptr "%vector") (ptr "%p") (i64 "%remaining") (i64 "%left") (ptr "%counter") (i64 "%old") (i64 "%count") (i64 "%address") (i64 "%obj"))
   (block "entry" ()
     (bind 4 (compare icmp "ugt" i64 0 "0"))
     (bind 5 (compare icmp "ule" i64 0 "1152921504606846973"))
@@ -2563,18 +2322,19 @@ define internal i64 @dp_vec_storage(i64 %n, i64 %bytes, i64 %clear, i64 %large) 
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-@lp_mem_z = external global i8
-@vector_blocks = external global ptr
-@vector_free_lists = external global [256 x ptr]
-@last_inserted_vector_free_idx = external global i64
-declare ptr @xmalloc(i64)
-declare ptr @mem_insert(ptr, ptr, i32, i32)
-declare ptr @mem_find(ptr)
-declare void @dp_pool_access(ptr, i64, i64)
-define internal ptr @dp_pool_bin(i64 %index) {
-")
-(native ("@dp_pool_bin") ptr 1 ((i64 "%index") (i1 "%ok") (ptr "%slot"))
+(newline)
+
+; Free payloads encode the next pointer with Lisp_Int0. Validate the
+; registered block and bucket before following or publishing links.
+(global "@lp_mem_z" mutable i8 "external" "")
+(global "@vector_blocks" mutable ptr "external" "")
+(global "@vector_free_lists" mutable "[256 x ptr]" "external" "")
+(global "@last_inserted_vector_free_idx" mutable i64 "external" "")
+(extern "@xmalloc" ptr "" "" (i64 ""))
+(extern "@mem_insert" ptr "" "" (ptr "") (ptr "") (i32 "") (i32 ""))
+(extern "@mem_find" ptr "" "" (ptr ""))
+(extern "@dp_pool_access" void "" "" (ptr "") (i64 "") (i64 ""))
+(native ("@dp_pool_bin" (abi "internal" "" "")) ptr 1 ((i64 "%index") (i1 "%ok") (ptr "%slot"))
   (block "entry" ()
     (bind 1 (compare icmp "ult" i64 0 "256"))
     (branch 1 (1) (2)))
@@ -2585,10 +2345,8 @@ define internal ptr @dp_pool_bin(i64 %index) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_pool_present(i64 %index) {
-")
-(native ("@dp_pool_present") i64 1 ((i64 "%index") (ptr "%slot") (ptr "%head") (i1 "%any") (i64 "%flag"))
+(newline)
+(native ("@dp_pool_present" (abi "internal" "" "")) i64 1 ((i64 "%index") (ptr "%slot") (ptr "%head") (i1 "%any") (i64 "%flag"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@dp_pool_bin" "" (i64 "" 0)))
     (bind 2 (read "" 1 8))
@@ -2596,18 +2354,14 @@ define internal i64 @dp_pool_present(i64 %index) {
     (bind 4 (cast zext "" i1 3))
     (return 4)))
 
-(linkage "}
-define internal i64 @dp_pool_hint() {
-")
-(native ("@dp_pool_hint") i64 0 ((i64 "%hint"))
+(newline)
+(native ("@dp_pool_hint" (abi "internal" "")) i64 0 ((i64 "%hint"))
   (block "entry" ()
     (bind 0 (read "" "@last_inserted_vector_free_idx" 8))
     (return 0)))
 
-(linkage "}
-define internal i64 @dp_pool_capacity(ptr %p) {
-")
-(native ("@dp_pool_capacity") i64 1 ((ptr "%p") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%node") (i1 "%known") (i1 "%exists") (i1 "%found") (ptr "%a") (ptr "%b") (ptr "%c") (ptr "%d") (i64 "%start") (i64 "%end") (i32 "%kind") (i32 "%owner") (i1 "%vector") (i1 "%managed") (i1 "%owned") (i64 "%size") (i1 "%exact") (i64 "%offset") (i1 "%inside") (i1 "%bounds") (i1 "%ok") (i64 "%capacity"))
+(newline)
+(native ("@dp_pool_capacity" (abi "internal" "" "")) i64 1 ((ptr "%p") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%node") (i1 "%known") (i1 "%exists") (i1 "%found") (ptr "%a") (ptr "%b") (ptr "%c") (ptr "%d") (i64 "%start") (i64 "%end") (i32 "%kind") (i32 "%owner") (i1 "%vector") (i1 "%managed") (i1 "%owned") (i64 "%size") (i1 "%exact") (i64 "%offset") (i1 "%inside") (i1 "%bounds") (i1 "%ok") (i64 "%capacity"))
   (block "entry" ()
     (bind 1 (cast ptrtoint "" ptr 0))
     (bind 2 (binary and "" 1 "7"))
@@ -2647,10 +2401,8 @@ define internal i64 @dp_pool_capacity(ptr %p) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_pool_extent(ptr %p, i64 %index) {
-")
-(native ("@dp_pool_extent") i64 2 ((ptr "%p") (i64 "%index") (i64 "%capacity") (i64 "%header") (i64 "%shifted") (i64 "%words") (i64 "%field") (i64 "%expected") (i1 "%tag") (i64 "%payload") (i64 "%bytes") (i1 "%fits") (i1 "%shape") (i64 "%bin") (i1 "%ok"))
+(newline)
+(native ("@dp_pool_extent" (abi "internal" "" "" "")) i64 2 ((ptr "%p") (i64 "%index") (i64 "%capacity") (i64 "%header") (i64 "%shifted") (i64 "%words") (i64 "%field") (i64 "%expected") (i1 "%tag") (i64 "%payload") (i64 "%bytes") (i1 "%fits") (i1 "%shape") (i64 "%bin") (i1 "%ok"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_pool_capacity" "" (ptr "" 0)))
     (bind 3 (read "" 0 8))
@@ -2674,10 +2426,8 @@ define internal i64 @dp_pool_extent(ptr %p, i64 %index) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_pool_new() {
-")
-(native ("@dp_pool_new") ptr 0 ((ptr "%block") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%ok") (ptr "%end") (ptr "%node") (i1 "%valid") (i1 "%nonnull") (i1 "%registered") (ptr "%old"))
+(newline)
+(native ("@dp_pool_new" (abi "internal" "")) ptr 0 ((ptr "%block") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%ok") (ptr "%end") (ptr "%node") (i1 "%valid") (i1 "%nonnull") (i1 "%registered") (ptr "%old"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@xmalloc" "" (i64 "" "4096")))
     (bind 1 (cast ptrtoint "" ptr 0))
@@ -2702,10 +2452,8 @@ define internal ptr @dp_pool_new() {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal void @dp_pool_neighbor(ptr %p, i64 %bytes, ptr %next, i64 %index) {
-")
-(native ("@dp_pool_neighbor") void 4 ((ptr "%p") (i64 "%bytes") (ptr "%next") (i64 "%index") (i1 "%empty") (i64 "%width") (i64 "%base") (i64 "%addr") (i64 "%forward") (i64 "%back") (i1 "%after") (i1 "%before") (i1 "%disjoint"))
+(newline)
+(native ("@dp_pool_neighbor" (abi "internal" "" "" "" "" "")) void 4 ((ptr "%p") (i64 "%bytes") (ptr "%next") (i64 "%index") (i1 "%empty") (i64 "%width") (i64 "%base") (i64 "%addr") (i64 "%forward") (i64 "%back") (i1 "%after") (i1 "%before") (i1 "%disjoint"))
   (block "entry" ()
     (bind 4 (compare icmp "eq" ptr 2 "null"))
     (branch 4 (2) (1)))
@@ -2725,10 +2473,8 @@ define internal void @dp_pool_neighbor(ptr %p, i64 %bytes, ptr %next, i64 %index
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal void @dp_pool_publish(ptr %p, i64 %bytes) {
-")
-(native ("@dp_pool_publish") void 2 ((ptr "%p") (i64 "%bytes") (i64 "%bin") (ptr "%slot") (i64 "%capacity") (i1 "%fits") (ptr "%prior") (i1 "%fresh") (i1 "%ok") (i64 "%payload") (i64 "%field") (i64 "%header") (i64 "%addr") (i64 "%encoded") (ptr "%link"))
+(newline)
+(native ("@dp_pool_publish" (abi "internal" "" "" "")) void 2 ((ptr "%p") (i64 "%bytes") (i64 "%bin") (ptr "%slot") (i64 "%capacity") (i1 "%fits") (ptr "%prior") (i1 "%fresh") (i1 "%ok") (i64 "%payload") (i64 "%field") (i64 "%header") (i64 "%addr") (i64 "%encoded") (ptr "%link"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@ml_lp_dp_pool_index" "" (i64 "" 1)))
     (bind 3 (invoke "" "" "" "@dp_pool_bin" "" (i64 "" 2)))
@@ -2756,10 +2502,8 @@ define internal void @dp_pool_publish(ptr %p, i64 %bytes) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_pool_pop(i64 %index, i64 %need) {
-")
-(native ("@dp_pool_pop") ptr 2 ((i64 "%index") (i64 "%need") (ptr "%slot") (ptr "%p") (i64 "%bytes") (i64 "%rest") (i64 "%payload") (ptr "%link") (i64 "%encoded") (i64 "%tag") (i1 "%valid") (i64 "%addr") (ptr "%next") (i1 "%different") (i1 "%ok") (i1 "%split") (ptr "%tail"))
+(newline)
+(native ("@dp_pool_pop" (abi "internal" "" "" "")) ptr 2 ((i64 "%index") (i64 "%need") (ptr "%slot") (ptr "%p") (i64 "%bytes") (i64 "%rest") (i64 "%payload") (ptr "%link") (i64 "%encoded") (i64 "%tag") (i1 "%valid") (i64 "%addr") (ptr "%next") (i1 "%different") (i1 "%ok") (i1 "%split") (ptr "%tail"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@dp_pool_bin" "" (i64 "" 0)))
     (bind 3 (read "" 2 8))
@@ -2791,10 +2535,8 @@ define internal ptr @dp_pool_pop(i64 %index, i64 %need) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_pool_take(i64 %need) {
-")
-(native ("@dp_pool_take") ptr 1 ((i64 "%need") (i64 "%index") (i1 "%miss") (ptr "%p") (i64 "%rest") (ptr "%block") (ptr "%tail"))
+(newline)
+(native ("@dp_pool_take" (abi "internal" "" "")) ptr 1 ((i64 "%need") (i64 "%index") (i1 "%miss") (ptr "%p") (i64 "%rest") (ptr "%block") (ptr "%tail"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@ml_lp_dp_pool_pick" "" (i64 "" 0)))
     (bind 2 (compare icmp "eq" i64 1 "256"))
@@ -2809,13 +2551,13 @@ define internal ptr @dp_pool_take(i64 %need) {
     (do (invoke "" "" "" "@dp_pool_publish" "" (ptr "" 6) (i64 "" 4)))
     (return 5)))
 
-(linkage "}
-declare i64 @dp_bits_wrong(i64, i64, i64) noreturn
-declare i64 @llvm.ctpop.i64(i64)
-declare i64 @llvm.cttz.i64(i64, i1 immarg)
-define internal i64 @dp_bits_new(i64 %n, i64 %slots, i64 %clear) alwaysinline {
-")
-(native ("@dp_bits_new") i64 3 ((i64 "%n") (i64 "%slots") (i64 "%clear") (i1 "%fits") (i64 "%rounded") (i64 "%words") (i64 "%need") (i1 "%exact") (i1 "%flag") (i1 "%shape") (i1 "%valid") (i1 "%zero") (ptr "%z") (ptr "%r") (ptr "%p") (i64 "%capacity") (i1 "%enough") (i64 "%rem") (i1 "%whole") (i1 "%skip") (ptr "%last") (ptr "%length") (i64 "%addr") (i64 "%obj"))
+(newline)
+
+; Round to whole machine words. No read or write crosses the last word.
+(extern "@dp_bits_wrong" i64 "" "noreturn" (i64 "") (i64 "") (i64 ""))
+(extern "@llvm.ctpop.i64" i64 "" "" (i64 ""))
+(extern "@llvm.cttz.i64" i64 "" "" (i64 "") (i1 "immarg"))
+(native ("@dp_bits_new" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%n") (i64 "%slots") (i64 "%clear") (i1 "%fits") (i64 "%rounded") (i64 "%words") (i64 "%need") (i1 "%exact") (i1 "%flag") (i1 "%shape") (i1 "%valid") (i1 "%zero") (ptr "%z") (ptr "%r") (ptr "%p") (i64 "%capacity") (i1 "%enough") (i64 "%rem") (i1 "%whole") (i1 "%skip") (ptr "%last") (ptr "%length") (i64 "%addr") (i64 "%obj"))
   (block "entry" ()
     (bind 3 (compare icmp "ule" i64 0 "2305843009213693951"))
     (bind 4 (binary add "" 0 "63"))
@@ -2859,10 +2601,8 @@ define internal i64 @dp_bits_new(i64 %n, i64 %slots, i64 %clear) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_bits_slot(i64 %obj, i64 %n, i64 %i) alwaysinline {
-")
-(native ("@dp_bits_slot") ptr 3 ((i64 "%obj") (i64 "%n") (i64 "%i") (i64 "%actual") (i1 "%same") (i1 "%fits") (i64 "%rounded") (i64 "%words") (i1 "%inside") (i1 "%shape") (i1 "%ok") (ptr "%base") (ptr "%data") (ptr "%slot"))
+(newline)
+(native ("@dp_bits_slot" (abi "internal" "alwaysinline" "" "" "")) ptr 3 ((i64 "%obj") (i64 "%n") (i64 "%i") (i64 "%actual") (i1 "%same") (i1 "%fits") (i64 "%rounded") (i64 "%words") (i1 "%inside") (i1 "%shape") (i1 "%ok") (ptr "%base") (ptr "%data") (ptr "%slot"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bool_size" "" (i64 "" 0)))
     (bind 4 (compare icmp "eq" i64 3 1))
@@ -2882,10 +2622,8 @@ define internal ptr @dp_bits_slot(i64 %obj, i64 %n, i64 %i) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_bits_mask(i64 %n, i64 %i) alwaysinline {
-")
-(native ("@dp_bits_mask") i64 2 ((i64 "%n") (i64 "%i") (i64 "%start") (i64 "%left") (i1 "%partial") (i64 "%neg") (i64 "%shift") (i64 "%mask") (i64 "%value"))
+(newline)
+(native ("@dp_bits_mask" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%n") (i64 "%i") (i64 "%start") (i64 "%left") (i1 "%partial") (i64 "%neg") (i64 "%shift") (i64 "%mask") (i64 "%value"))
   (block "entry" ()
     (bind 2 (binary shl "" 1 "6"))
     (bind 3 (binary sub "" 0 2))
@@ -2896,10 +2634,8 @@ define internal i64 @dp_bits_mask(i64 %n, i64 %i) alwaysinline {
     (bind 8 (choose i1 4 7 "-1"))
     (return 8)))
 
-(linkage "}
-define internal i64 @dp_bits_read(i64 %obj, i64 %n, i64 %i) alwaysinline {
-")
-(native ("@dp_bits_read") i64 3 ((i64 "%obj") (i64 "%n") (i64 "%i") (ptr "%slot") (i64 "%raw") (i64 "%mask") (i64 "%value"))
+(newline)
+(native ("@dp_bits_read" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%obj") (i64 "%n") (i64 "%i") (ptr "%slot") (i64 "%raw") (i64 "%mask") (i64 "%value"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bits_slot" "" (i64 "" 0) (i64 "" 1) (i64 "" 2)))
     (bind 4 (read "" 3 8))
@@ -2907,10 +2643,8 @@ define internal i64 @dp_bits_read(i64 %obj, i64 %n, i64 %i) alwaysinline {
     (bind 6 (binary and "" 4 5))
     (return 6)))
 
-(linkage "}
-define internal i64 @dp_bits_write(i64 %obj, i64 %n, i64 %i, i64 %value) alwaysinline {
-")
-(native ("@dp_bits_write") i64 4 ((i64 "%obj") (i64 "%n") (i64 "%i") (i64 "%value") (ptr "%slot") (i64 "%mask") (i64 "%word"))
+(newline)
+(native ("@dp_bits_write" (abi "internal" "alwaysinline" "" "" "" "")) i64 4 ((i64 "%obj") (i64 "%n") (i64 "%i") (i64 "%value") (ptr "%slot") (i64 "%mask") (i64 "%word"))
   (block "entry" ()
     (bind 4 (invoke "" "" "" "@dp_bits_slot" "" (i64 "" 0) (i64 "" 1) (i64 "" 2)))
     (bind 5 (invoke "" "" "" "@dp_bits_mask" "" (i64 "" 1) (i64 "" 2)))
@@ -2918,10 +2652,8 @@ define internal i64 @dp_bits_write(i64 %obj, i64 %n, i64 %i, i64 %value) alwaysi
     (write "" i64 6 4 8)
     (return 0)))
 
-(linkage "}
-define internal i64 @dp_bits_combine(i64 %x, i64 %y, i64 %mode) alwaysinline {
-")
-(native ("@dp_bits_combine") i64 3 ((i64 "%x") (i64 "%y") (i64 "%mode") (i64 "%exclusive") (i64 "%union") (i64 "%both") (i64 "%inv") (i64 "%diff") (i1 "%isnot") (i1 "%isand") (i1 "%isor") (i1 "%isxor") (i64 "%a") (i64 "%b") (i64 "%c") (i64 "%v"))
+(newline)
+(native ("@dp_bits_combine" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%x") (i64 "%y") (i64 "%mode") (i64 "%exclusive") (i64 "%union") (i64 "%both") (i64 "%inv") (i64 "%diff") (i1 "%isnot") (i1 "%isand") (i1 "%isor") (i1 "%isxor") (i64 "%a") (i64 "%b") (i64 "%c") (i64 "%v"))
   (block "entry" ()
     (bind 3 (binary xor "" 0 1))
     (bind 4 (binary or "" 0 1))
@@ -2938,18 +2670,14 @@ define internal i64 @dp_bits_combine(i64 %x, i64 %y, i64 %mode) alwaysinline {
     (bind 15 (choose i1 11 3 14))
     (return 15)))
 
-(linkage "}
-define internal i64 @dp_bits_ones(i64 %word) alwaysinline {
-")
-(native ("@dp_bits_ones") i64 1 ((i64 "%word") (i64 "%count"))
+(newline)
+(native ("@dp_bits_ones" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%word") (i64 "%count"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@llvm.ctpop.i64" "" (i64 "" 0)))
     (return 1)))
 
-(linkage "}
-define internal i64 @dp_bits_run(i64 %word, i64 %offset, i64 %bit) alwaysinline {
-")
-(native ("@dp_bits_run") i64 3 ((i64 "%word") (i64 "%offset") (i64 "%bit") (i1 "%match") (i64 "%twiddle") (i64 "%flipped") (i64 "%shift") (i64 "%v") (i64 "%span") (i64 "%count") (i1 "%short") (i64 "%result"))
+(newline)
+(native ("@dp_bits_run" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%word") (i64 "%offset") (i64 "%bit") (i1 "%match") (i64 "%twiddle") (i64 "%flipped") (i64 "%shift") (i64 "%v") (i64 "%span") (i64 "%count") (i1 "%short") (i64 "%result"))
   (block "entry" ()
     (bind 3 (compare icmp "ne" i64 2 "0"))
     (bind 4 (choose i1 3 "-1" "0"))
@@ -2962,10 +2690,8 @@ define internal i64 @dp_bits_run(i64 %word, i64 %offset, i64 %bit) alwaysinline 
     (bind 11 (choose i1 10 9 8))
     (return 11)))
 
-(linkage "}
-define internal i64 @dp_bits_fill(i64 %obj, i64 %n, i64 %init) alwaysinline {
-")
-(native ("@dp_bits_fill") i64 3 ((i64 "%obj") (i64 "%n") (i64 "%init") (ptr "%slot") (i64 "%index") (i64 "%last") (i64 "%bytes") (i1 "%zero") (i8 "%byte") (i64 "%pattern") (i64 "%v"))
+(newline)
+(native ("@dp_bits_fill" (abi "internal" "alwaysinline" "" "" "")) i64 3 ((i64 "%obj") (i64 "%n") (i64 "%init") (ptr "%slot") (i64 "%index") (i64 "%last") (i64 "%bytes") (i1 "%zero") (i8 "%byte") (i64 "%pattern") (i64 "%v"))
   (block "entry" ()
     (bind 3 (invoke "" "" "" "@dp_bits_slot" "" (i64 "" 0) (i64 "" 1) (i64 "" "0")))
     (bind 4 (binary sub "" 1 "1"))
@@ -2978,10 +2704,8 @@ define internal i64 @dp_bits_fill(i64 %obj, i64 %n, i64 %init) alwaysinline {
     (bind 10 (invoke "" "" "" "@dp_bits_write" "" (i64 "" 0) (i64 "" 1) (i64 "" 5) (i64 "" 9)))
     (return 10)))
 
-(linkage "}
-define internal i64 @dp_bits_args(i64 %n, ptr %args) alwaysinline {
-")
-(native ("@dp_bits_args") i64 2 ((i64 "%n") (ptr "%args") (i1 "%zero") (i1 "%pointer") (i1 "%present") (i1 "%fits") (i1 "%ok") (i64 "%obj") (i64 "%i") (i64 "%acc") (ptr "%slot") (i64 "%arg") (i1 "%truth") (i64 "%bit") (i64 "%shift") (i64 "%value") (i64 "%word") (i64 "%next") (i1 "%done") (i1 "%full") (i1 "%flush") (i64 "%index") (i64 "%ignored") (i64 "%carry"))
+(newline)
+(native ("@dp_bits_args" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%n") (ptr "%args") (i1 "%zero") (i1 "%pointer") (i1 "%present") (i1 "%fits") (i1 "%ok") (i64 "%obj") (i64 "%i") (i64 "%acc") (ptr "%slot") (i64 "%arg") (i1 "%truth") (i64 "%bit") (i64 "%shift") (i64 "%value") (i64 "%word") (i64 "%next") (i1 "%done") (i1 "%full") (i1 "%flush") (i64 "%index") (i64 "%ignored") (i64 "%carry"))
   (block "entry" ()
     (bind 2 (compare icmp "eq" i64 0 "0"))
     (bind 3 (compare icmp "ne" ptr 1 "null"))
@@ -3017,15 +2741,16 @@ define internal i64 @dp_bits_args(i64 %n, ptr %args) alwaysinline {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-@cons_block = external global ptr
-@cons_block_index = external global i32
-@cons_free_list = external global ptr
-@dp_cons_cells_slot = external constant ptr
-declare ptr @dp_cons_reserve()
-define internal void @dp_cons_check(ptr %p, i64 %count, i1 %fresh) {
-")
-(native ("@dp_cons_check") void 3 ((ptr "%p") (i64 "%count") (i1 "%fresh") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%node") (i1 "%known") (i1 "%exists") (i1 "%found") (ptr "%a") (ptr "%b") (ptr "%c") (ptr "%d") (ptr "%base") (i64 "%start") (i64 "%end") (i32 "%kind") (i32 "%owner") (i1 "%cons") (i1 "%arena") (i1 "%owned") (i64 "%alignment") (i1 "%boundary") (i64 "%size") (i1 "%exact") (i1 "%layout") (i1 "%shape") (ptr "%current") (i1 "%active") (i32 "%idx") (i64 "%used") (i1 "%legal") (i64 "%offset") (i64 "%i") (i64 "%limit") (i1 "%initialized") (i1 "%at") (i1 "%append") (i1 "%slot") (i1 "%new") (i1 "%first") (i1 "%unique") (i1 "%refill") (i1 "%mode") (i1 "%inside") (i64 "%room") (i1 "%fits") (i1 "%bounds") (i1 "%allowed") (i1 "%range") (i1 "%ok") (ptr "%bitmap") (i64 "%last") (i64 "%pos") (i64 "%word") (i64 "%bit") (ptr "%slotptr") (i64 "%marked") (i64 "%shift") (i64 "%left") (i64 "%capacity") (i1 "%less") (i64 "%width") (i64 "%drop") (i64 "%mask") (i64 "%usedbits") (i1 "%clean") (i64 "%next") (i1 "%empty"))
+(newline)
+
+; Cons arenas contain 2,030 cells, 256 mark bytes and one block link.
+; Never follow a recycled cell until its owner and extent are checked.
+(global "@cons_block" mutable ptr "external" "")
+(global "@cons_block_index" mutable i32 "external" "")
+(global "@cons_free_list" mutable ptr "external" "")
+(global "@dp_cons_cells_slot" constant ptr "external" "")
+(extern "@dp_cons_reserve" ptr "" "")
+(native ("@dp_cons_check" (abi "internal" "" "" "" "")) void 3 ((ptr "%p") (i64 "%count") (i1 "%fresh") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%node") (i1 "%known") (i1 "%exists") (i1 "%found") (ptr "%a") (ptr "%b") (ptr "%c") (ptr "%d") (ptr "%base") (i64 "%start") (i64 "%end") (i32 "%kind") (i32 "%owner") (i1 "%cons") (i1 "%arena") (i1 "%owned") (i64 "%alignment") (i1 "%boundary") (i64 "%size") (i1 "%exact") (i1 "%layout") (i1 "%shape") (ptr "%current") (i1 "%active") (i32 "%idx") (i64 "%used") (i1 "%legal") (i64 "%offset") (i64 "%i") (i64 "%limit") (i1 "%initialized") (i1 "%at") (i1 "%append") (i1 "%slot") (i1 "%new") (i1 "%first") (i1 "%unique") (i1 "%refill") (i1 "%mode") (i1 "%inside") (i64 "%room") (i1 "%fits") (i1 "%bounds") (i1 "%allowed") (i1 "%range") (i1 "%ok") (ptr "%bitmap") (i64 "%last") (i64 "%pos") (i64 "%word") (i64 "%bit") (ptr "%slotptr") (i64 "%marked") (i64 "%shift") (i64 "%left") (i64 "%capacity") (i1 "%less") (i64 "%width") (i64 "%drop") (i64 "%mask") (i64 "%usedbits") (i1 "%clean") (i64 "%next") (i1 "%empty"))
   (block "entry" ()
     (bind 3 (cast ptrtoint "" ptr 0))
     (bind 4 (binary and "" 3 "15"))
@@ -3114,10 +2839,8 @@ define internal void @dp_cons_check(ptr %p, i64 %count, i1 %fresh) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cons_room() {
-")
-(native ("@dp_cons_room") i64 0 ((ptr "%head") (i1 "%empty") (i32 "%i") (i64 "%used") (i1 "%valid") (i64 "%left") (i64 "%room"))
+(newline)
+(native ("@dp_cons_room" (abi "internal" "")) i64 0 ((ptr "%head") (i1 "%empty") (i32 "%i") (i64 "%used") (i1 "%valid") (i64 "%left") (i64 "%room"))
   (block "entry" ()
     (bind 0 (read "" "@cons_free_list" 8))
     (bind 1 (compare icmp "eq" ptr 0 "null"))
@@ -3133,10 +2856,8 @@ define internal i64 @dp_cons_room() {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_cons_refill() {
-")
-(native ("@dp_cons_refill") ptr 0 ((ptr "%new") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%marks") (ptr "%prev") (ptr "%link"))
+(newline)
+(native ("@dp_cons_refill" (abi "internal" "")) ptr 0 ((ptr "%new") (i64 "%addr") (i64 "%low") (i1 "%aligned") (i1 "%present") (i1 "%valid") (ptr "%marks") (ptr "%prev") (ptr "%link"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@dp_cons_reserve" ""))
     (bind 1 (cast ptrtoint "" ptr 0))
@@ -3160,10 +2881,8 @@ define internal ptr @dp_cons_refill() {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal ptr @dp_cons_pop(ptr %p) {
-")
-(native ("@dp_cons_pop") ptr 1 ((ptr "%p") (i64 "%first") (i1 "%dead") (ptr "%link") (ptr "%next") (i1 "%different") (i1 "%ok") (i1 "%empty"))
+(newline)
+(native ("@dp_cons_pop" (abi "internal" "" "")) ptr 1 ((ptr "%p") (i64 "%first") (i1 "%dead") (ptr "%link") (ptr "%next") (i1 "%different") (i1 "%ok") (i1 "%empty"))
   (block "entry" ()
     (do (invoke "" "" "" "@dp_cons_check" "" (ptr "" 0) (i64 "" "1") (i1 "" "false")))
     (do (invoke "" "" "" "@dp_pool_access" "" (ptr "" 0) (i64 "" "16") (i64 "" "0")))
@@ -3187,10 +2906,8 @@ define internal ptr @dp_cons_pop(ptr %p) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal void @dp_cons_retire(ptr %p, i1 %explicit) {
-")
-(native ("@dp_cons_retire") void 2 ((ptr "%p") (i1 "%explicit") (ptr "%head") (i1 "%duplicate") (i64 "%first") (i1 "%dead") (i64 "%before") (i64 "%after") (ptr "%slot"))
+(newline)
+(native ("@dp_cons_retire" (abi "internal" "" "" "")) void 2 ((ptr "%p") (i1 "%explicit") (ptr "%head") (i1 "%duplicate") (i64 "%first") (i1 "%dead") (i64 "%before") (i64 "%after") (ptr "%slot"))
   (block "entry" ()
     (do (invoke "" "" "" "@dp_cons_check" "" (ptr "" 0) (i64 "" "1") (i1 "" "false")))
     (bind 2 (read "" "@cons_free_list" 8))
@@ -3219,10 +2936,8 @@ define internal void @dp_cons_retire(ptr %p, i1 %explicit) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cons_run(i64 %first, i64 %tail, i64 %count) {
-")
-(native ("@dp_cons_run") i64 3 ((i64 "%first") (i64 "%tail") (i64 "%count") (i1 "%positive") (i1 "%fits") (i1 "%valid") (ptr "%head") (i1 "%empty") (i1 "%one") (ptr "%old") (i32 "%raw") (i1 "%full") (ptr "%new") (ptr "%block") (i64 "%index") (ptr "%base") (i64 "%used") (i64 "%offset") (ptr "%cell") (i64 "%length") (i64 "%end") (i32 "%limit") (ptr "%begin") (ptr "%p") (i64 "%prev") (i64 "%left") (ptr "%slot") (i64 "%addr") (i64 "%tagged") (ptr "%next") (i64 "%rest") (i1 "%last") (i64 "%bytes") (i64 "%budget") (i64 "%remaining") (ptr "%counter") (i64 "%total") (i64 "%sum"))
+(newline)
+(native ("@dp_cons_run" (abi "internal" "" "" "" "")) i64 3 ((i64 "%first") (i64 "%tail") (i64 "%count") (i1 "%positive") (i1 "%fits") (i1 "%valid") (ptr "%head") (i1 "%empty") (i1 "%one") (ptr "%old") (i32 "%raw") (i1 "%full") (ptr "%new") (ptr "%block") (i64 "%index") (ptr "%base") (i64 "%used") (i64 "%offset") (ptr "%cell") (i64 "%length") (i64 "%end") (i32 "%limit") (ptr "%begin") (ptr "%p") (i64 "%prev") (i64 "%left") (ptr "%slot") (i64 "%addr") (i64 "%tagged") (ptr "%next") (i64 "%rest") (i1 "%last") (i64 "%bytes") (i64 "%budget") (i64 "%remaining") (ptr "%counter") (i64 "%total") (i64 "%sum"))
   (block "entry" ()
     (bind 3 (compare icmp "ugt" i64 2 "0"))
     (bind 4 (compare icmp "ule" i64 2 "2030"))
@@ -3285,10 +3000,8 @@ define internal i64 @dp_cons_run(i64 %first, i64 %tail, i64 %count) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cons_args(i64 %n, ptr %args) {
-")
-(native ("@dp_cons_args") i64 2 ((i64 "%n") (ptr "%args") (i1 "%zero") (i1 "%present") (i1 "%fits") (i1 "%valid") (i64 "%left") (i64 "%tail") (i64 "%index") (ptr "%slot") (i64 "%value") (i64 "%cell") (i1 "%last"))
+(newline)
+(native ("@dp_cons_args" (abi "internal" "" "" "")) i64 2 ((i64 "%n") (ptr "%args") (i1 "%zero") (i1 "%present") (i1 "%fits") (i1 "%valid") (i64 "%left") (i64 "%tail") (i64 "%index") (ptr "%slot") (i64 "%value") (i64 "%cell") (i1 "%last"))
   (block "entry" ()
     (bind 2 (compare icmp "eq" i64 0 "0"))
     (bind 3 (compare icmp "ne" ptr 1 "null"))
@@ -3312,10 +3025,8 @@ define internal i64 @dp_cons_args(i64 %n, ptr %args) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-define internal i64 @dp_cons_variadic(i64 %n, i64 %first, ptr %args) {
-")
-(native ("@dp_cons_variadic") i64 3 ((i64 "%n") (i64 "%first") (ptr "%args") (i1 "%positive") (i1 "%fits") (i1 "%valid") (i64 "%head") (i1 "%one") (i1 "%present") (i64 "%i") (i64 "%prev") (ptr "%slot") (i64 "%value") (i64 "%cell") (i64 "%stored") (i64 "%next") (i64 "%count") (i1 "%last"))
+(newline)
+(native ("@dp_cons_variadic" (abi "internal" "" "" "" "")) i64 3 ((i64 "%n") (i64 "%first") (ptr "%args") (i1 "%positive") (i1 "%fits") (i1 "%valid") (i64 "%head") (i1 "%one") (i1 "%present") (i64 "%i") (i64 "%prev") (ptr "%slot") (i64 "%value") (i64 "%cell") (i64 "%stored") (i64 "%next") (i64 "%count") (i1 "%last"))
   (block "entry" ()
     (bind 3 (compare icmp "ugt" i64 0 "0"))
     (bind 4 (compare icmp "ule" i64 0 "1152921504606846975"))
@@ -3343,5 +3054,76 @@ define internal i64 @dp_cons_variadic(i64 %n, i64 %first, ptr %args) {
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
-(linkage "}
-")
+(newline)
+
+(newline)
+; A Lisp symbol is encoded as a signed byte offset from lispsym. For a
+; non-builtin field, validate its allocation before dereferencing it.
+; The Darwin symbol block holds 21 48-byte slots and a trailing link.
+(global "@dump_public" mutable "[2 x i64]" "external" "")
+(extern "@pdumper_find_object_type_impl" i32 "" "" (ptr ""))
+(native ("@lp_check_symbol" (abi "" "" "" "")) void 2
+  ((ptr "%field") (i64 "%bytes") (i64 "%p") (i64 "%lo") (ptr "%endptr") (i64 "%hi")
+   (i1 "%above") (i1 "%below") (i1 "%dump") (ptr "%node") (i1 "%registered") (i1 "%nonnull") (i1 "%known")
+   (ptr "%a") (ptr "%b") (ptr "%c") (i64 "%start") (i64 "%end") (i32 "%kind")
+   (i1 "%symbol") (i64 "%size") (i1 "%block") (i64 "%offset") (i1 "%inside")
+   (i64 "%position") (i64 "%remaining") (i1 "%fits") (i1 "%typed") (i1 "%bounded") (i1 "%valid")
+   (i64 "%left") (i1 "%mapped") (i1 "%small") (i1 "%possible") (i64 "%delta")
+   (i64 "%base") (i1 "%safe") (ptr "%candidate") (i32 "%type") (i1 "%found")
+   (i64 "%next") (i64 "%space") (i1 "%more"))
+  (block "entry" ()
+    (bind 2 (cast ptrtoint "" ptr 0))
+    (bind 3 (read "" "@dump_public" 8))
+    (bind 4 (offset "" "i8" ptr "@dump_public" (i64 "8")))
+    (bind 5 (read "" 4 8))
+    (bind 6 (compare icmp "uge" i64 2 3))
+    (bind 7 (compare icmp "ult" i64 2 5))
+    (bind 8 (binary and "" 6 7))
+    (branch 8 (3) (1)))
+  (block "heap" ()
+    (bind 9 (invoke "" "" "" "@mem_find" "" (ptr "" 0)))
+    (bind 10 (compare icmp "ne" ptr 9 "@lp_mem_z"))
+    (bind 11 (compare icmp "ne" ptr 9 "null"))
+    (bind 12 (binary and "" 10 11))
+    (branch 12 (2) (8)))
+  (block "region" ()
+    (bind 13 (offset "" "i8" ptr 9 (i64 "24")))
+    (bind 14 (offset "" "i8" ptr 9 (i64 "32")))
+    (bind 15 (offset "" "i8" ptr 9 (i64 "44")))
+    (bind 16 (read "" 13 8))
+    (bind 17 (read "" 14 8))
+    (bind 18 (read "" 15 4))
+    (bind 19 (compare icmp "eq" i32 18 "3"))
+    (bind 20 (binary sub "" 17 16))
+    (bind 21 (compare icmp "eq" i64 20 "1016"))
+    (bind 22 (binary sub "" 2 16))
+    (bind 23 (compare icmp "ult" i64 22 "1008"))
+    (bind 24 (binary urem "" 22 "48"))
+    (bind 25 (binary sub "" "48" 24))
+    (bind 26 (compare icmp "ule" i64 1 25))
+    (bind 27 (binary and "" 19 21))
+    (bind 28 (binary and "" 23 26))
+    (bind 29 (binary and "" 27 28))
+    (branch 29 (7) (8)))
+  (block "dumped" ()
+    (bind 30 (binary sub "" 5 2))
+    (bind 31 (compare icmp "ule" i64 1 30))
+    (bind 32 (compare icmp "ule" i64 1 "48"))
+    (bind 33 (binary and "" 31 32))
+    (branch 33 (4 "0") (8)))
+  (block "search" (34)
+    (bind 35 (binary sub "" 2 34))
+    (bind 36 (compare icmp "uge" i64 35 3))
+    (branch 36 (5) (8)))
+  (block "probe" ()
+    (bind 37 (cast inttoptr "" i64 35))
+    (bind 38 (invoke "" "" "" "@pdumper_find_object_type_impl" "" (ptr "" 37)))
+    (bind 39 (compare icmp "eq" i32 38 "0"))
+    (branch 39 (7) (6)))
+  (block "advance" ()
+    (bind 40 (binary add "" 34 "8"))
+    (bind 41 (binary sub "" "48" 1))
+    (bind 42 (compare icmp "ule" i64 40 41))
+    (branch 42 (4 40) (8)))
+  (block "accepted" () (return))
+  (block "invalid" () (do (invoke "" "" "" "@abort" "")) (unreachable)))

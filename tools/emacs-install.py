@@ -1,5 +1,7 @@
 """Stage, sign and verify a Darwin app from a trusted Lispect cross build."""
 import ctypes
+import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
@@ -11,6 +13,16 @@ ROOT = Path(__file__).resolve().parent.parent
 SITE = Path("Contents/Resources/site-lisp")
 EXE = Path("Contents/MacOS/Emacs")
 COMMANDS = SITE / "lispect-commands.eln"
+
+
+def isolated_environment():
+    # A shell inside another Emacs can supply runtime search paths even
+    # with -Q. Capture and audit output paths are local to a single job.
+    internal = {"INSIDE_EMACS", "LISPECT_TREE", "LISPECT_SITES", "LISPECT_REPLAY",
+                "LISPECT_INITIALIZERS", "LISPECT_PRELOAD_RANGES", "LISPECT_INIT_AUDIT",
+                "LISPECT_EDITOR_ELN"}
+    return {k: v for k, v in os.environ.items()
+            if not k.startswith(("EMACS", "XDG_")) and k not in internal}
 
 
 def run(*cmd, **options):
@@ -32,14 +44,18 @@ def check_port(binary):
         raise SystemExit("Missing Lispect entry points: " + ", ".join(sorted(missing)))
 
 
-def verify(app):
+def verify(app, *, project):
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", app)
     # Ignore external search paths and user init files. Check the actual
     # loaded compilation units in both startup modes after relocation.
-    env = {k: v for k, v in os.environ.items() if not k.startswith("EMACS")}
+    env = isolated_environment()
     for mode in ("-q", "-Q"):
-        run(app / EXE, mode, "--batch", "-l", ROOT / "tests/emacs-installed.el",
-            app / COMMANDS, "enabled" if mode == "-q" else "disabled", env=env)
+        # tempfile can have cached the caller's SSD directory before the
+        # compiler set TMPDIR. Keep both startup probes on the build volume.
+        with tempfile.TemporaryDirectory(dir=env.get("LISPECT_STAGE_DIR")) as home:
+            run(app / EXE, mode, "--batch", "-l", ROOT / "tests/emacs-installed.el",
+                app / COMMANDS, "enabled" if mode == "-q" else "disabled",
+                "project" if project else "legacy", cwd=home, env=dict(env, HOME=home))
 
 
 def publish(app, dest):
@@ -53,31 +69,59 @@ def publish(app, dest):
         raise OSError(err, os.strerror(err), str(dest))
 
 
-def install(work, dest):
+def startup_source(work):
+    build = work / "build"
+    receipt = build / "runtime.json"
+    if receipt.exists() or (build / "runtime").is_dir():
+        path = build / "runtime/site-start.el"
+        if (receipt.is_symlink() or not receipt.is_file() or path.parent.is_symlink()
+                or path.is_symlink() or not path.is_file()):
+            raise SystemExit("Missing projected site startup source or receipt")
+        data = path.read_bytes()
+        try:
+            expected = json.loads(receipt.read_text())["site-start"][1]
+        except (ValueError, KeyError, IndexError, TypeError) as exc:
+            raise SystemExit("Invalid project startup receipt") from exc
+        if hashlib.sha256(data).hexdigest() != expected:
+            raise SystemExit("Projected site startup source changed after compilation")
+        return data
+    return (ROOT / "emacs/site-start.el").read_bytes()
+
+
+def install(work, dest, *, before_publish=None):
     src = work / "Lispect.app"
     editor = work / "editor/commands.eln"
     if dest.suffix != ".app" or os.path.lexists(dest):
         raise SystemExit("Choose a new .app destination. Existing paths are preserved.")
-    if not (src / EXE).is_file() or not editor.is_file():
+    if src.is_symlink() or not (src / EXE).is_file() or not editor.is_file():
         raise SystemExit("Expected Lispect.app and editor/commands.eln from emacs cross all")
     if src.resolve() in dest.resolve().parents:
         raise SystemExit("Choose a destination outside the source app")
     run("/usr/bin/codesign", "--verify", "--deep", "--strict", src)
     check_port(src / EXE)
+    startup = startup_source(work)
+    project = (work / "build/runtime.json").is_file()
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".lispect-", dir=dest.parent) as stage:
         app = Path(stage) / dest.name
-        run("/usr/bin/ditto", src, app)
+        # Keep the source and the signed destination independent while
+        # sharing unchanged file data on a local APFS volume.
+        if src.stat().st_dev == dest.parent.stat().st_dev:
+            run("/bin/cp", "-cRp", src, app)
+        else:
+            run("/usr/bin/ditto", src, app)
         site = app / SITE
         if (site.resolve() != site or not site.is_dir() or any(site.glob("site-start.*"))
                 or os.path.lexists(app / COMMANDS)):
             raise SystemExit("Expected an unmodified bundle site-lisp directory")
-        shutil.copyfile(ROOT / "emacs/site-start.el", site / "site-start.el")
+        (site / "site-start.el").write_bytes(startup)
         shutil.copyfile(editor, app / COMMANDS)
         run("/usr/bin/codesign", "--force", "--deep", "--sign", "-", app)
-        verify(app)
+        verify(app, project=project)
+        if before_publish is not None:
+            before_publish(app, project)
         publish(app, dest)
-    verify(dest)
+    verify(dest, project=project)
     print(f"Installed and verified {dest}")
 
 

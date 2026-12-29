@@ -11,9 +11,9 @@ flags = ("--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnut
          "CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib")
 
 
-def probe(digest, options=flags):
+def probe(digest, options=flags, cut=0):
     profile = (f'("31.1.90" "aarch64-apple-darwin27.3.0" 2305843009213693951 '
-               f't "9463d261" "{digest}" "{options}")')
+               f't "9463d261" "{digest}" "{options}" {cut})')
     target.write_text(f"#!/bin/sh\ncat <<'PROFILE'\n{profile}\nPROFILE\n")
     target.chmod(0o755)
 
@@ -21,8 +21,9 @@ def probe(digest, options=flags):
 with tempfile.TemporaryDirectory() as tmp:
     target = Path(tmp) / "emacs"
     arg = f"--emacs={target}"
-    for digest, shift in [(base, 0), (dbus, 6)]:
-        probe(digest)
+    for shift in (0, 6):
+        # The Emacs probe removes the six checked D-Bus entries before hashing.
+        probe(base, cut=53 if shift else 0)
         assert subprocess.check_output([tool, "abi", arg], text=True).strip() == "9463d261"
         code = subprocess.check_output([tool, "emit-eln", "tests/emacs-native.el", arg], text=True)
         assert "9463d261" in code and "freloc_link_table[LP_SLOT(i)]" in code
@@ -33,7 +34,7 @@ with tempfile.TemporaryDirectory() as tmp:
             code += f'\n_Static_assert(LP_SLOT({i}) == {expected}, "slot {i}");'
         subprocess.run(["clang", "-x", "c", "-fsyntax-only", "-"], input=code,
                        text=True, check=True)
-    for digest, options in [("0" * 64, flags), (dbus, flags + " --with-x")]:
+    for digest, options in [("0" * 64, flags), (dbus, flags), (base, flags + " --with-x")]:
         probe(digest, options)
         result = subprocess.run([tool, "abi", arg], capture_output=True)
         assert result.returncode != 0 and b"E_ABI" in result.stderr

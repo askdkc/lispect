@@ -87,7 +87,7 @@
 
 (defun px-assembly ((src str)) unit
   (px-interface src)
-  (hp-memory-native 0 (cat4 (hp-memory-source) "\n" (hp-emacs-source) (cat "\n" src)) true true)
+  (hp-memory-native 0 (cat4 (hp-project-memory) "\n" (hp-project-emacs) (cat "\n" src)) true true)
   (each (read-all "dynlib_open dynlib_open_for_eln dynlib_sym dynlib_func dynlib_error dynlib_close tparam")
     (lambda ((name node)) unit
       (print (cat4 ".globl _" (tag name) "\n_" (cat3 (tag name) ":\nb _rt_lp_" (tag name))))))

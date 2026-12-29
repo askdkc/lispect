@@ -25,6 +25,12 @@
              (fn (if macro (cdr-safe binding) binding))
              (expected (expand-file-name (format "lispect-preload-%03d.eln" (/ count 100)) units)))
         (when macro (cl-assert (eq (car-safe binding) 'macro)))
+        (let ((reloaded (lispect--p count)))
+          (if macro
+              (cl-assert (and (eq (car-safe reloaded) 'macro)
+                              (eq (cdr reloaded) fn)
+                              (not (eq reloaded (lispect--p count)))))
+            (cl-assert (eq reloaded fn))))
         (cl-assert (and (subrp fn) (subr-native-elisp-p fn)) nil "%s is not native" name)
         (let ((actual (native-comp-unit-file (subr-native-comp-unit fn))))
           (cl-assert (lispect-test-same-path-p expected actual) nil
@@ -35,7 +41,7 @@
         (cl-incf count))
       (forward-line 1)))
   (princ (format "%d preloaded Lispect definitions verified\n" count))
-  (dolist (sym '(lispect--collect lispect--fn lispect--macro lispect--remember-inlines
+  (dolist (sym '(lispect--p lispect--collect lispect--fn lispect--macro lispect--remember-inlines
                  lispect--bind-inlines lispect--read-inlines lispect--compiler-function
                  lispect--collect-inner lispect--resolve-inner lispect--invoke-native
                  lispect--partial lispect--invoke-command lispect--documented))

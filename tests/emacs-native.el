@@ -7,6 +7,7 @@
 (defun lp-types (obj)
   (list (vectorp obj) (stringp obj) (consp obj) (car-safe obj) (cdr-safe obj)))
 (defun lp-head (s) (equal (substring s 0 2) "ab"))
+(defun lp-empty-head (s) (string-equal (substring s 0 0) ""))
 (defun lp-tail (s) (substring s 1))
 (defun lp-indexed (xs i)
   (list (condition-case nil (aref xs i) (args-out-of-range 'bounds))

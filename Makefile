@@ -307,7 +307,15 @@ $(ARM_OUT)/lispect: $(NATIVE_INPUTS) Makefile
 	$(MAKE) bootstrap-arm64
 endif
 
-bootstrap-arm64: check-kernel
+# bootstrap/build.lisp compares both runtime shells and both compiler
+# images, then checks the signature of b/first. The private Emacs build
+# can use that image directly. Full standalone bootstrap also tests the CLI
+# fixed point via selfhost-arm64.
+.PHONY: check-emacs-kernel
+check-emacs-kernel:
+	python3 -B tools/emacs-kernel.py "$(SOURCE)"
+
+bootstrap-arm64: $(if $(filter 1,$(EMACS_TOOL_BOOTSTRAP)),check-emacs-kernel,check-kernel)
 	mkdir -p $(ARM_OUT)
 	@set -eu; dir=$$(mktemp -d "$(abspath $(ARM_OUT))/bootstrap.XXXXXXXX"); \
 	trap 'rm -rf "$$dir"' EXIT; \
@@ -317,8 +325,16 @@ bootstrap-arm64: check-kernel
 	  gzip -dc bootstrap/lispect-arm64.gz > "$$dir/seed"; \
 	  chmod 700 "$$dir/seed"; codesign --verify --strict "$$dir/seed"; host="$$dir/seed"; \
 	fi; \
-	"$$host" run --arm64 bootstrap/build.lisp "$$host" "$$dir"; \
-	$(MAKE) selfhost-arm64 ARM_HOST="$$dir/b/first"
+	"$$host" build --arm64 bootstrap/build.lisp -o "$$dir/bootstrap"; \
+	"$$dir/bootstrap" "$$host" "$$dir"; \
+	if test "$(EMACS_TOOL_BOOTSTRAP)" = 1; then \
+	  PATH=/nonexistent "$$dir/b/first" build --arm64 examples/closures.lisp -o "$$dir/closures"; \
+	  test "$$("$$dir/closures")" = 42; \
+	  PATH=/nonexistent "$$dir/b/first" run --arm64 examples/collector.lisp; \
+	  mv "$$dir/b/first" "$(ARM_OUT)/lispect"; \
+	else \
+	  $(MAKE) selfhost-arm64 ARM_HOST="$$dir/b/first"; \
+	fi
 
 selfhost-arm64: check-kernel
 	mkdir -p $(ARM_OUT)
@@ -402,11 +418,12 @@ sync-repl:
 # Optional hosted compiler. Its executable reuses the Lispect reader utilities.
 .PHONY: emacs-module
 emacs-module: $(ARM_OUT)/lispect-emacs
-$(ARM_OUT)/lispect-emacs: $(ARM_OUT)/lispect compiler/emacs-module.lisp compiler/emacs-native.lisp $(SOURCE)
+$(ARM_OUT)/lispect-emacs: $(ARM_OUT)/lispect compiler/emacs-module.lisp compiler/emacs-native.lisp emacs/preload.lisp bench/emacs/editor.lisp $(SOURCE)
 	mkdir -p $(ARM_OUT)
-	sed '$$d' $(SOURCE) > $(ARM_OUT)/emacs-module.lisp
-	cat compiler/emacs-native.lisp compiler/emacs-module.lisp >> $(ARM_OUT)/emacs-module.lisp
-	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/emacs-module.lisp -o $@
+	set -eo pipefail; { \
+	  sed '$$d' $(SOURCE); \
+	  cat compiler/emacs-native.lisp emacs/preload.lisp bench/emacs/editor.lisp compiler/emacs-module.lisp; \
+	} | $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
 EMACS_INCLUDE ?= $(HOME)/Applications/Emacs.app/Contents/Resources/include
 EMACS_OUT ?= target/emacs/tree
@@ -468,9 +485,7 @@ EDITOR_OUT ?= target/emacs/editor
 emacs-editor: emacs-module
 	@test -f "$(EMACS_SOURCE)/lisp/simple.el"
 	mkdir -p $(EDITOR_OUT)
-	sed '$$d' $(ARM_OUT)/emacs-module.lisp > $(EDITOR_OUT)/pick.lisp
-	cat bench/emacs/editor.lisp >> $(EDITOR_OUT)/pick.lisp
-	$(ARM_OUT)/lispect run $(EDITOR_OUT)/pick.lisp "$(EMACS_SOURCE)" > $(EDITOR_OUT)/commands.el
+	$(ARM_OUT)/lispect-emacs extract-editor "$(EMACS_SOURCE)" > $(EDITOR_OUT)/commands.el
 	$(ARM_OUT)/lispect-emacs eln-strict $(EDITOR_OUT)/commands.el $(EDITOR_OUT)/commands.eln "--emacs=$(EMACS_TARGET)"
 
 test-emacs-editor: emacs-editor
@@ -484,6 +499,11 @@ test-emacs-tools: emacs-module emacs-core
 	python3 tests/emacs-resume.py
 	python3 tests/emacs-source.py
 	python3 tests/emacs-plan.py
+	python3 -B tests/emacs-native-plan.py
+	python3 -B tests/emacs-standalone.py
+	python3 -B tests/emacs-remaining.py
+	python3 -B tests/emacs-capture.py
+	python3 -B tests/emacs-dump.py
 	python3 tests/emacs-unit.py "$(ARM_OUT)/lispect-unit"
 	python3 tests/emacs-rebuild.py "$(ARM_OUT)/lispect-unit"
 	python3 bench/emacs/core/flow-check.py
@@ -501,24 +521,29 @@ test-emacs-tools: emacs-module emacs-core
 emacs-core: $(ARM_OUT)/lispect-core $(ARM_OUT)/lispect-unit
 
 $(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect compiler/emacs-import.lisp compiler/emacs-unit.lisp $(SOURCE)
-	sed '$$d' $(SOURCE) > $(ARM_OUT)/unit-tool.lisp
-	cat compiler/emacs-import.lisp compiler/emacs-unit.lisp >> $(ARM_OUT)/unit-tool.lisp
-	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/unit-tool.lisp -o $@
+	set -eo pipefail; { \
+	  sed '$$d' $(SOURCE); \
+	  cat compiler/emacs-import.lisp compiler/emacs-unit.lisp; \
+	} | $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
+# The comparison harness also builds small programs from this source.
+# The direct compile route needs only the resulting executable.
+EMACS_CORE_STREAM = $(if $(filter 1,$(EMACS_TOOL_BOOTSTRAP)),,tee $(ARM_OUT)/core-tool.lisp |)
 $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-defun.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
-	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
-	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '(defun hp-source () str "' >> $(ARM_OUT)/core-tool.lisp
-	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-heap.lisp >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '(defun hp-memory-source () str "' >> $(ARM_OUT)/core-tool.lisp
-	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-memory.lisp >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '(defun hp-emacs-source () str "' >> $(ARM_OUT)/core-tool.lisp
-	sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp >> $(ARM_OUT)/core-tool.lisp
-	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
-	cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-defun.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
-	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
+	set -eo pipefail; { \
+	  sed '$$d' $(SOURCE); \
+	  sed '$$d' bootstrap/native.lisp; \
+	  printf '%s\n' '(defun hp-source () str "'; \
+	  sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-heap.lisp; \
+	  printf '%s\n' '")'; \
+	  printf '%s\n' '(defun hp-memory-source () str "'; \
+	  sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-memory.lisp; \
+	  printf '%s\n' '")'; \
+	  printf '%s\n' '(defun hp-emacs-source () str "'; \
+	  sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp; \
+	  printf '%s\n' '")'; \
+	  cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-defun.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp; \
+	} | $(EMACS_CORE_STREAM) $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
 # Regenerate the optimized translation units in an isolated directory.
 # Only the Emacs copy in a fresh CORE_WORK is ever rebuilt.
@@ -541,7 +566,7 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" posix-assembly "$(CORE_GEN)/posix.lisp" > "$(CORE_GEN)/posix.s"
 	as -arch arm64 -o "$(CORE_GEN)/posix.o" "$(CORE_GEN)/posix.s"
 	"$(CORE_TOOL)" emacs-base - > "$(CORE_GEN)/emacs.s"
-	"$(CORE_TOOL)" defuns "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/primitives.lisp"
+	python3 -B tools/emacs-import.py "$(CORE_TOOL)" "$(EMACS_SOURCE)/src" "$(CORE_GEN)"
 	cat emacs/primitives.lisp "$(CORE_GEN)/primitives.lisp" | "$(CORE_TOOL)" defun-ir - > "$(CORE_GEN)/primitives.ll"
 	"$(ARM_OUT)/lispect-unit" emacs/defun-abi.lisp >> "$(CORE_GEN)/primitives.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/primitives.ll" -o "$(CORE_GEN)/primitives.o"
@@ -549,18 +574,13 @@ prepare-emacs-core: emacs-core
 	"$(ARM_OUT)/lispect-unit" emacs/sort-abi.lisp >> "$(CORE_GEN)/sort.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/sort.ll" -o "$(CORE_GEN)/sort.o"
 	"$(CORE_TOOL)" mark-ir - > "$(CORE_GEN)/lispect-mark.ll"
-	"$(CORE_TOOL)" heap-ir "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/alloc-host.c"
 	"$(ARM_OUT)/lispect-unit" emacs/mark-abi.lisp > "$(CORE_GEN)/emacs-mark.ll"
-	cp tools/emacs-flow.py "$(CORE_GEN)/"
 	cp tools/emacs-alloc.mk "$(CORE_GEN)/lispect-alloc.mk"
 	cp tools/emacs-units.mk "$(CORE_GEN)/lispect-units.mk"
 	cp tools/emacs-unit.py $(ARM_OUT)/lispect-unit "$(CORE_GEN)/"
 	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" "$(CORE_GEN)/emacs-mark.ll" > "$(CORE_GEN)/mark-check.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-check.ll" -o "$(CORE_GEN)/mark-check.o"
 	as -arch arm64 -o "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/emacs.s"
-	@export tool="$(CORE_TOOL)" src="$(EMACS_SOURCE)/src" gen="$(CORE_GEN)"; \
-	printf '%s\n' $(CORE_FILES) | xargs -n 1 -P $(CORE_JOBS) sh -c '\
-	  "$$tool" adapt "$$src" "$$1" > "$$gen/$$1"' adapt
 
 # Compile the harness generator once, but check the current inputs on every run.
 $(ARM_OUT)/emacs-core-check: $(ARM_OUT)/lispect-core bench/emacs/core/check.lisp
@@ -647,7 +667,7 @@ build-emacs-core: test-emacs-core
 	cp "$$work/generated/primitives.o" src/lispect-primitives.o; \
 	cp "$$work/generated/sort.o" src/lispect-sort.o; \
 	cp "$$work/generated/emacs.o" src/lispect-port.o; cp "$$work/generated/posix.o" src/lispect-posix.o; \
-	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk lispect-units.mk emacs-unit.py lispect-unit; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll lispect-alloc.mk lispect-units.mk emacs-unit.py lispect-unit; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	cp "$$work/generated/alloc-host.c" src/alloc.c; \
 	grep -q '^TERMCAP_OBJ=terminfo.o$$' src/Makefile; \
 	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o sort.o,$$(doc_obj)) lispect-port.o lispect-posix.o lispect-sort.o lispect-primitives.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \

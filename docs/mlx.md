@@ -1,6 +1,6 @@
 # MLX and JPEG for Apple silicon
 
-The v0.13.3 macOS archive includes the compiler, `tools/lispect-mlx` and
+The v0.14.0 macOS archive includes the compiler, `tools/lispect-mlx` and
 the vision test. Run the commands below from the extracted directory.
 In a source checkout, run `make mlx` first.
 

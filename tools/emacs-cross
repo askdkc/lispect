@@ -3,11 +3,11 @@
 set -euo pipefail
 if [[ ${1:-} == install ]]; then
   shift
-  exec python3 "$(dirname "$0")/emacs-source.py" "$@"
+  exec python3 -B "$(dirname "$0")/emacs-source.py" "$@"
 fi
 usage() {
   echo "usage: tools/emacs-cross {prepare|core|all|eln} [EMACS_SOURCE [WORK [JOBS]]]" >&2
-  echo "       tools/emacs-cross install EMACS_SOURCE WORK DEST.app [JOBS] [--resume]" >&2
+  echo "       tools/emacs-cross install EMACS_SOURCE WORK DEST.app [JOBS] [--resume] [--plan] [--bootstrap EMACS] [--compare]" >&2
   exit 2
 }
 [[ $# -ge 1 && $# -le 4 ]] || usage
@@ -37,7 +37,7 @@ build() {
 }
 # Only reuse a trusted local core that already passed check-emacs-apps.
 # A pre-fix core still contains the old font lookup, even with new ELNs.
-core_version=0.13.3
+core_version=0.14.0
 can_resume() {
   local dir check
   [[ -O "$work" && ! -L "$work_arg" && -x "$exe" && ! -L "$work/Lispect.app" ]] || return 1

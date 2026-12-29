@@ -3,6 +3,22 @@
 ;; Fmapconcat fills one scratch array from a list via a cursor and
 ;; another from a vector via memcpy. Exercise both stack and heap sizes.
 (require 'cl-lib)
+;; XBARE_SYMBOL decodes offsets relative to lispsym, including symbols
+;; outside the static array. Keep several hundred symbol blocks live.
+(let ((symbols (make-vector 12000 nil)))
+  (dotimes (i (length symbols))
+    (let ((sym (make-symbol (number-to-string i))))
+      (set sym i)
+      (put sym 'slot i)
+      (aset symbols i sym)))
+  (garbage-collect)
+  (dotimes (i (length symbols))
+    (let ((sym (aref symbols i)))
+      (cl-assert (= i (symbol-value sym)))
+      (cl-assert (= i (get sym 'slot)))
+      (cl-assert (equal (symbol-name sym) (number-to-string i)))))
+  (princ "12000 heap symbols retained names, values and properties after GC\n"))
+
 (let ((cases 0))
   (dolist (n '(0 1 2 3 7 15 31 63 64 65 127 128 129 255 256 257 511 512 513 1024 8193))
     (let* ((parts (cl-loop for i below n collect (aref ["a" "" "い" "😀" "\0"] (% i 5))))

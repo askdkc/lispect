@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
+CORE_GROUPS = ("data", "fns", "character", "casefiddle", "charset", "chartab", "alloc")
 GROUPS = [
     "subr", "simple", "replace", "json", "calendar/calendar",
     *("emacs-lisp/" + name for name in (
@@ -26,6 +27,7 @@ def module_args(tests, headers, exe, home):
     (home / 'src').mkdir()
     (home / 'Frameworks').symlink_to(exe.parents[1] / 'Frameworks')
     subprocess.run(['clang', '-shared', '-fPIC', '-I/opt/homebrew/include', '-I', headers,
+                    '-I', tests.parent / 'src',
                     '-L/opt/homebrew/lib', '-o', resources / 'mod-test.dylib',
                     tests / 'src/emacs-module-resources/mod-test.c', '-lgmp'], check=True)
     # Upstream finds its fixture relative to invocation-directory. Bind
@@ -50,7 +52,7 @@ def exercise(source, exe, logs, home, headers=None):
         (shutil.copytree if item.is_dir() else shutil.copy2)(item, home / name)
     total = expected = skipped = 0
     failed = []
-    groups = ['core', 'data', *GROUPS]
+    groups = ['core', *CORE_GROUPS, *GROUPS]
     if headers:
         groups.append('emacs-module')
     for group in groups:
@@ -61,8 +63,8 @@ def exercise(source, exe, logs, home, headers=None):
             cmd += ['-l', ROOT / 'bench/emacs/core/ert.el']
         else:
             path = lisp / (group + '-tests.el')
-            if group == 'data':
-                path = tests / 'src/data-tests.el'
+            if group in CORE_GROUPS:
+                path = tests / 'src' / (group + '-tests.el')
             elif group in ('emacs-lisp/macroexp', 'emacs-lisp/bytecomp'):
                 path = home / path.name
             cmd += ['-L', lisp, '-L', tests, '-l', 'ert', '-l', path,

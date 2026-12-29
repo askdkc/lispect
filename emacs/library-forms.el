@@ -249,8 +249,12 @@
            (normalized (lispect--normalize-function (cadr x) body nil)))
       (when (and literal (not doc))
         (setq doc (if (cadr x) (help-add-fundoc-usage literal (cadr x)) literal)))
+      ;; The compact forwarding form advertises (0 . many). Only use it
+      ;; for a real rest-only lambda. Callers such as Org choose how many
+      ;; arguments to supply from func-arity, even without documentation.
       (append (list (car x) (car normalized) captures
-                    (and doc (list :lispect-doc doc slots))) (cdr normalized))))
+                    (and (or doc (and captures (not (eq (car-safe (car normalized)) '&rest))))
+                         (list :lispect-doc doc slots))) (cdr normalized))))
    ((and lispect--converted (eq (car x) 'catch)
          (eq (car-safe (cadr x)) 'quote) (length= (cadr x) 2)
          (symbolp (cadadr x)) (not (eq (cadadr x) (intern-soft (symbol-name (cadadr x))))))

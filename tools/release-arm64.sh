@@ -19,7 +19,7 @@ mkdir -p "$dir/compiler" "$dir/tools" "$dir/tests" "$dir/docs"
 cp target/arm64/lispect "$dir/lispect"
 cp compiler/lispect.lisp "$dir/compiler/"
 cp docs/macos-install.md "$dir/README.md"
-cp docs/arm64.md "$dir/docs/"
+cp docs/arm64.md docs/emacs-macos.ja.md "$dir/docs/"
 cp LICENSE "$dir/"
 cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
 cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
@@ -75,6 +75,7 @@ esac
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
     cmp "$dir/lispect" ./lispect
+    python3 -B tests/emacs-standalone.py
     if [ "${1-}" = --cross ]; then
         export LISPECT_RUNTIME_DIR="$PWD/compiler"
         test "$("$runner" ./lispect --version)" = "lispect $version"
@@ -107,6 +108,10 @@ esac
             cd "$tmp/source"
             test "$(lispect eval '(+ 20 22)')" = 42
             for cli in "$tmp/verify/$name/lispect" lispect; do
+                "$cli" compile --help | grep -q -- '--emit-lispect'
+                "$cli" compile "$tmp/source" --plan > "$tmp/out" 2>&1 && exit 1
+                grep -q 'Expected an Emacs source tree' "$tmp/out"
+                test ! -e "$tmp/source-lispect-build"
                 "$cli" emacs cross all > "$tmp/out" 2>&1 && exit 1
                 grep -q 'Use a fresh WORK directory' "$tmp/out"
                 "$cli" emacs install > "$tmp/out" 2>&1 && exit 1

@@ -1,70 +1,57 @@
-(linkage "; Darwin ABI boundary for Lispect closure dispatch. Lisp objects use the
-; same eight-byte representation as the primitive module. Never cache a
-; Lisp pointer in a C global across GC, pdump, or a process boundary.
-declare i64 @intern_c_string_1(ptr, i64)
-declare i64 @Fboundp(i64)
-declare i64 @Fsymbol_value(i64)
-declare i64 @Fsymbol_function(i64)
-declare i64 @Fgethash(i64, i64, i64)
-declare i64 @Fnative_comp_function_p(i64)
-declare i64 @Ffuncall(i64, ptr)
-declare i64 @Fapply(i64, ptr)
-declare i64 @Flist(i64, ptr)
-declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
-
-@lp_rest_marker = private unnamed_addr constant [6 x i8] c\"&rest\\00\"
-define internal i64 @dp_rest_marker() alwaysinline {
-")
-(native ("@dp_rest_marker") i64 0 ((i64 "%sym"))
+(native-module 1)
+(comment " Darwin ABI boundary for Lispect closure dispatch. Lisp objects use the")
+(comment " same eight-byte representation as the primitive module. Never cache a")
+(comment " Lisp pointer in a C global across GC, pdump, or a process boundary.")
+(extern "@intern_c_string_1" i64 "" "" (ptr "") (i64 ""))
+(extern "@Fboundp" i64 "" "" (i64 ""))
+(extern "@Fsymbol_value" i64 "" "" (i64 ""))
+(extern "@Fsymbol_function" i64 "" "" (i64 ""))
+(extern "@Fgethash" i64 "" "" (i64 "") (i64 "") (i64 ""))
+(extern "@Fnative_comp_function_p" i64 "" "" (i64 ""))
+(extern "@Fapply" i64 "" "" (i64 "") (ptr ""))
+(extern "@llvm.memcpy.p0.p0.i64" void "" "" (ptr "") (ptr "") (i64 "") (i1 "immarg"))
+(newline)
+(global "@lp_rest_marker" constant "[6 x i8]" "private unnamed_addr" (octets "&rest\\00"))
+(native ("@dp_rest_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_rest_marker") (i64 "" "5")))
     (return 0)))
 
-(linkage "}
-
-@lp_quote_marker = private unnamed_addr constant [6 x i8] c\"quote\\00\"
-define internal i64 @dp_quote_marker() alwaysinline {
-")
-(native ("@dp_quote_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_quote_marker" constant "[6 x i8]" "private unnamed_addr" (octets "quote\\00"))
+(native ("@dp_quote_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_quote_marker") (i64 "" "5")))
     (return 0)))
 
-(linkage "}
-
-@lp_invoke_marker = private unnamed_addr constant [23 x i8] c\"lispect--invoke-native\\00\"
-define internal i64 @dp_invoke_marker() alwaysinline {
-")
-(native ("@dp_invoke_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_invoke_marker" constant "[23 x i8]" "private unnamed_addr" (octets "lispect--invoke-native\\00"))
+(native ("@dp_invoke_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_invoke_marker") (i64 "" "22")))
     (return 0)))
 
-(linkage "}
-
-@lp_args_marker = private unnamed_addr constant [14 x i8] c\"lispect--args\\00\"
-define internal i64 @dp_args_marker() alwaysinline {
-")
-(native ("@dp_args_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_args_marker" constant "[14 x i8]" "private unnamed_addr" (octets "lispect--args\\00"))
+(native ("@dp_args_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_args_marker") (i64 "" "13")))
     (return 0)))
 
-(linkage "}
-
-@lp_registry = private unnamed_addr constant [25 x i8] c\"lispect--inner-functions\\00\"
-define internal i64 @dp_registry() alwaysinline {
-")
-(native ("@dp_registry") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_registry" constant "[25 x i8]" "private unnamed_addr" (octets "lispect--inner-functions\\00"))
+(native ("@dp_registry" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_registry") (i64 "" "24")))
     (return 0)))
 
-(linkage "}
-
-define internal i64 @dp_inner_table() alwaysinline {
-")
-(native ("@dp_inner_table") i64 0 ((i64 "%sym") (i64 "%bound") (i1 "%present") (i64 "%table"))
+(newline)
+(newline)
+(native ("@dp_inner_table" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym") (i64 "%bound") (i1 "%present") (i64 "%table"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@dp_registry" ""))
     (bind 1 (invoke "" "" "" "@Fboundp" "" (i64 "" 0)))
@@ -76,14 +63,12 @@ define internal i64 @dp_inner_table() alwaysinline {
   (block "missing" ()
     (return "0")))
 
-(linkage "}
-@lp_resolver = private unnamed_addr constant [23 x i8] c\"lispect--resolve-inner\\00\"
-
-; Restoring a serialized closure may be the first load of its native
-; library. The resolver performs this load and registers nested entries.
-define internal i64 @dp_inner_lookup(i64 %table, i64 %key) alwaysinline {
-")
-(native ("@dp_inner_lookup") i64 2 ((i64 "%table") (i64 "%key") (i64 "%value") (i1 "%missing") (i64 "%sym") (i64 "%fn") (i64 "%native") (i1 "%ready") (ptr "%resolver") (ptr "%operand") (i64 "%loaded"))
+(newline)
+(global "@lp_resolver" constant "[23 x i8]" "private unnamed_addr" (octets "lispect--resolve-inner\\00"))
+(newline)
+(comment " Restoring a serialized closure may be the first load of its native")
+(comment " library. The resolver performs this load and registers nested entries.")
+(native ("@dp_inner_lookup" (abi "internal" "alwaysinline" "" "")) i64 2 ((i64 "%table") (i64 "%key") (i64 "%value") (i1 "%missing") (i64 "%sym") (i64 "%fn") (i64 "%native") (i1 "%ready") (ptr "%resolver") (ptr "%operand") (i64 "%loaded"))
   (block "entry" ()
     (bind 2 (invoke "" "" "" "@Fgethash" "" (i64 "" 1) (i64 "" 0) (i64 "" "0")))
     (bind 3 (compare icmp "eq" i64 2 "0"))
@@ -104,22 +89,18 @@ define internal i64 @dp_inner_lookup(i64 %table, i64 %key) alwaysinline {
   (block "done" ()
     (return 2)))
 
-(linkage "}
-define internal i64 @dp_native_p(i64 %value) alwaysinline {
-")
-(native ("@dp_native_p") i64 1 ((i64 "%value") (i64 "%native"))
+(newline)
+(native ("@dp_native_p" (abi "internal" "alwaysinline" "")) i64 1 ((i64 "%value") (i64 "%native"))
   (block "entry" ()
     (bind 1 (invoke "" "" "" "@Fnative_comp_function_p" "" (i64 "" 0)))
     (return 1)))
 
-(linkage "}
-
-; The prefix vector contains the serializable key followed by captures.
-; The argument borrow is valid only for the duration of funcall_lambda.
-; Return the hit flag separately: nil is a valid result.
-define { ptr, i64 } @lp_try_closure(i64 %params, i64 %body, i64 %env, i64 %argc, ptr %argv) {
-")
-(native ("@lp_try_closure") "{ ptr, i64 }" 5 ((i64 "%params") (i64 "%body") (i64 "%env") (i64 "%argc") (ptr "%argv") (i64 "%state") (i64 "%width") (i64 "%w") (i1 "%prefix_ok") (i1 "%count_ok") (i1 "%small") (i64 "%tail_width") (i1 "%fits") (ptr "%vector") (ptr "%key_slot") (i64 "%key") (i64 "%target") (i1 "%found") (i64 "%n") (ptr "%frame") (ptr "%capture") (ptr "%dst") (i64 "%bytes") (ptr "%tail") (i64 "%size") (i64 "%direct") (i64 "%args") (i64 "%large") (i64 "%answer") (ptr "%result") ("{ ptr, i64 }" "%hit") ("{ ptr, i64 }" "%pair") ("{ ptr, i64 }" "%other"))
+(newline)
+(newline)
+(comment " The prefix vector contains the serializable key followed by captures.")
+(comment " The argument borrow is valid only for the duration of funcall_lambda.")
+(comment " Return the hit flag separately: nil is a valid result.")
+(native ("@lp_try_closure" (abi "" "" "" "" "" "" "")) "{ ptr, i64 }" 5 ((i64 "%params") (i64 "%body") (i64 "%env") (i64 "%argc") (ptr "%argv") (i64 "%state") (i64 "%width") (i64 "%w") (i1 "%prefix_ok") (i1 "%count_ok") (i1 "%small") (i64 "%tail_width") (i1 "%fits") (ptr "%vector") (ptr "%key_slot") (i64 "%key") (i64 "%target") (i1 "%found") (i64 "%n") (ptr "%frame") (ptr "%capture") (ptr "%dst") (i64 "%bytes") (ptr "%tail") (i64 "%size") (i64 "%direct") (i64 "%args") (i64 "%large") (i64 "%answer") (ptr "%result") ("{ ptr, i64 }" "%hit") ("{ ptr, i64 }" "%pair") ("{ ptr, i64 }" "%other"))
   (block "entry" ()
     (bind 5 (invoke "" "" "" "@ml_lp_dp_closure_state" "" (i64 "" 0) (i64 "" 1) (i64 "" 2)))
     (bind 6 (invoke "" "" "" "@ml_lp_dp_closure_width" "" (i64 "" 5) (i64 "" 3)))
@@ -166,103 +147,83 @@ define { ptr, i64 } @lp_try_closure(i64 %params, i64 %body, i64 %env, i64 %argc,
     (bind 32 (invoke "tail " "" "" "@lp_try_command" "" (i64 "" 0) (i64 "" 1) (i64 "" 2) (i64 "" 3) (ptr "" 4)))
     (return 32)))
 
-(linkage "}
-
-@lp_command_marker = private unnamed_addr constant [24 x i8] c\"lispect--invoke-command\\00\"
-define internal i64 @dp_command_marker() alwaysinline {
-")
-(native ("@dp_command_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_command_marker" constant "[24 x i8]" "private unnamed_addr" (octets "lispect--invoke-command\\00"))
+(native ("@dp_command_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_command_marker") (i64 "" "23")))
     (return 0)))
 
-(linkage "}
-
-@lp_optional_marker = private unnamed_addr constant [10 x i8] c\"&optional\\00\"
-define internal i64 @dp_optional_marker() alwaysinline {
-")
-(native ("@dp_optional_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_optional_marker" constant "[10 x i8]" "private unnamed_addr" (octets "&optional\\00"))
+(native ("@dp_optional_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_optional_marker") (i64 "" "9")))
     (return 0)))
 
-(linkage "}
-
-@lp_called_marker = private unnamed_addr constant [23 x i8] c\"called-interactively-p\\00\"
-define internal i64 @dp_called_marker() alwaysinline {
-")
-(native ("@dp_called_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_called_marker" constant "[23 x i8]" "private unnamed_addr" (octets "called-interactively-p\\00"))
+(native ("@dp_called_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_called_marker") (i64 "" "22")))
     (return 0)))
 
-(linkage "}
-
-@lp_any_marker = private unnamed_addr constant [4 x i8] c\"any\\00\"
-define internal i64 @dp_any_marker() alwaysinline {
-")
-(native ("@dp_any_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_any_marker" constant "[4 x i8]" "private unnamed_addr" (octets "any\\00"))
+(native ("@dp_any_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_any_marker") (i64 "" "3")))
     (return 0)))
 
-(linkage "}
-
-@lp_function_marker = private unnamed_addr constant [9 x i8] c\"function\\00\"
-define internal i64 @dp_function_marker() alwaysinline {
-")
-(native ("@dp_function_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_function_marker" constant "[9 x i8]" "private unnamed_addr" (octets "function\\00"))
+(native ("@dp_function_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_function_marker") (i64 "" "8")))
     (return 0)))
 
-(linkage "}
-
-@lp_lambda_marker = private unnamed_addr constant [7 x i8] c\"lambda\\00\"
-define internal i64 @dp_lambda_marker() alwaysinline {
-")
-(native ("@dp_lambda_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_lambda_marker" constant "[7 x i8]" "private unnamed_addr" (octets "lambda\\00"))
+(native ("@dp_lambda_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_lambda_marker") (i64 "" "6")))
     (return 0)))
 
-(linkage "}
-
-@lp_list_marker = private unnamed_addr constant [5 x i8] c\"list\\00\"
-define internal i64 @dp_list_marker() alwaysinline {
-")
-(native ("@dp_list_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_list_marker" constant "[5 x i8]" "private unnamed_addr" (octets "list\\00"))
+(native ("@dp_list_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_list_marker") (i64 "" "4")))
     (return 0)))
 
-(linkage "}
-
-@lp_funcall_marker = private unnamed_addr constant [8 x i8] c\"funcall\\00\"
-define internal i64 @dp_funcall_marker() alwaysinline {
-")
-(native ("@dp_funcall_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_funcall_marker" constant "[8 x i8]" "private unnamed_addr" (octets "funcall\\00"))
+(native ("@dp_funcall_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_funcall_marker") (i64 "" "7")))
     (return 0)))
 
-(linkage "}
-
-@lp_interactive_marker = private unnamed_addr constant [22 x i8] c\"funcall-interactively\\00\"
-define internal i64 @dp_interactive_marker() alwaysinline {
-")
-(native ("@dp_interactive_marker") i64 0 ((i64 "%sym"))
+(newline)
+(newline)
+(global "@lp_interactive_marker" constant "[22 x i8]" "private unnamed_addr" (octets "funcall-interactively\\00"))
+(native ("@dp_interactive_marker" (abi "internal" "alwaysinline")) i64 0 ((i64 "%sym"))
   (block "entry" ()
     (bind 0 (invoke "" "" "" "@intern_c_string_1" "" (ptr "" "@lp_interactive_marker") (i64 "" "21")))
     (return 0)))
 
-(linkage "}
-
-; Check the layout and the complete environment before calling any
-; user code. A copied OClosure may have new cells for the same names.
-define internal { ptr, i64 } @lp_try_command(i64 %params, i64 %body, i64 %env, i64 %argc, ptr %argv) {
-")
-(native ("@lp_try_command") "{ ptr, i64 }" 5 ((i64 "%params") (i64 "%body") (i64 "%env") (i64 "%argc") (ptr "%argv") (i64 "%state") (i64 "%width") (i64 "%w") (i1 "%prefix_ok") (i1 "%count_ok") (i1 "%small") (i64 "%tail_width") (i1 "%fits") (ptr "%vector") (ptr "%key_slot") (i64 "%key") (i64 "%prefix") (i64 "%n") (i64 "%total") (ptr "%frame") (i64 "%i") (i64 "%bindings") (i64 "%expressions") (i1 "%done") (i64 "%binding") (i64 "%expr") (ptr "%slot") (i64 "%mutable") (i64 "%valid") (i1 "%accepted") (i64 "%value") (i1 "%plain") (i64 "%actual") (i64 "%next") (ptr "%dst") (i64 "%rest") (i64 "%remaining") (i64 "%exact") (i1 "%end_ok") (i64 "%target") (i1 "%found") (i64 "%test") (i64 "%any") (ptr "%slot1") (i64 "%answer") (i1 "%interactive") (i64 "%yes") (i64 "%no") (i64 "%method") (i64 "%start") (ptr "%tail") (i64 "%size") (i64 "%direct") (i64 "%args") (i64 "%large") (i64 "%result") (ptr "%item") ("{ ptr, i64 }" "%hit") ("{ ptr, i64 }" "%pair"))
+(newline)
+(newline)
+(comment " Check the layout and the complete environment before calling any")
+(comment " user code. A copied OClosure may have new cells for the same names.")
+(native ("@lp_try_command" (abi "internal" "" "" "" "" "" "")) "{ ptr, i64 }" 5 ((i64 "%params") (i64 "%body") (i64 "%env") (i64 "%argc") (ptr "%argv") (i64 "%state") (i64 "%width") (i64 "%w") (i1 "%prefix_ok") (i1 "%count_ok") (i1 "%small") (i64 "%tail_width") (i1 "%fits") (ptr "%vector") (ptr "%key_slot") (i64 "%key") (i64 "%prefix") (i64 "%n") (i64 "%total") (ptr "%frame") (i64 "%i") (i64 "%bindings") (i64 "%expressions") (i1 "%done") (i64 "%binding") (i64 "%expr") (ptr "%slot") (i64 "%mutable") (i64 "%valid") (i1 "%accepted") (i64 "%value") (i1 "%plain") (i64 "%actual") (i64 "%next") (ptr "%dst") (i64 "%rest") (i64 "%remaining") (i64 "%exact") (i1 "%end_ok") (i64 "%target") (i1 "%found") (i64 "%test") (i64 "%any") (ptr "%slot1") (i64 "%answer") (i1 "%interactive") (i64 "%yes") (i64 "%no") (i64 "%method") (i64 "%start") (ptr "%tail") (i64 "%size") (i64 "%direct") (i64 "%args") (i64 "%large") (i64 "%result") (ptr "%item") ("{ ptr, i64 }" "%hit") ("{ ptr, i64 }" "%pair"))
   (block "entry" ()
     (bind 5 (invoke "" "" "" "@ml_lp_dp_command_state" "" (i64 "" 0) (i64 "" 1) (i64 "" 3)))
     (bind 6 (invoke "" "" "" "@ml_lp_dp_closure_width" "" (i64 "" 5) (i64 "" 3)))
@@ -345,5 +306,4 @@ define internal { ptr, i64 } @lp_try_command(i64 %params, i64 %body, i64 %env, i
   (block "miss" ()
     (return "zeroinitializer")))
 
-(linkage "}
-")
+(newline)

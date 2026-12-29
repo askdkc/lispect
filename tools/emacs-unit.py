@@ -30,9 +30,12 @@ FLAGS = r'((?:(?:nsw|nuw|exact|disjoint|nneg|samesign|inbounds) )*)'
 ATTR = (r'(?:(?:nofree|zeroext|signext|noundef|noalias|readonly|readnone|writeonly|nonnull|'
         r'dead_on_unwind|writable|nocapture|returned|immarg|inreg|swiftself|nest|align [0-9]+|'
         r'initializes\([0-9 ,()]+\)|(?:sret|byval)\([^)]+\)|(?:dereferenceable(?:_or_null)?|captures|range)\([^()]*\)) )*')
-# Inlined functions can produce labels such as define.exit: in a body.
+# LLVM closes a definition at column zero. Consume whole lines instead of
+# testing the closing brace at every character of every instruction.
+FUNC = re.compile(r'^(define [^\n]*)\n((?:(?!})[^\n]*\n)*)^}', re.M)
+# A basic-block label such as define.exit: contains a word boundary
+# after "define", but it does not introduce an additional function.
 DEFINITION = re.compile(r'^[ \t]*define\b(?![-.a-zA-Z0-9_$]*:)', re.M)
-FUNC = re.compile(r'^(define [^\n]*)\n(.*?)^}', re.M | re.S)
 LABEL = re.compile(r'^(' + SYM + r'):(?:\s*;.*)?$')
 MATH = 'add sub mul udiv sdiv urem srem shl ashr lshr and or xor fadd fsub fmul fdiv frem'.split()
 CAST = 'trunc zext sext ptrtoint inttoptr fptrunc fpext fptosi fptoui sitofp uitofp bitcast'.split()
@@ -62,7 +65,7 @@ def form(*fields):
     return '(' + ' '.join(map(str, fields)) + ')'
 
 
-def args(text):
+def args(text, separator=","):
     """Split a parameter list outside constant expressions and attributes."""
     if text:
         depth = 0
@@ -76,7 +79,7 @@ def args(text):
                     depth += 1
                 elif ch in ')]}>':
                     depth -= 1
-                elif not depth and ch == ',':
+                elif not depth and ch == separator:
                     yield text[start:i].strip()
                     start = i + 1
         if quoted or depth:
@@ -94,16 +97,20 @@ class Function:
     def __init__(self, header, body, layouts=None):
         self.layouts = layouts or {}
         self.name, = match(r'define .*?(' + GLOBAL + r')\(.*', header, 'name')
-        result, params = match(r'define [^@]*?(' + TYPE + '|void) ' + re.escape(self.name)
-                               + r'\((.*)\)[^()]*\{', header, 'signature')
+        prefix, result, params, suffix = match(
+            rf'define (.*?)({TYPE}|void) ' + re.escape(self.name) + r'\((.*)\)([^()]*)\{', header, 'signature')
         self.result = result
         self.ids = {}
         self.types = []
+        attributes = []
         for p in args(params):
             if p == '...':
+                attributes.append("variadic")
                 continue
-            ty, name = match(rf'({TYPE}) {ATTR}({REG})', p, 'parameter')
+            ty, attr, name = match(rf'({TYPE}) ({ATTR})({REG})', p, 'parameter')
             self.bind(name, ty)
+            attributes.append(q(attr.strip()))
+        self.abi = form("abi", q(prefix.strip()), q(suffix.strip()), *attributes)
         self.nargs = len(self.ids)
         # Dominance order need not be textual order. Number definitions
         # once, including loop backedges, before translating operands.
@@ -184,6 +191,11 @@ class Function:
                 return self.forward[v]
             return self.ids[v]
         operand(v)
+        if v.startswith("getelementptr inbounds nuw (i8, ptr "):
+            m = re.fullmatch(rf'getelementptr inbounds nuw \(i8, ptr ({GLOBAL}), i64 (\d+)\)', v)
+            if not m:
+                raise Host("invalid static address")
+            return form("global-at", q(m[1]), m[2])
         return q(v)
 
     def edge(self, label, dest):
@@ -357,7 +369,7 @@ class Function:
             raise Host(op)
         out.append(form('bind', self.bind(dst, ty), rhs))
 
-    def source(self):
+    def source(self, *, definition=False):
         blocks = []
         for label, params, code in self.blocks:
             lines = []
@@ -377,7 +389,7 @@ class Function:
                     lines.append(form('branch', item[1], self.edge(label, item[2]), self.edge(label, item[3])))
             blocks.append('(block ' + q(label) + ' ' + form(*params) + '\n    '
                           + '\n    '.join(lines) + ')')
-        return ('(native ' + form(q(self.name), *self.meta) + ' ' + typ(self.result) + ' ' + str(self.nargs)
+        return ('(native ' + form(q(self.name), *([self.abi] if definition else []), *self.meta) + ' ' + typ(self.result) + ' ' + str(self.nargs)
                 + ' ' + form(*self.types) + '\n  ' + '\n  '.join(blocks) + ')\n')
 
 
@@ -420,7 +432,7 @@ def without_joins(generated):
             if not item or item[1] != field or item[2] != shadow[2]:
                 raise ValueError('incomplete allocation companions')
             ty = 'ptr' if field == 'base' else 'i64'
-            val = REG if field == 'base' else rf'(?:{REG}|-?\d+)'
+            val = rf'(?:{REG}|{GLOBAL})' if field == 'base' else rf'(?:{REG}|-?\d+)'
             if selector:
                 prefix = re.escape(f'select i1 {selector[1]}, ')
                 pattern = rf'{prefix}{ty} {val}, {ty} {val}'
@@ -448,10 +460,12 @@ def checked_body(original, generated):
             continue
         # The bounds checker removes poison-producing flags on derived
         # addresses. No other operand or annotation may change.
-        if ' = getelementptr ' in a and a != b:
+        if ' = getelementptr ' in a:
             a = re.sub(r' = getelementptr (?:inbounds )?(?:nuw )?', ' = getelementptr ', a, count=1)
-        if a != b:
+        if ' = add ' in a or ' = sub ' in a:
             a = re.sub(r' = (add|sub) (?:nuw |nsw )+(?=i64 )', r' = \1 ', a, count=1)
+        if a == b or a.strip() == b.strip():
+            continue
         if canonical(a) != canonical(b):
             raise ValueError(f'changed instruction {a!r} -> {b!r}')
 
@@ -459,14 +473,15 @@ def checked_body(original, generated):
 # Pin the entire private helper emitted by eu-runtime. Validate the
 # instrumentation separately from the round trip of original instructions.
 SPAN_HASH = '771fba91230f25eb19bd0a80b3dfa7b0580c77eeed82cc4f7069f91e327e5da4'
+SYMBOL_SPAN_HASH = '1a1df40d7874b7e3b4426617d2c7f58828b7050f28aa750edcae2a3565819ebb'
 TAG_HASH = '9505bd6c95040cb9b4a1f21c1602de1321d83880295d54dbf49c4719dfb5527e'
 DROP_HASH = '4768b32594dccc2d454d06f7a8c38eace7e2b365cd150e7d125ffea5360f1bcc'
 DROP_CALL = re.compile(rf'^  call void @__lispect_drop\(ptr {REG}, ptr {REG}, i64 (?:{REG}|1)\)\n', re.M)
-SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
+SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr (?:{REG}|{GLOBAL}), ptr (?:{REG}|{GLOBAL}|{RELOC})'
                        rf'(?:, i64 (?:{REG}|-?\d+)){{3}}\)\n', re.M)
 
 
-def access_bytes(ty, records):
+def access_bytes(ty, records, *, allocation=False):
     """Independently compute the width of a guarded Darwin aggregate access."""
     sizes = {'i1': 1, 'i8': 1, 'i16': 2, 'i32': 4, 'i64': 8, 'i128': 16,
              'ptr': 8, 'float': 4, 'double': 8}
@@ -479,8 +494,13 @@ def access_bytes(ty, records):
         array = re.fullmatch(r'[<\[]([0-9]+) x (.*)[>\]]', name)
         if array:
             width, align = layout(array[2], depth + 1)
-            return int(array[1]) * width, align
-        body = records.get(name, "")
+            count = int(array[1])
+            if name.startswith("<"):
+                size = (count + 7) // 8 if array[2] == "i1" else count * width
+                stride = 1 << (size - 1).bit_length()
+                return (stride if depth or allocation else size), stride
+            return count * width, align
+        body = name if name.startswith(("{ ", "<{ ")) else records.get(name, "")
         packed = body.startswith("<{ ")
         if not packed and not body.startswith("{ "):
             raise ValueError(f'unsupported guarded memory type {name}')
@@ -498,10 +518,12 @@ def access_bytes(ty, records):
 
 # (byte count argument, number of leading address operands), indexed
 # independently of the Lispect call classifier.
+PATTERN32 = "llvm.experimental.memset.pattern.p0.i32.i64"
+PATTERN_HASH = "0cab4796b108f4c333da0ece70ed321475cf085b2b3f4179cf59fef06d4178c7"
 BYTE_RANGES = {
-    **dict.fromkeys(("make_string", "make_unibyte_string", "bzero", "explicit_bzero"), (1, 1)),
+    **dict.fromkeys(("make_string", "make_unibyte_string", "bzero", "explicit_bzero", "memset_s"), (1, 1)),
     **dict.fromkeys(("make_multibyte_string", "make_string_from_bytes", "memchr", "memrchr",
-                    "memset", "llvm.memset.p0.i64"), (2, 1)),
+                    "memset", "memset_explicit", "explicit_memset", PATTERN32, "llvm.memset.p0.i64"), (2, 1)),
     **dict.fromkeys(("memcmp", "bcmp", "memcpy", "memmove", "llvm.memcpy.p0.p0.i64",
                     "llvm.memmove.p0.p0.i64"), (2, 2)),
 }
@@ -511,15 +533,38 @@ RELEASES = {"free", "xfree", "rpl_free", "lisp_free", "realloc", "xrealloc", "xn
 def verify_accesses(generated):
     """Match guards to the address and width of the following memory operation."""
     records = dict(re.findall(r"^(%[^ ]+) = type (.+)$", generated, re.M))
+    # Resolve only guarded globals. Large constant tables can be hundreds
+    # of kilobytes, so avoid tokenizing their initializers during the audit.
+    sizes = {}
+    if "call void @__lispect_span(ptr @" in generated or "call void @__lispect_pattern32(ptr @" in generated:
+        declarations = dict(re.findall(rf"^({GLOBAL}) = .*?(?:global|constant) (.+)$", generated, re.M))
     pending = []
     for line in generated.splitlines():
         if line == 'declare void @llvm.ubsantrap(i8 immarg)':
             break  # The private helpers are checked separately by digest.
-        if line.startswith(('  call void @__lispect_span(', '  call void @__lispect_drop(')):
+        if line.startswith(('  call void @__lispect_span(', '  call void @__lispect_drop(',
+                            '  call void @__lispect_pattern32(')):
             fields = list(args(line.split('(', 1)[1][:-1]))
             if len(fields) not in (3, 5):
                 raise ValueError('malformed guard')
-            pending.append((fields[1], fields[4] if len(fields) == 5 else 'drop'))
+            if fields[0].startswith("ptr @"):
+                name = fields[0][4:]
+                if name not in sizes:
+                    decl = declarations.get(name, "")
+                    ty = next(args(decl, " "), "").rstrip(",")
+                    if ty.startswith("[0 x ") and decl.startswith(ty + ","):
+                        raise ValueError(f"incomplete global guard base {name}")
+                    sizes[name] = access_bytes(ty, records, allocation=True)
+                if fields[2:4] != [f"i64 {sizes[name]}", "i64 1"]:
+                    raise ValueError(f"global guard extent mismatch for {name}")
+            if not fields[1].startswith("ptr %"):
+                base = fields[1]
+                if m := re.fullmatch(rf"ptr getelementptr inbounds nuw \(i8, ptr ({GLOBAL}), i64 (\d+)\)", base):
+                    base = "ptr " + m[1]
+                if fields[0] != base or not base.startswith("ptr @"):
+                    raise ValueError("global guard base mismatch")
+            width = fields[4] if len(fields) == 5 else 'drop'
+            pending.append((fields[1], "words " + width if line.startswith("  call void @__lispect_pattern32(") else width))
             continue
         if not pending:
             continue
@@ -541,6 +586,8 @@ def verify_accesses(generated):
                 if len(fields) <= index or not fields[index].startswith("i64 "):
                     raise ValueError(f'invalid guarded byte count in {code}')
                 width = 'i64 ' + fields[index].rsplit(' ', 1)[-1]
+                if call[1] == PATTERN32:
+                    width = "words " + width
             expected = [('ptr ' + re.sub(rf'^ptr {ATTR}', '', field), width) for field in fields[:n]]
             if call[1] == 'xpalloc':
                 if len(fields) != 5:
@@ -593,9 +640,39 @@ def without_capacities(generated):
     return ''.join(lines)
 
 
+CALLEE_HASH = "2a678608e2d8551e8a264c67a4748898b33090cae7928a96bb37bef648ed640c"
+INDIRECT = rf'  (?:{REG} = )?(?:(?:tail |notail )?call|invoke) [^@\n]*? '
+INDIRECT_CALL = re.compile(rf'^{INDIRECT}({REG})\(', re.M)
+CALLEE_CALL = re.compile(rf'^  call void @__lispect_callee\(ptr ({REG})\)\n(?={INDIRECT}\1\()', re.M)
+
+
+def without_callees(generated):
+    start = generated.find('\ndefine private void @__lispect_callee(')
+    end = generated.find('\n}\n', start) + 3
+    if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != CALLEE_HASH:
+        raise ValueError("unexpected indirect call helper")
+    clean, count = CALLEE_CALL.subn('', generated[:start] + generated[end:])
+    if (not count or '@__lispect_callee' in clean or '@__lispect_span' not in clean
+            or count != len(INDIRECT_CALL.findall(clean))):
+        raise ValueError("indirect call guard missing or wrong target")
+    return clean, count
+
+
 def without_spans(generated):
-    if '@__lispect_span' in generated or '@__lispect_drop' in generated:
+    if '@__lispect_span' in generated or '@__lispect_drop' in generated or '@__lispect_pattern32' in generated:
         verify_accesses(generated)
+    if '@__lispect_pattern32' in generated:
+        start = generated.find('\ndefine private void @__lispect_pattern32(')
+        end = generated.find('\n}\n', start) + 3
+        if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != PATTERN_HASH:
+            raise ValueError("unexpected pattern fill helper")
+        generated = generated[:start] + generated[end:]
+        if '  call void @__lispect_pattern32(' not in generated or '@__lispect_span' not in generated:
+            raise ValueError("missing pattern fill guard")
+        generated = generated.replace('  call void @__lispect_pattern32(', '  call void @__lispect_span(')
+    callees = 0
+    if '@__lispect_callee' in generated:
+        generated, callees = without_callees(generated)
     generated = without_capacities(generated)
     tags = 0
     if '@__lispect_tag' in generated:
@@ -622,10 +699,16 @@ def without_spans(generated):
         return generated
     start = generated.find('\ndeclare void @llvm.ubsantrap(i8 immarg)\n')
     end = generated.find('\n}\n', start) + 3
-    if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != SPAN_HASH:
+    expected = SPAN_HASH
+    if 'declare void @lp_check_symbol(ptr, i64)' in generated[start:end]:
+        if ('call void @__lispect_span(ptr @lispsym, ' not in generated[:start]
+                or not re.search(r'^@lispsym = .*global \[\d+ x %struct\.Lisp_Symbol\]', generated, re.M)):
+            raise ValueError('unexpected relative symbol guard')
+        expected = SYMBOL_SPAN_HASH
+    if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != expected:
         raise ValueError('unexpected bounds helper')
     clean, count = SPAN_CALL.subn('', generated[:start] + generated[end:])
-    if not (count or drops or tags) or '@__lispect_span' in clean:
+    if not (count or drops or tags or callees) or '@__lispect_span' in clean:
         raise ValueError('malformed bounds call')
     return clean
 
@@ -649,6 +732,89 @@ def verify(original, generated, functions=None):
         raise ValueError('module trailer changed')
 
 
+def extern_form(line):
+    signature = re.fullmatch(rf'declare (.*?)({TYPE}|void) ({GLOBAL})\((.*)\)(.*)', line)
+    if not signature:
+        raise ValueError(f"Unsupported declaration: {line}")
+    prefix, result, name, params, suffix = signature.groups()
+    fields = []
+    for param in args(params):
+        if param == "...":
+            fields.append("variadic")
+        else:
+            ty, attr = re.fullmatch(rf'({TYPE}|metadata)(.*)', param).groups()
+            fields.append(form(ty if ty == "metadata" else typ(ty), q(attr.strip())))
+    return form("extern", q(name), typ(result), q(prefix.strip()), q(suffix.strip()), *fields)
+
+
+def initializer_form(value):
+    if value.startswith('c"') and value.endswith('"'):
+        return form("octets", q(value[2:-1]))
+    for prefix, name, suffix in (("[", "array", "]"), ("{", "fields", "}"), ("<{", "packed-fields", "}>")):
+        if value.startswith(prefix) and value.endswith(suffix):
+            items = []
+            for field in args(value[len(prefix):-len(suffix)].strip()):
+                ty, *rest = args(field, " ")
+                items.append(form(typ(ty), initializer_form(" ".join(rest))))
+            return form(name, *items)
+    if re.fullmatch(GLOBAL, value):
+        return form("address", q(value))
+    if m := re.fullmatch(r"inttoptr \(i64 (-?\d+) to ptr\)", value):
+        return form("pointer-bits", q(m[1]))
+    if m := re.fullmatch(rf"blockaddress\(({GLOBAL}), ({REG})\)", value):
+        return form("block-address", q(m[1]), q(m[2]))
+    if m := re.fullmatch(rf"getelementptr (inbounds nuw )?\(i8, ptr ({GLOBAL}), i64 (\d+)\)", value):
+        return form("relocate", q(m[2]), m[3], "inbounds-nuw" if m[1] else "plain")
+    return q(value)
+
+
+def global_form(line):
+    first, *suffix = args(line)
+    name, equals, *parts = args(first, " ")
+    assert equals == "="
+    index = next(i for i, word in enumerate(parts) if word in ("constant", "global"))
+    kind = "constant" if parts[index] == "constant" else "mutable"
+    value = " ".join(parts[index+2:])
+    init = initializer_form(value)
+    return form("global", q(name), kind, typ(parts[index+1]), q(" ".join(parts[:index])),
+                init, *(q(attr) for attr in suffix))
+
+
+def module_forms(text):
+    """Independent parser for declarations, target settings and ABI notes."""
+    strings = {"source_filename": "source-file", "target datalayout": "data-layout",
+               "target triple": "target-triple"}
+    for line in text.splitlines():
+        if not line:
+            yield form("newline")
+        elif line.startswith(";"):
+            yield form("comment", q(line[1:]))
+        elif line.startswith("@"):
+            yield global_form(line)
+        elif line.startswith("declare "):
+            yield extern_form(line)
+        elif line.startswith("%"):
+            name, body = line.split(" = type ", 1)
+            if body == "opaque":
+                yield form("record", q(name), "opaque")
+            else:
+                packed = body.startswith("<{ ")
+                fields = body[3:-3] if packed else body[2:-2]
+                yield form("record", q(name), "packed" if packed else "natural",
+                           *(typ(field) for field in args(fields)))
+        elif m := re.fullmatch(r'(source_filename|target datalayout|target triple) = "(.*)"', line):
+            yield form(strings[m[1]], q(m[2]))
+        elif m := re.fullmatch(r"attributes #(\d+) = \{ (.+) \}", line):
+            yield form("attributes", m[1], *(q(x) for x in args(m[2], " ")))
+        elif m := re.fullmatch(r"!(\S+) = (distinct )?!\{(.*)\}", line):
+            values = (x[1:] if re.fullmatch(r"!\d+", x) else q(x) for x in args(m[3]))
+            yield form("metadata", q(m[1]), "distinct" if m[2] else "shared", *values)
+        elif m := re.fullmatch(r"\^(\d+) = (\w+): (.*)", line):
+            yield form("lto", m[1], m[2], q(m[3]))
+        else:
+            raise ValueError(f"Unsupported module directive: {line[:100]}")
+
+
 def render(original, path):
     """Independent Python reference for differential tests."""
     path = Path(path)
@@ -656,21 +822,21 @@ def render(original, path):
     if len(functions) != len(DEFINITION.findall(original)):
         raise ValueError(f'unrecognized definition in {path}')
     layouts = dict(re.findall(r'^(' + REG + r') = type (.+)$', original, re.M))
-    pieces, rows = [], []
+    pieces, rows = [form("native-module", 1)], []
     offset = 0
     for m in functions:
         header, body = m.groups()
         name, = match(r'define .*?(' + GLOBAL + r')\(.*', header, 'name')
         try:
             fn = Function(header, body, layouts)
-            text = fn.source()
+            text = fn.source(definition=True)
         except Host as cause:
             raise ValueError(f'{path}: cannot translate {name}: {cause}') from cause
-        pieces.append(form('linkage', q(original[offset:m.start(2)])))
+        pieces.extend(module_forms(original[offset:m.start(1)]))
         pieces.append(text)
-        offset = m.end(2)
+        offset = m.end()
         rows.append((path.stem, name, 'lispect', ','.join(sorted(fn.effects)) or 'scalar'))
-    pieces.append(form('linkage', q(original[offset:])))
+    pieces.extend(module_forms(original[offset:]))
     return '\n'.join(pieces) + '\n', ''.join('\t'.join(row) + '\n' for row in rows)
 
 
@@ -693,15 +859,36 @@ def checked_module(original, path, packet):
     rows = packet[boundary:boundary+report].decode().splitlines()
     generated = packet[boundary+report:].decode()
     functions = list(FUNC.finditer(original))
-    if (not program.startswith(b'(linkage "') or len(rows) != len(functions)
+    structured = program.startswith(b'(native-module 1)\n')
+    if (not (structured or program.startswith(b'(linkage "')) or len(rows) != len(functions)
             or len(rows) != len(DEFINITION.findall(original))):
         raise ValueError(f"{path}: incomplete native import")
+    # Some gnulib wrappers emit only target information or data. An
+    # empty effects report cannot certify that their source survived.
+    if structured and not functions:
+        expected = "\n".join(["(native-module 1)", *module_forms(original)]) + "\n"
+        if expected.encode() != program:
+            raise ValueError(f"{path}: incomplete declaration-only module")
+    # Compare the program we save, not just the report and the IR we
+    # compile. Search for whole top-level forms without splitting large
+    # modules into another set of lines.
+    cursor = 0
     for row, function in zip(rows, functions):
         name, = match(r'define .*?(' + GLOBAL + r')\(.*', function[1], 'name')
+        if structured:
+            start = program.find(b"\n(native ", cursor)
+            prefix = f"\n(native ({q(name)} (abi ".encode()
+            if start < 0 or not program.startswith(prefix, start):
+                raise ValueError(f"{path}: missing or misplaced native definition {name}")
+            cursor = start + len(prefix)
         fields = row.split('\t')
         if (len(fields) != 3 or fields[:2] != [name, 'lispect']
                 or not set(fields[2].split(',')) <= {'scalar', 'read', 'write', 'stack', 'call'}):
             raise ValueError(f"{path}: invalid effects for {name}")
+    if structured and program.find(b"\n(native ", cursor) >= 0:
+        raise ValueError(f"{path}: unexpected native definition")
+    if (structured or b" (abi " in program) and "@__lispect_callee" not in generated and INDIRECT_CALL.search(original):
+        raise ValueError("missing indirect call checks")
     verify(original, generated, functions)
     effects = ''.join(f'{path.stem}\t{row}\n' for row in rows)
     return program, effects, generated

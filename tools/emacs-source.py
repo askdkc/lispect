@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -18,7 +19,29 @@ def run(*args):
     subprocess.run(args, cwd=ROOT, check=True)
 
 
-def build(source, work, destination, jobs, *, resume=False):
+def build(source, work, destination, jobs, *, resume=False, compare=False, bootstrap=None, plan=False):
+    # Old pending comparison workspaces contain a saved reference. They
+    # can resume without re-running the comparison builds.
+    work = work.expanduser().absolute()
+    receipt = work / "emacs-build.json"
+    legacy = resume and not receipt.is_file() and (work / "logs/source.path").is_file()
+    if compare or legacy:
+        if plan or bootstrap:
+            raise SystemExit("--plan and --bootstrap are for direct builds only")
+        return compare_build(source, work, destination, jobs, resume=resume)
+    if resume and not receipt.is_file():
+        raise SystemExit("Expected a pending source build for --resume")
+    if not receipt.is_file() and os.path.lexists(work):
+        raise SystemExit("Use a fresh WORK directory")
+    argv = [str(source), "--work", str(work), "-o", str(destination), "-j", str(jobs)]
+    if bootstrap:
+        argv.extend(["--bootstrap", str(bootstrap)])
+    if plan:
+        argv.append("--plan")
+    runpy.run_path(str(ROOT / "tools/emacs-compile.py"))["main"](argv)
+
+
+def compare_build(source, work, destination, jobs, *, resume=False):
     source = source.expanduser().resolve()
     work = work.expanduser().absolute()
     destination = destination.expanduser()
@@ -44,10 +67,11 @@ def build(source, work, destination, jobs, *, resume=False):
     origin = work / "logs/source.path"
     native = rebuilt / "native.pending"
     strict = rebuilt / "build/strict.pending"
+    capture = rebuilt / "build/capture.pending"
     if resume:
         if (not origin.is_file() or origin.read_text() != str(source)
                 or not (saved / "Contents/MacOS/Emacs").is_file()
-                or native.is_file() == strict.is_file()):
+                or sum(path.is_file() for path in (native, strict, capture)) != 1):
             raise SystemExit("Expected a pending native or ELN build for this source tree")
     else:
         work.mkdir(parents=True)
@@ -58,7 +82,7 @@ def build(source, work, destination, jobs, *, resume=False):
         if resume:
             saved.rename(standard)
         else:
-            # Keep only the reference bundle through the independent rebuild.
+            # Retain the reference bundle and module-test headers outside the kit.
             # The configured C sources and their objects go away before it starts.
             with tempfile.TemporaryDirectory(dir=work, prefix="import-") as scratch:
                 core = Path(scratch) / "core"
@@ -71,15 +95,20 @@ def build(source, work, destination, jobs, *, resume=False):
                     logs.mkdir()
                     for path in core.glob("*.log"):
                         shutil.copy2(path, logs)
+                    for name in ("config.h", "emacs-module.h"):
+                        header = core / "src/src" / name
+                        if header.is_file():
+                            (logs / "module-headers").mkdir(exist_ok=True)
+                            shutil.copy2(header, logs / "module-headers" / name)
             origin.write_text(str(source))
         try:
-            if resume and strict.is_file():
+            if resume and (strict.is_file() or capture.is_file()):
                 run(CLI, "emacs", "retry", rebuilt, jobs)
             else:
                 run(CLI, "emacs", "rebuild", kit, rebuilt, jobs)
         except BaseException:
             # Retain the original reference only for a resumable failure.
-            if native.is_file() or strict.is_file():
+            if native.is_file() or strict.is_file() or capture.is_file():
                 standard.rename(saved)
                 print("Fix the reported inputs and rerun cross install with --resume", file=sys.stderr)
             raise
@@ -91,15 +120,20 @@ def build(source, work, destination, jobs, *, resume=False):
 if __name__ == "__main__":
     cli = argparse.ArgumentParser(prog="lispect emacs cross install", description=__doc__)
     cli.add_argument("source", type=Path, help="unmodified Emacs 31.1.90 tree")
-    cli.add_argument("work", type=Path, help="new directory for kit, rebuilt app and logs")
+    cli.add_argument("work", type=Path, help="directory for the Lispect project and compiler cache")
     cli.add_argument("destination", type=Path, help="new .app path, may contain spaces")
     cli.add_argument("jobs", type=int, nargs="?", default=6, help="parallel jobs (1-64, default 6)")
     cli.add_argument("--resume", action="store_true", help="retry pending native or ELN inputs from WORK")
+    cli.add_argument("--plan", action="store_true", help="check direct build inputs without writing")
+    cli.add_argument("--bootstrap", type=Path, help="Emacs executable for upstream data generation")
+    cli.add_argument("--compare", action="store_true",
+                     help="also build a standard and a comparison app before rebuilding the exported kit")
     args = cli.parse_args()
     if not 1 <= args.jobs <= 64:
         cli.error("jobs must be 1..64")
     try:
-        build(args.source, args.work, args.destination, args.jobs, resume=args.resume)
+        build(args.source, args.work, args.destination, args.jobs, resume=args.resume,
+              compare=args.compare, bootstrap=args.bootstrap, plan=args.plan)
     except subprocess.CalledProcessError as exc:
         print(f"Failed: {shlex.join(map(str, exc.cmd))}", file=sys.stderr)
         raise SystemExit(exc.returncode) from None

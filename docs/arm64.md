@@ -19,20 +19,17 @@ Choose a source path without spaces. Install Command Line Tools and Homebrew, th
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 ```
 
-Open the Emacs 31.1.90 source directory in your terminal. If you built Emacs with Lispect 0.13.2 or earlier, rebuild it to apply the startup fix.
-
-1. Move or delete the old build directory `../lispect-emacs31` if it exists. Lispect creates it automatically.
-2. If `~/Applications/Lispect Emacs 31.app` exists, quit the app and move or delete it. The installer will not overwrite it.
-3. Build, install and launch Emacs.
+From an Emacs 31.1.90 source directory, run the commands below. An existing Emacs generates Unicode tables, autoloads and manuals. Use `--bootstrap PATH` if Emacs is outside your PATH.
 
 ```sh
-lispect emacs cross all
-lispect emacs install
+lispect compile . --plan
+lispect compile . -o "$HOME/Applications/Lispect Emacs 31.app"
 open "$HOME/Applications/Lispect Emacs 31.app"
 ```
 
-To build from another directory, set `EMACS_SOURCE` to the source path and run
-`lispect emacs cross all "$EMACS_SOURCE"`. Return to the source directory before running `lispect emacs install`.
+Choose an unused destination. The command converts the configured C, Objective-C and Emacs Lisp inputs, builds the app and checks it after installation. Use `--work DIR` to place temporary files and caches on another volume. Repeating the same command checks the previous results before reusing them.
+
+To keep an editable Lispect project, use `lispect compile . --emit-lispect ../emacs-project`. You can then run `lispect compile ../emacs-project -o "$HOME/Applications/Lispect Emacs 31.app"`. The existing `lispect emacs cross all` and `lispect emacs install` commands remain available for comparison builds.
 
 ## Rebuild the compiler
 

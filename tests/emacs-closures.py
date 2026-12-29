@@ -1,15 +1,20 @@
 """Compare captured library closures with the original Emacs bytecode."""
+import argparse
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-compiler, emacs = (Path(s).resolve() for s in sys.argv[1:3])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("compiler", type=Path)
+parser.add_argument("emacs", type=Path)
+parser.add_argument("--hooks", type=Path, default=root / "emacs")
+parser.add_argument("--source-loader", action="store_true")
+args = parser.parse_args()
+compiler, emacs, hooks_dir = args.compiler.resolve(), args.emacs.resolve(), args.hooks.resolve()
 # Test the development loader explicitly only when the dump predates it.
-assert sys.argv[3:] in ([], ['--source-loader'])
-runtime = ['-l', root / 'emacs/library-loader.el'] if sys.argv[3:] else []
+runtime = ['-l', hooks_dir / 'library-loader.el'] if args.source_loader else []
 source = """;;; -*- lexical-binding: t; -*-
 (defun lp-factory (n)
   (list (lambda () n)
@@ -172,6 +177,7 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
             (error "Position-bearing symbol identity changed"))))))
   (let ((result (list (funcall (car a)) (funcall (cadr a) 3) (funcall (car b))
                       (funcall nested) (funcall (car a)) (mapcar #'funcall shadow)
+                      (mapcar #'func-arity (list (car a) (cadr a) nested wide adder))
                       (funcall adder 4) (funcall adder 4 5 6 7)
                       (funcall (lp-plain) 9)
                       (funcall wide 9) (funcall wide 9 10)
@@ -240,7 +246,7 @@ with tempfile.TemporaryDirectory() as tmp:
     original = work / "fixture.el"
     original.write_text(source)
     cmd = [emacs, "-Q", "--batch", "--eval", "(setq native-comp-jit-compilation nil)"]
-    subprocess.run([*cmd, "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile",
+    subprocess.run([*cmd, "-l", hooks_dir / "library-capture.el", "-f", "batch-byte-compile",
                     original], env=env, cwd=tmp, check=True)
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
     assert [r[1] for r in rows] == [

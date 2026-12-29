@@ -10,50 +10,111 @@
 ; Ask the actual target for its ABI, including the ordered primitive
 ; signatures. The prefix affects comp-abi-hash, but not the object layout.
 ; This profile is specific to the audited helper slots and Darwin layout.
+; The trusted project driver supplies the complete response from its one
+; bootstrap probe over stdin. Each worker still validates every ABI field.
 (defun en-probe ((target str)) str
+  (if (and (en-captured-mode) (= target "--profile-stdin"))
+      (read-file "-")
+    (en-query-target target)))
+(defun en-query-target ((target str)) str
   (let ((cmd (node target)))
     (put cmd "-Q") (put cmd "--batch") (put cmd "--eval")
     (put cmd "(progn
       (unless (and (boundp 'comp-abi-hash) (boundp 'comp-subr-list)) (require 'comp))
-      (let ((print-length nil) (print-level nil) (print-circle nil))
+      (let* ((print-length nil) (print-level nil) (print-circle nil)
+             (rows (mapcar (lambda (f) (list (subr-name f) (subr-arity f))) comp-subr-list))
+             (tail (member '(\"dbus-message-internal\" (4 . many)) rows))
+             (cut 0))
+        (when tail
+          (unless (and (= (length rows) 1492)
+                       (equal (take 7 tail)
+                         '((\"dbus-message-internal\" (4 . many))
+                           (\"dbus--registered-fds\" (0 . 0))
+                           (\"dbus--fd-close\" (1 . 1))
+                           (\"dbus--fd-open\" (1 . 1))
+                           (\"dbus-get-unique-name\" (1 . 1))
+                           (\"dbus--init-bus\" (1 . 2))
+                           (\"kqueue-valid-p\" (1 . 1)))))
+            (error \"Unexpected D-Bus primitive layout\"))
+          (setq cut (- (length rows) (length tail))
+                rows (append (take cut rows) (nthcdr 6 tail))
+                cut (+ 15 cut)))
+        (unless (= (length rows) 1486) (error \"Unexpected primitive count\"))
+        (unless (and (equal (nth 1233 rows) '(\"compare-strings\" (6 . 7)))
+                     (equal (nth 1247 rows) '(\"string-search\" (2 . 3)))
+                     (equal (nth 1316 rows) '(\"aref\" (2 . 2)))
+                     (equal (nth 1366 rows) '(\"vectorp\" (1 . 1))))
+          (error \"Unexpected sequence access ABI\"))
         (prin1 (list emacs-version system-configuration most-positive-fixnum
           (native-comp-available-p) comp-abi-hash
-          (secure-hash 'sha256 (prin1-to-string
-            (mapcar (lambda (f) (list (subr-name f) (subr-arity f))) comp-subr-list)))
-          (replace-regexp-in-string \"--prefix=[^ ]+\" \"\" system-configuration-options)))))")
+          (secure-hash 'sha256 (prin1-to-string rows))
+          (replace-regexp-in-string \"--prefix=[^ ]+\" \"\" system-configuration-options)
+          cut))))")
     (let ((reply (run-process cmd "")))
       (require (= (tag reply) "0") (cat4 "E_ABI: cannot probe " target " " (get reply 1)))
       (get reply 0))))
+(defun en-project-options () str
+  (cat "--with-ns --enable-ns-self-contained --with-native-compilation=yes --with-tree-sitter --with-gnutls --without-mailutils "
+       "CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include 'LDFLAGS=-L/opt/homebrew/lib -L/opt/homebrew/lib/gcc/current'"))
 (defun en-build-options ((options str)) bool
   ; Homebrew puts libgccjit in gcc/current. Configure quotes multi-flag values.
   (let ((base "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include "))
-    (or (= options (cat base "LDFLAGS=-L/opt/homebrew/lib"))
+    (or (= options (en-project-options))
+        (= options (cat base "LDFLAGS=-L/opt/homebrew/lib"))
         (= options (cat base "'LDFLAGS=-L/opt/homebrew/lib -L/opt/homebrew/lib/gcc/current'")))))
-; The tag is the loader's ABI ID. The child is the slot adjustment for
-; primitives following thread-yield. Match the entire ordered table first.
-(defun en-abi-profile ((profile str)) node
+(defun en-system ((machine str)) bool
+  (or (= machine "aarch64-apple-darwin27.2.0") (= machine "aarch64-apple-darwin27.3.0")))
+(defun en-config-string ((lines node) (name str)) str
+  (let ((prefix (cat3 "#define " name " \"")) (value (node "")))
+    (each lines (lambda ((line node)) unit
+      (let ((text (tag line)))
+        (when (begins text prefix)
+          (require (and (not (found value)) (> (bytes text) (+ 1 (bytes prefix)))
+                        (= (byte-at text (- (bytes text) 1)) 34))
+                   (cat "E_ABI: invalid configuration field " name))
+          (set-tag! value (slice text (bytes prefix) (- (bytes text) 1)))))))
+    (require (found value) (cat "E_ABI: missing configuration field " name))
+    (tag value)))
+; Fail before importing any C units. The primitive table and loader hash
+; are only available later, from the actual bootstrap executable.
+(defun en-check-config ((header str)) unit
+  (let ((lines (split-lines (cat header "\n"))))
+    (require (and (= (en-config-string lines "PACKAGE_VERSION") "31.1.90")
+                  (en-system (en-config-string lines "EMACS_CONFIGURATION")))
+             "E_ABI: unsupported Emacs version or platform")
+    (require (= (en-config-string lines "EMACS_CONFIG_OPTIONS") (en-project-options))
+             "E_ABI: unexpected project configure options")
+    (each (split-lines "HAVE_NS\nNS_SELF_CONTAINED\nHAVE_NATIVE_COMP\nHAVE_PDUMPER\n")
+      (lambda ((key node)) unit
+        (require (found (lookup lines (cat3 "#define " (tag key) " 1")))
+                 (cat "E_ABI: missing project feature " (tag key)))))))
+(defun en-layout ((profile str)) node
   (let* ((rows (read-all profile)) (row (if (= (size rows) 1) (at rows 0) (missing))))
-    (require (and (group? row) (= (size row) 7)
+    (require (and (group? row) (= (size row) 8)
                   (fold (i 0 7) (ok true)
                     (and ok (or (= i 2) (= i 3) (= (get row i) "\"")))))
              "E_ABI: invalid Emacs probe response")
     (require (and (= (get (at row 0) 0) "31.1.90")
-                  (or (= (get (at row 1) 0) "aarch64-apple-darwin27.2.0")
-                      (= (get (at row 1) 0) "aarch64-apple-darwin27.3.0"))
+                  (en-system (get (at row 1) 0))
                   (= (get row 2) "2305843009213693951") (= (get row 3) "t")
+                  (= (get (at row 5) 0) "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
                   (en-build-options (get (at row 6) 0)))
-             "E_ABI: unsupported Emacs version, layout or build options")
-    (let ((id (get (at row 4) 0)) (digest (get (at row 5) 0)))
+             "E_ABI: unsupported Emacs version, layout or primitive table")
+    (let ((id (get (at row 4) 0)) (cut (get row 7)))
+      (require (and (<= (bytes cut) 4) (integer? cut)
+                    (or (= cut "0") (and (>= (integer cut) 15) (<= (integer cut) 1498))))
+               "E_ABI: invalid relocation boundary")
       (require (and (= (bytes id) 8)
                     (fold (i 0 8) (ok true) (let ((c (byte-at id i)))
                       (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
                "E_ABI: invalid Emacs ABI ID")
-      (cond ((= digest "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
-             (one id (node "0")))
-            ((= digest "583881cd00283be718ef23d90b749ead5f527021c80e387637a346bbcccdaa45")
-             (one id (node "6")))
-            (else (fail (cat "E_ABI: unsupported Emacs primitive table " digest)))))))
-(defun en-abi-id ((profile str)) str (tag (en-abi-profile profile)))
+      (one id (node (decimal (integer cut)))))))
+(defun en-abi-id ((profile str)) str (tag (en-layout profile)))
+; All imports, including the editor fast paths, use the same logical slots.
+; Keep the actual loader hash and adjust the table index at C compile time.
+(defun en-slot-macro ((abi node)) str
+  (if (or (= (size abi) 0) (= (get abi 0) "0")) "#define LP_SLOT(i) (i)"
+    (cat3 "#define LP_SLOT(i) ((i) + ((i) >= " (get abi 0) " ? 6 : 0))")))
 (defun en-target () str
   (let ((chosen (node "")))
     (fold (i (if (or (= (arg 0) "abi") (= (arg 0) "emit-eln"))
@@ -67,11 +128,10 @@
               (else (error (cat "E_USAGE: unknown ELN option " s)))) 0))
     (if (found chosen) (tag chosen) "emacs")))
 (defun en-preamble ((abi node)) str
-  ; 15 runtime helpers and 38 entries through thread-yield precede D-Bus.
-  (cat3 (en-blob "freloc_hash" (dialect-literal (tag abi)))
-    (cat3 "#define LP_SLOT(i) ((i) < 53 ? (i) : (i) + " (get abi 0) ")\n")
+  (cat (en-blob "freloc_hash" (dialect-literal (tag abi)))
     (cat (en-blob "text_optim_qly" "((native-comp-speed . 2) (native-comp-debug . 0) (lispect . t))")
-    "#include <stdint.h>
+    (cat (en-slot-macro abi) "
+#include <stdint.h>
 #include <stddef.h>
 typedef uint64_t V;
 typedef int64_t I;
@@ -93,37 +153,61 @@ V comp_unit;
 #define ISINT(x) (((x)&3)==2)
 #define ISCONS(x) (((x)&7)==3)
 #define ISSTR(x) (((x)&7)==4)
-#define ISVEC(x) (((x)&7)==5 && (I)BASE(x)[0]>=0 && (BASE(x)[0]>>62)==0)
-#define BASE(x) ((V*)((x)&~(V)7))
+#define ISVEC(x) (((x)&7)==5 && F1(1381,x)!=NIL)
 #define BOOL(x) ((x)?TRUE:NIL)
 #define TRUTH(x) ((x)!=NIL)
-#define POOL (BASE(d_reloc[1])+1)
 #define READ(i) F1(1019,d_reloc_eph[i])
 #define NARROW(x) (ISINT(x)&&(V)(INT(x)+536870912)<1073741824)
 #define SUBR(i,a,b,c,d,e,u) R(i,V(*)(V,V,V,V,V,V,V))(a,b,c,d,NIL,e,u)
 #define POLL() do{ R(13,void(*)(void))(); R(14,void(*)(void))(); }while(0)
 #define UNBIND(n) R(4,V(*)(V))(FIX(n))
-")))
+"))))
 ; Unit fields: literal source strings (ephemeral), definitions, startup
 ; instructions, documentation, lambda roots, source-level function table.
 (defun en-context () node
   (let ((u (node "0")))
-    (fold (i 0 9) (k 0) (put u "") 0) (push! u (en-editor-imports)) (push! u (node "")) u))
+    (fold (i 0 9) (k 0) (put u "") 0) (push! u (en-editor-imports)) (push! u (node ""))
+    (push! u (node "")) (push! u (node "")) (push! u (node "")) (put u "0") u))
+; The loader and pdumper populate d_reloc from the GC-rooted data_vec.
+; Only ordinary interned symbols can move from top_level_run to that
+; earlier reader. Exclude shorthand expansion, numbers and reader syntax.
+(defun en-static-symbol ((u node) (s str)) bool
+  (and (found (at u 12)) (> (bytes s) 0)
+       (fold (i 0 (bytes s)) (ok true)
+         (let ((b (byte-at s i)))
+           (and ok (or (and (>= b 97) (<= b 122)) (and (>= b 65) (<= b 90)) (= b 95)
+                       (and (> i 0) (or (= b 45) (and (>= b 48) (<= b 57))))))))))
+(defun en-symbol-ref ((u node) (s str)) str
+  (let* ((symbols (at u 12)) (table (at u 13)) (entry (named-lookup table s))
+         (id (if (found entry) (get entry 0) (decimal (size symbols)))))
+    (unless (found entry)
+      (put symbols s) (name-insert table (one s (node id))))
+    (cat3 "LP_SYMBOL(" id ")")))
 (defun en-text ((u node) (raw str)) str
   (let* ((pool (at u 0)) (id (decimal (size pool))))
     (put pool (dialect-literal raw)) id))
 (defun en-read ((u node) (raw str)) str
-  (cat3 "READ(" (en-text u raw) ")"))
+  (if (en-static-symbol u raw) (en-symbol-ref u raw)
+    (cat3 "READ(" (en-text u raw) ")")))
 (defun en-string ((u node) (s str)) str (en-read u (dialect-literal s)))
 (defun en-start ((u node) (line-text str)) unit (put (at u 2) line-text))
+(defun en-constant ((slot i64)) str
+  (require (>= slot 0) "E_ELN: negative constant index")
+  (cat3 "LP_CONST(" (decimal slot) ")"))
 (defun en-finish ((u node) (abi node)) str
   (let* ((pool (at u 0)) (n (pos u)) (lambdas (size (at u 4))) (out (node ""))
-         (slots (node "")) (reserved (node "")))
+         (symbols (at u 12)) (slots (node "")) (reserved (node "")))
     (fold (i 0 n) (k 0) (put slots "nil") 0)
     (fold (i 0 lambdas) (k 0) (put reserved "nil") 0)
+    ; Lambda slot numbers are part of the dump ABI. Append symbols after
+    ; them, once the final number of closures is known.
+    (each symbols (lambda ((s node)) unit (put reserved (tag s))))
     (put out (en-preamble abi))
-    (put out (cat3 "static unsigned char dynamic_slot[" (decimal (+ 1 n)) "];"))
-    (put out (cat4 "V d_reloc[" (decimal (+ 2 lambdas)) "],d_reloc_eph["
+    (put out (cat "#define LP_SLOTS " (decimal n)))
+    (put out (cat "#define LP_SYMBOL_BASE " (decimal (+ 2 lambdas))))
+    (put out (cat "#define LP_SYMBOLS " (decimal (size symbols))))
+    (put out (cat3 "static unsigned char dynamic_slot[" (decimal (+ 1 (pos (at u 14)))) "];"))
+    (put out (cat4 "V d_reloc[" (decimal (+ 2 (size reserved))) "],d_reloc_eph["
                         (cat (decimal (+ 1 (size pool))) "];")))
     (put out (en-operations))
     (put out (en-blob "text_data_reloc" (cat4 "[t [" (join slots " ") "] " (cat (join reserved " ") "]"))))
@@ -171,7 +255,13 @@ V comp_unit;
   (and (>= i -2305843009213693952) (<= i 2305843009213693951)))
 (defun en-attach ((f node) (u node) (base str)) unit
   (push! f u) (put f base) (push! f (node "")) (push! f (node ""))
-  (put f "0") (put f "0"))
+  (put f "0") (put f "0") (push! f (node "")))
+; Binding flags are per definition even for symbols shared by the unit.
+; Slot 15 is the smaller pool of values constructed at load time.
+(defun en-flag-index ((f node) (id str)) str
+  (decimal (+ (pos (at (at f 9) 14)) (integer id))))
+(defun en-pool-index ((f node) (s str)) i64
+  (+ (integer (get f 10)) (integer (em-entry (at f 15) s))))
 ; Keep the peak for the array size and the cumulative allocation count
 ; for stable helper labels. Only the temporary cursor can move backwards.
 (defun en-reclaim ((f node) (mark i64)) unit
@@ -206,7 +296,7 @@ V comp_unit;
     (unless (en-many ps)
       (put out (cat4 "const I n=" (get ps 1) ";V a[]={" (if (= (size values) 0) "0" (join values ","))))
       (put out "};"))
-    (put out (cat4 "V*k=POOL+" (get f 10) ";V v[" (cat (decimal (+ 1 (dt-max (pos f) (pos (at f 13))))) "];")))
+    (put out (cat3 "V v[" (decimal (+ 1 (dt-max (pos f) (pos (at f 13))))) "];"))
     (put out "lp_entry:;")
     (put out (join (at f 0) "\n"))
     (put out "}") (join out "\n")))
@@ -240,6 +330,7 @@ V comp_unit;
   (let ((child (em-frame (cat (get f 8) "_args"))))
     (fold (i 1 5) (k 0) (set-at! child i (at f i)) 0)
     (en-attach child (at f 9) (get f 10))
+    (set-at! child 15 (at f 15))
     (set-at! child 12 (at f 12))
     (when (found (at f 6)) (set-tag! (at child 6) "cells"))
     (let ((arg-value (em-expr child (node "") expr)))
@@ -265,11 +356,10 @@ V comp_unit;
     ((= op "1-") (cat3 "lp_dec(" a ")"))
     ((= op "length") (cat3 "lp_length(" a ")"))
     ((= op "zerop") (cat4 "ISINT(" a (cat3 ")?BOOL(" a "==FIX(0)):") slow))
-    ((or (= op "car") (= op "cdr") (= op "car-safe") (= op "cdr-safe"))
-     (let ((carp (begins op "car")))
-       (cat4 "ISCONS(" a (cat4 ")?BASE(" a (if carp ")[0]:" ")[1]:") "")
-         (if (or (= op "car-safe") (= op "cdr-safe")) "NIL"
-           (cat4 "F1(" (if carp "1363," "1362,") a ")")))))
+    ((= op "car") (cat3 "F1(1363," a ")"))
+    ((= op "cdr") (cat3 "F1(1362," a ")"))
+    ((= op "car-safe") (cat3 "F1(1361," a ")"))
+    ((= op "cdr-safe") (cat3 "F1(1360," a ")"))
     (else slow)))
 (defun en-bin ((op str) (a str) (b str) (slow str)) str
   (let ((pair (cat3 a "," b)))
@@ -351,6 +441,15 @@ V comp_unit;
 (defun en-operations () str
   "
 #define FITS(z) ((z)>=-((Wide)1<<61)&&(z)<((Wide)1<<61))
+// Each generated index is constant. Reject invalid slots at compile time
+// and check the live relocation vector before borrowing a single element.
+#define LP_CONST(i) ((void)sizeof(char[(V)(i)<LP_SLOTS?1:-1]),lp_constant(i))
+#define LP_SYMBOL(i) ((void)sizeof(char[(V)(i)<LP_SYMBOLS?1:-1]),d_reloc[LP_SYMBOL_BASE+(i)])
+static inline V lp_constant(V i){
+  V pool=d_reloc[1];
+  if(!ISVEC(pool)||F1(1257,pool)!=FIX(LP_SLOTS)||i>=LP_SLOTS)__builtin_trap();
+  return F2(1331,pool,FIX(i));
+}
 extern V internal_catch(V,V(*)(V),V);
 static V lp_catch_body(V closure){return FN(1,closure);}
 extern V internal_condition_case_n(V(*)(I,V*),I,V*,V,V(*)(V,I,V*));
@@ -386,46 +485,37 @@ static inline V lp_mod(V a,V b){
   if(ISINT(a)&&ISINT(b)&&INT(b)){I z=INT(a)%INT(b);return FIX(z&&((z<0)!=(INT(b)<0))?z+INT(b):z);}
   return F2(1316,a,b);
 }
-static inline V lp_cell(V x){return ISCONS(x)?BASE(x)[0]:F1(1363,x);}
-static inline V lp_length(V a){return ISVEC(a)||ISSTR(a)?FIX(BASE(a)[0]):F1(1257,a);}
-static inline V lp_aref(V a,V b){return ISVEC(a)&&ISINT(b)&&(V)INT(b)<BASE(a)[0]?BASE(a)[1+INT(b)]:F2(1331,a,b);}
-static inline V lp_elt(V a,V b){return ISVEC(a)&&ISINT(b)&&(V)INT(b)<BASE(a)[0]?BASE(a)[1+INT(b)]:F2(1226,a,b);}
+static inline V lp_cell(V x){return F1(1363,x);}
+static inline V lp_length(V a){return F1(1257,a);}
+static inline V lp_aref(V a,V b){return F2(1331,a,b);}
+static inline V lp_elt(V a,V b){return F2(1226,a,b);}
 static void lp_cache(V sym,V property,I j){
   V g=F2(1212,sym,property);
   if(!F1(1380,g)||F1(1257,g)!=FIX(6))return;
   V m=F2(1331,g,FIX(3)), fn=F1(1357,sym);
-  if(!ISCONS(m)||BASE(m)[1]||!fn||fn!=F2(1331,g,FIX(5)))return;
+  if(!ISCONS(m)||F1(1362,m)||!fn||fn!=F2(1331,g,FIX(5)))return;
   F3(1330,d_reloc[1],FIX(j),fn);
   F3(1330,d_reloc[1],FIX(j+1),g);
   F3(1330,d_reloc[1],FIX(j+2),m);
 }
-static inline int lp_current(V sym,I j){
-  V*cache=POOL+j;
-  return cache[0] && cache[0]==F1(1357,sym) && cache[2]==F2(1331,cache[1],FIX(3));
+static inline int lp_current(V sym,V fn,V generic,V methods){
+  return fn && fn==F1(1357,sym) && methods==F2(1331,generic,FIX(3));
 }
-static int lp_positive(V regex){
-  if(!ISSTR(regex)||!BASE(regex)[0])return 0;
-  V*s=BASE(regex);
-  unsigned char*p=(unsigned char*)s[3];
-  if(!((*p>='a'&&*p<='z')||(*p>='A'&&*p<='Z')||(*p>='0'&&*p<='9')))return 0;
-  I n=(I)s[1]<0?(I)s[0]:(I)s[1];
-  for(I i=1;i<n;++i)if(p[i]==92||p[i]=='*'||p[i]=='?')return 0;
-  return 1;
+// Keep strings tagged across calls. The imported string-search handles
+// both byte encodings without changing match data.
+static int lp_positive(V regex,V slash,V star,V question){
+  if(!ISSTR(regex)||F1(1257,regex)==FIX(0))return 0;
+  I c=INT(F2(1331,regex,FIX(0)));
+  if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')))return 0;
+  return !F3(1262,slash,regex,NIL)&&!F3(1262,star,regex,NIL)&&!F3(1262,question,regex,NIL);
 }
-static int lp_preloaded(V sym,V unit_file){
+static int lp_preloaded(V sym,V unit_file,V needle){
   V fn=F1(1357,sym);
   if(!F1(1372,fn))return 0;
   V unit=F1(1299,fn);
   if(!unit||!F2(1249,F1(1303,fn),F1(1354,sym)))return 0;
   V file=FN(2,unit_file,unit);
-  if(!ISSTR(file))return 0;
-  const char needle[]=\"/preloaded/subr-\";
-  V*s=BASE(file);
-  I len=(I)s[1]<0?(I)s[0]:(I)s[1], width=sizeof needle-1;
-  const char*p=(const char*)s[3];
-  for(I i=0;i<=len-width;++i)
-    if(p[i]=='/'&&!__builtin_memcmp(p+i,needle,width))return 1;
-  return 0;
+  return ISSTR(file)&&F3(1262,needle,file,NIL)!=NIL;
 }
 ")
 ; Protect the current buffer and its cleanup using the same specpdl
@@ -502,7 +592,7 @@ static int lp_preloaded(V sym,V unit_file){
         (em-line f (cat3 "return " (em-expr f env (at x 2)) ";}"))
         (fold (i 1 (size call)) (k 0) (put args (em-save f (em-expr f env (at call i)))) 0)
         (set-tag! (at f 11) "self")
-        (em-line f (cat3 "if(k[-1]==F1(1357," (em-ref f name) ")){"))
+        (em-line f (cat4 "if(" (en-constant (- (integer (get f 10)) 1)) "==F1(1357," (cat (em-ref f name) ")){")))
         (fold (i 0 (size args)) (k 0) (em-set f (cat3 "a[" (decimal i) "]") (get args i)) 0)
         (em-poll f)
         (em-line f "goto lp_entry;}")
@@ -533,22 +623,24 @@ static int lp_preloaded(V sym,V unit_file){
         (let* ((getter (en-accessor f (at x 2))) (setter (en-accessor f (at x 3))))
           (put entry (cat4 "F2(1126," getter "," (cat setter ")")))))
       ref)))
-(defun en-guard ((u node) (f node) (base i64)) str
+(defun en-guard ((u node) (f node)) str
   (let ((guards (node "")))
     (each (at f 1) (lambda ((entry node)) unit
-      (let* ((s (tag entry)) (i (+ base (pos (at entry 0)))) (v (cat3 "POOL[" (decimal i) "]")))
-        (let ((value (cond
+      (let* ((s (tag entry)) (direct (en-static-symbol u s)) (i (if direct 0 (en-pool-index f s)))
+             (v (if direct (en-symbol-ref u s) (en-constant i))))
+        (unless direct
+          (let ((value (cond
                        ((and (en-captured-mode) (begins s "#:lispect-catch-") (> (size entry) 1))
                         (cat4 "FN(2," (en-read u "make-symbol") "," (cat (en-read u (get entry 1)) ")")))
                        ((and (en-captured-mode) (begins s "#:lispect-pair-") (> (size entry) 1))
                         (get entry 1))
                        (else (en-read u s)))))
-          (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat value ");"))))
+            (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat value ");")))))
         ; Library capture has already classified special locals and
         ; ruled out special parameters in the byte compilation environment. A later
         ; defvar in an unrelated package must not change their scope.
         (when (and (not (en-captured-mode)) (> (size entry) 1))
-          (en-start u (cat4 "dynamic_slot[" (decimal i) "]=!!F1(941," (cat v ");"))))
+          (en-start u (cat4 "dynamic_slot[" (en-flag-index f (get entry 0)) "]=!!F1(941," (cat v ");"))))
         (when (found (lookup (at f 2) s))
           (put guards (cat3 "!FN(2,macrop," (cat v ")&&!FN(2,specialp,") (cat v ")"))))
         (when (and (not (en-captured-mode)) (found (lookup (at f 3) s))) (put guards (cat3 "!F1(941," v ")"))))))
@@ -606,8 +698,9 @@ static int lp_preloaded(V sym,V unit_file){
       (when (and (not (found (at f 4))) (en-wide-fixed ps))
         (en-limit-arguments f ps (em-ref f (get x 1))))
       (if (found (at f 4)) (progn (en-rollback u sizes) false)
-        (let* ((guard (en-guard u f base)) (install (en-install u f x ps)))
-          (move u (+ base (size (at f 1))))
+        (let* ((guard (en-guard u f)) (install (en-install u f x ps)))
+          (move u (+ base (size (at f 15))))
+          (em-advance (at u 14) (size (at f 1)))
           (put (at u 1) (en-function f ps))
           (en-start u (cat4 "if(" guard "){" (cat4 install ";}else{" (if strict
                       (cat3 "FN(2," (en-read u "error") (cat3 "," (en-string u "Lispect: runtime guard failed") ");"))
@@ -617,7 +710,7 @@ static int lp_preloaded(V sym,V unit_file){
 ; Compile a private, closed entry so the caller evaluates its arguments
 ; once, without importing the helper's library or binding its symbol.
 (defun en-private-helpers ((u node) (path str)) unit
-  (each (em-forms (read-file path))
+  (each (em-input-forms (read-file path))
     (lambda ((entry node)) unit
       (let* ((x (at entry 0)) (name (get x 1))
              (start (if (and (> (size x) 4) (begins (get x 3) "\"")) 4 3)))
@@ -637,9 +730,224 @@ static int lp_preloaded(V sym,V unit_file){
     (move (at entry 1) 0)
     (fold (i 1 (size x)) (k 0) (put args (em-expr f env (at x i))) 0)
     (em-call f "funcall" args)))
+; Binding operations can only unwind entries owned by this initializer.
+; Validate the depth on every incoming edge before emitting a native jump.
+(defun en-init-builtins ((f node)) node
+  (let ((u (at f 9)))
+    (when (= (size (at u 11)) 0) (set-at! u 11 (em-init-builtins true)))
+    (at u 11)))
+(defun en-init-depth ((entry node) (depth i64) (handlers i64)) unit
+  (require (and (>= handlers 0) (<= handlers 32)) "E_INIT: handler depth")
+  (if (= (size entry) 1)
+      (progn (push! entry (iv-num depth)) (push! entry (iv-num handlers)))
+    (require (and (= (pos (at entry 1)) depth) (= (pos (at entry 2)) handlers))
+             "E_INIT: inconsistent binding depth")))
+; A prototype can cross a branch. Match both the actual callee and
+; prototype identity at the call, after all arguments have been evaluated.
+(defun en-init-construct ((f node) (pool str) (op node) (values node)) str
+  (require (and (>= (size op) 4) (group? (at op 1)) (> (size (at op 1)) 0))
+           "E_INIT: malformed factory call")
+  (let* ((args (fold (i 2 (size op)) (xs (node ""))
+                 (add xs (at values (em-init-number (at op i) (size values))))))
+         (parts (node "")) (callee (em-ref f "make-closure")))
+    (each (at op 1) (lambda ((pair node)) unit
+      (require (and (group? pair) (= (size pair) 2)) "E_INIT: factory slots")
+      (let* ((src (em-init-number (at pair 0) 65536))
+             (dst (em-init-number (at pair 1) 131072))
+             (proto (cat4 "lp_aref(" pool ",FIX(" (cat (decimal src) "))")))
+             (fn (cat4 "lp_aref(" pool ",FIX(" (cat (decimal dst) "))")))
+             (actuals (fold (i 2 (size args)) (xs (one "" (node fn))) (add xs (at args i)))))
+        (require (> dst src) "E_INIT: overlapping factory slots")
+        (put parts (cat4 "(" (get args 0) "==" (cat callee "&&")))
+        (put parts (cat4 (get args 1) "==" proto ")?"))
+        (put parts (cat4 "FN(" (decimal (size actuals)) "," (cat (join actuals ",") "):"))))))
+    (put parts (cat4 "FN(" (decimal (size args)) "," (cat (join args ",") ")")))
+    (em-save f (join parts ""))))
+
+; Each operation names only earlier values. Route pool loads through the
+; checked vector access used by ordinary native Elisp and retain call order.
+(defun en-init-values ((f node) (pool str) (x node) (params node) (bound i64)) node
+  (let ((values (iv-num bound)) (builtins (en-init-builtins f)) (end (- (size x) 1)))
+    (fold (i 2 end) (k 0)
+      (let* ((op (at x i)) (name (head op)) (args (node "")) (builtin (named-lookup builtins name)))
+        (cond
+          ((= name "instantiate") (put values (en-init-construct f pool op values)))
+          ((iv-arity op "pool" 1)
+           (put values (em-save f (cat4 "lp_aref(" pool ",FIX("
+                        (cat (decimal (em-init-number (at op 1) 65536)) "))")))))
+          ((iv-arity op "bind" 2)
+           (let ((sym (get values (em-init-number (at op 1) (size values))))
+                 (value (get values (em-init-number (at op 2) (size values)))))
+             (em-line f (cat4 "R(12,void(*)(V,V))(" sym "," (cat value ");")))
+             (em-advance values 1) (put values "NIL")))
+          ((iv-arity op "save-restriction" 0)
+           (em-line f "R(5,void(*)(void))();") (em-advance values 1) (put values "NIL"))
+          ((iv-arity op "save-position" 0)
+           (em-line f "R(3,void(*)(void))();") (em-advance values 1) (put values "NIL"))
+          ((iv-arity op "save-buffer" 0)
+           (em-line f "R(9,void(*)(void))();") (em-advance values 1) (put values "NIL"))
+          ((iv-arity op "protect" 1)
+           (let ((cleanup (get values (em-init-number (at op 1) (size values)))))
+             (em-line f (cat3 "R(11,void(*)(V))(" cleanup ");"))
+             (em-advance values 1) (put values "NIL")))
+          ((iv-arity op "unbind" 1)
+           (let ((n (em-init-number (at op 1) 65536)))
+             (require (<= n (pos values)) "E_INIT: unbind outside initializer")
+             (em-line f (cat3 "UNBIND(" (decimal n) ");"))
+             (move values (- (pos values) n)) (put values "NIL")))
+          ((iv-arity op "param" 1)
+           (put values (em-save f (get params (em-init-number (at op 1) (size params))))))
+          (else
+            (require (or (and (= name "funcall") (> (size op) 1))
+                         (and (found builtin) (= (size op) (+ 1 (pos (at builtin 2)))))
+                         (= name "insert") (= name "concat") (= name "list")) "E_INIT: invalid operation")
+            (fold (j 1 (size op)) (z 0)
+              (put args (get values (em-init-number (at op j) (size values)))) 0)
+            (put values (em-call f (if (= name "negate") "-" name) args))))
+        0))
+    values))
+(defun en-init ((f node) (env node) (x node)) str
+  (require (and (>= (size x) 4) (= (get x 1) "lp-pool")
+                (found (lookup env "lp-pool"))) "E_INIT: missing pool")
+  (let* ((pool (em-atom f env "lp-pool"))
+         (values (en-init-values f pool x (node "") 0))
+         (outcome (at x (- (size x) 1))))
+    (require (= (pos values) 0) "E_INIT: unbalanced binding")
+    (require (iv-arity outcome "result" 1) "E_INIT: expected result")
+    (get values (em-init-number (at outcome 1) (size values)))))
+
+(defun en-init-transfer ((f node) (blocks node) (params node) (values node)
+                         (edge node) (offset i64) (handlers i64)) str
+  (require (and (= (head edge) "jump") (>= (size edge) 2)) "E_INIT: missing jump")
+  (let* ((id (em-init-number (at edge 1) 65536)) (dest (lookup blocks (decimal id))))
+    (require (and (found dest) (= (size edge) (+ 2 (pos (at dest 0)))))
+             "E_INIT: incorrect jump arguments")
+    (en-init-depth dest (pos values) handlers)
+    ; All sources are snapshots. A permutation on a back edge cannot
+    ; clobber a value that a later parameter still needs.
+    (fold (i 2 (size edge)) (k 0)
+      (em-set f (get params (- i 2)) (get values (em-init-number (at edge i) (size values)))) 0)
+    (when (<= id offset) (em-line f "if((++ticks&255)==0)POLL();"))
+    (decimal id)))
+(defun en-init-jump ((f node) (prefix str) (blocks node) (params node) (values node)
+                     (edge node) (offset i64)) unit
+  (let ((target (en-init-transfer f blocks params values edge offset (pos blocks))))
+    (em-line f (cat4 "goto " prefix target ";"))))
+
+; A protected invocation has its own temporaries and a separate tuple for
+; transferred parameters. An error can therefore restore the caller's SSA
+; values even when the protected code has taken several branches.
+(defun en-init-try ((f node) (prefix str) (blocks node) (params node) (values node)
+                    (edge node) (id i64)) unit
+  (let* ((idx (em-init-number (at edge 1) (size values))) (test (get values idx))
+         (nested (node "")) (width (decimal (+ 2 (size params)))))
+    (em-line f (cat3 "{V child[" width "]={NIL,ctx[1]};"))
+    (fold (i 0 (size params)) (k 0)
+      (put nested (cat3 "child[" (decimal (+ i 2)) "]")) 0)
+    (let ((dest (en-init-transfer f blocks nested values (at edge 2) id (+ 1 (pos blocks)))))
+      (em-line f (cat3 "child[0]=FIX(" dest ");")))
+    (if (= (head edge) "try-tag")
+        (em-line f (cat4 "V passed[2]={(V)child,NIL};V err=internal_catch(" test
+                         (cat3 "," prefix "catcher,") "(V)passed);if(!passed[1])child[0]=NIL;"))
+      (em-line f (cat4 "V err=internal_condition_case_n(" prefix "run,"
+                  (cat4 width ",child," test (cat3 "," prefix "error);")))))
+    (em-line f "if(!child[0]){")
+    (set-at! values idx (node "err"))
+    (en-init-jump f prefix blocks params values (at edge 3) id)
+    (em-line f "}")
+    (fold (i 0 (size params)) (k 0) (em-set f (get params i) (get nested i)) 0)
+    (em-line f (cat3 "ctx[0]=child[0];goto " prefix "dispatch;}"))))
+(defun en-init-callback ((f node) (prefix str) (blocks node) (dst str)) unit
+  (let ((out (at (at f 9) 1)) (lines (node "")))
+    (put lines (cat3 "static V " prefix "run(I,V*);"))
+    (put lines (cat4 "static V " prefix "catcher(V p){V*state=(V*)p;V val="
+                (cat prefix "run(0,(V*)state[0]);state[1]=TRUE;return val;}")))
+    (put lines (cat3 "static V " prefix "error(V e,I n,V*ctx){ctx[0]=NIL;return e;}"))
+    (put lines (cat3 "static V " prefix "run(I n,V*ctx){unsigned ticks=0;"))
+    (put lines (cat3 "V v[" (decimal (+ 1 (dt-max (pos f) (pos (at f 13))))) "];"))
+    (put lines (cat prefix "dispatch: switch(INT(ctx[0])){"))
+    (each blocks (lambda ((b node)) unit
+      (put lines (cat4 "case " (tag b) ":goto " (cat3 prefix (tag b) ";")))))
+    (put lines "default:__builtin_trap();}")
+    (put lines (join (at f 0) "\n"))
+    (put lines (cat3 "return " dst ";}"))
+    (put out (join lines "\n"))))
+
+(defun en-init-flow ((f node) (env node) (x node)) str
+  (require (and (>= (size x) 3) (= (get x 1) "lp-pool")
+                (found (lookup env "lp-pool"))) "E_INIT: missing flow pool")
+  (let* ((pool (em-atom f env "lp-pool")) (blocks (node "0")) (params (node ""))
+         (dst (em-slot f)) (outer (at f 0)) (protected (or (dt-uses x "try") (dt-uses x "try-tag") (dt-uses x "end-try")))
+         (initial (node ""))
+         (prefix (cat4 "lp_init_" (get f 8) "_" (cat (en-position f) "_"))))
+    (fold (i 2 (size x)) (k 0)
+      (let ((b (at x i)))
+        (require (and (group? b) (>= (size b) 3)) "E_INIT: malformed block")
+        (let ((id (decimal (em-init-number (at b 0) 65536))) (n (em-init-number (at b 1) 4001)))
+          (require (and (not (found (lookup blocks id))) (or (> i 2) (and (= id "0") (<= n 128))))
+                   "E_INIT: invalid block entry")
+          (push! blocks (one id (iv-num n)))
+          (while (< (size params) n)
+            (put params (if protected (cat3 "ctx[" (decimal (+ 2 (size params))) "]") (em-slot f))))) 0))
+    (fold (i 0 (pos (at (lookup blocks "0") 0))) (k 0)
+      (let ((name (cat "lp-arg-" (decimal i))))
+        (require (found (lookup env name)) "E_INIT: missing closure argument")
+        (put initial (em-atom f env name))
+        (unless protected (em-set f (get params i) (get initial i))) 0))
+    (when protected (set-at! f 0 (node "")))
+    (en-init-depth (lookup blocks "0") 0 0)
+    (fold (i 2 (size x)) (k 0)
+      (let* ((b (at x i)) (id (pos (at b 0))) (entry (lookup blocks (decimal id))) (arity0 (pos (at b 1)))
+             (live (fold (j 0 arity0) (args (node "")) (add args (at params j))))
+             (mark (pos f)) (edge (at b (- (size b) 1))))
+        (em-line f (cat3 prefix (decimal id) ":;"))
+        (require (= (size entry) 3) "E_INIT: unreachable block")
+        (move blocks (pos (at entry 2)))
+        (let ((values (en-init-values f (if protected "ctx[1]" pool) b live (pos (at entry 1)))))
+          (cond
+            ((or (iv-arity edge "try" 3) (iv-arity edge "try-tag" 3))
+             (en-init-try f prefix blocks params values edge id))
+            ((iv-arity edge "end-try" 1)
+             (let ((dest (en-init-transfer f blocks params values (at edge 1) id (- (pos blocks) 1))))
+               (em-line f (cat3 "ctx[0]=FIX(" dest ");return NIL;"))))
+            ((iv-arity edge "result" 1)
+             (require (and (= (pos blocks) 0) (= (pos values) 0)) "E_INIT: unbalanced binding")
+             (em-set f dst (get values (em-init-number (at edge 1) (size values))))
+             (em-line f (cat3 "goto " prefix "end;")))
+            ((and (= (head edge) "switch") (> (size edge) 4))
+             (let* ((key (get values (em-init-number (at edge 1) (size values))))
+                    (table (get values (em-init-number (at edge 2) (size values))))
+                    (target (em-two f "gethash" key table)))
+               (fold (j 4 (size edge)) (z 0)
+                 (let ((dest (at edge j)))
+                   (require (> (size dest) 1) "E_INIT: missing switch destination")
+                   (em-line f (cat4 "if(" target "==FIX(" (cat (decimal (em-init-number (at dest 1) 65536)) ")){")))
+                   (en-init-jump f prefix blocks params values dest id)
+                   (em-line f "}") 0))
+               (en-init-jump f prefix blocks params values (at edge 3) id)))
+            ((or (iv-arity edge "if-nil" 3) (iv-arity edge "if-true" 3))
+             (em-line f (cat4 (if (= (head edge) "if-nil") "if(!TRUTH(" "if(TRUTH(")
+                              (get values (em-init-number (at edge 1) (size values))) ")){" ""))
+             (en-init-jump f prefix blocks params values (at edge 2) id)
+             (em-line f "}else{")
+             (en-init-jump f prefix blocks params values (at edge 3) id)
+             (em-line f "}"))
+            (else (en-init-jump f prefix blocks params values edge id))))
+        (en-reclaim f mark) 0))
+    (em-line f (cat prefix "end:;"))
+    (when protected
+      (en-init-callback f prefix blocks dst)
+      (set-at! f 0 outer)
+      (let ((width (decimal (+ 2 (size params)))))
+        (em-set f dst (cat4 prefix "run(" width (cat4 ",(V[" width "]){FIX(0)," (cat4 pool (if (> (size initial) 0) "," "") (join initial ",") "})"))))))
+    dst))
+
 (defun en-unit ((s str) (strict bool) (stats node) (abi node) (dirs node)) str
-  (let* ((u (en-context)) (forms (em-forms s)) (count (node "0")) (native (node "0"))
-         (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs s)) (lex (em-lexical s)))
+  (let* ((u (en-context)) (forms (em-input-forms s)) (source (tag forms))
+         (count (node "0")) (native (node "0"))
+         (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs source)) (lex (em-lexical source)))
+    (when (and strict (= pairs ""))
+      (set-tag! (at u 12) "symbols") (set-at! u 13 (name-table 256)))
     (when (= (arg 0) "eln-preload")
       (fold (i 3 (argc)) (k 0)
         (when (begins (arg i) "--inline=")
@@ -677,18 +985,34 @@ static int lp_preloaded(V sym,V unit_file){
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
     (put stats (decimal (- (- (pos count) (pos defs)) (pos other)))) (put stats (tag other))
-    (if (or (en-check-mode) (= (arg 0) "report-eln")) "" (en-finish u abi))))
+    (if (or (and (en-check-mode) (= (tag abi) "")) (= (arg 0) "report-eln"))
+        "" (en-finish u abi))))
 ; Perform the same strict lowering as a captured unit, without loading
 ; the target, invoking clang or publishing any executable code.
-(defun en-check-main () unit
-  (require (or (= (argc) 2) (and (= (argc) 3) (begins (arg 2) "--inline=")))
-           "usage: check-library|check-preload FILE.el [--inline=FILE]")
+(defun en-check-file ((file str) (opt str) (abi node)) unit
   (let ((stats (node "")) (deps (node "")))
-    (when (= (argc) 3) (put deps (arg 2)))
-    (en-unit (read-file (arg 1)) true stats (node "") deps)
-    (require (and (> (pos (at stats 0)) 0) (= (get stats 3) "0") (= (get stats 4) "0"))
-             "E_ELN: incomplete captured unit")
-    (print (cat "checked\t" (get stats 0)))))
+    (unless (= opt "-")
+      (require (begins opt "--inline=") "E_ELN: invalid inline file")
+      (put deps opt))
+    (let ((code (en-unit (read-file file) true stats abi deps)))
+      (require (and (> (pos (at stats 0)) 0) (= (get stats 3) "0") (= (get stats 4) "0"))
+               "E_ELN: incomplete captured unit")
+      (if (= (tag abi) "")
+          (print (cat "checked\t" (get stats 0)))
+        (progn
+          (print (cat4 "checked\t" (get stats 0) "\t" (decimal (bytes code))))
+          (write code))))))
+(defun en-check-main () unit
+  (if (and (>= (argc) 4) (or (= (arg 1) "--batch") (= (arg 1) "--emit-batch")))
+      (let ((abi (if (= (arg 1) "--emit-batch") (en-layout (read-file "-")) (node ""))))
+        (require (and (<= (argc) 130) (= (rem (argc) 2) 0)) "E_ELN: invalid check batch")
+        (fold (i 1 (/ (argc) 2)) (k 0)
+          (en-check-file (arg (* 2 i)) (arg (+ 1 (* 2 i))) abi) 0)
+        (progn0))
+    (progn
+      (require (or (= (argc) 2) (= (argc) 3))
+               "usage: check-library|check-preload FILE.el [--inline=FILE]")
+      (en-check-file (arg 1) (if (= (argc) 3) (arg 2) "-") (node "")))))
 (defun en-main () unit
   (require (and (>= (argc) 2) (or (= (arg 0) "report-eln") (= (arg 0) "emit-eln") (>= (argc) 3)))
            "usage: lispect-emacs eln|eln-strict FILE.el OUT.eln [--emacs=EXECUTABLE] [--deps=DIR]")
@@ -696,27 +1020,39 @@ static int lp_preloaded(V sym,V unit_file){
          (dirs (node "")) (stats (node "")))
     (fold (i (if (or report emit) 2 3) (argc)) (n 0)
       (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
-    (let* ((abi (if report (node "") (en-abi-profile (en-probe (en-target)))))
+    (let* ((abi (if report (node "") (en-layout (en-probe (en-target)))))
            (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-captured-mode)) stats abi dirs)))
       (if emit (write code)
         (progn (unless report (en-compile (arg 1) (arg 2) code
                                 (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3")))
                (print (cat3 (arg 1) "\t" (join stats "\t"))))))))
 
-; Probe one target per bounded batch. Each call owns a fresh syntax tree,
-; relocation pool and output buffer. No unit data survives the call.
-(defun en-batch-file ((abi node) (src str) (out str) (dir str)) unit
-  (let* ((stats (node "")) (code (en-unit (read-file src) (en-captured-mode) stats abi (one "" (node dir)))))
+; Only immutable sibling names and the ABI are shared between units.
+(defun en-index-directory ((dirs node) (rows node) (path str)) node
+  (let ((known (lookup dirs path)))
+    (if (found known) known
+      (let ((i (size dirs)))
+        (require (and (/= path "") (< i (size rows)) (group? (at rows i)))
+                 "E_ELN: missing dependency index")
+        (let ((dir (one path (name-index (at rows i)))))
+          (push! dirs dir) (at dirs i))))))
+(defun en-batch-file ((abi node) (src str) (out str) (dir node)) unit
+  (let* ((stats (node "")) (code (en-unit (read-file src) (en-captured-mode) stats abi (one "" dir))))
     (en-compile src out code (if (en-captured-mode) "-O2" "-O0"))
     (print (cat3 src "\t" (join stats "\t")))))
 (defun en-batch-files () unit
   (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))
            "usage: eln-batch EMACS (FILE.el OUT.eln DEPDIR)... (1-32 units)")
-  (let ((abi (en-abi-profile (en-probe (arg 1)))))
+  (let* ((indexed (and (= (arg 0) "eln-batch") (= (arg 1) "--indexed-stdin")))
+         (packet (if indexed (read-file "-") ""))
+         (end (scan packet 0 true))
+         (abi (en-layout (if indexed (slice packet 0 end) (en-probe (arg 1)))))
+         (rows (read-all (slice packet end (bytes packet)))) (dirs (node "")))
     (fold (i 0 (/ (- (argc) 2) 3)) (n 0)
-      (let ((j (+ 2 (* i 3))))
-        (en-batch-file abi (arg j) (arg (+ j 1)) (arg (+ j 2))) 0))
-    (progn0)))
+      (let* ((j (+ 2 (* i 3))) (path (arg (+ j 2))))
+        (en-batch-file abi (arg j) (arg (+ j 1))
+                       (if indexed (en-index-directory dirs rows path) (node path))) 0))
+    (require (= (size dirs) (size rows)) "E_ELN: unexpected dependency index")))
 
 ; Guarded scalar regions: use the standalone dialect interval inference with
 ; an explicit entry range. No allocation, calls, or effects enter a region.
@@ -771,14 +1107,16 @@ static int lp_preloaded(V sym,V unit_file){
               (fold (i 1 (- (bytes s) 1)) (ok true)
                 (and ok (>= (byte-at s i) 32) (< (byte-at s i) 127) (/= (byte-at s i) 92)))))))
 (defun en-prefix ((f node) (env node) (x node)) str
-  (let* ((sub (at x 1)) (v (em-expr f env (at sub 1))) (s (get x 2)) (n (decimal (- (bytes s) 2)))
-         (constant (em-string (slice s 1 (- (bytes s) 1)))) (dst (em-slot f)))
-    (em-line f (cat4 "if(ISSTR(" v (cat3 ")&&BASE(" v ")[0]>=") (cat n "){")))
-    (em-set f dst (cat4 "BOOL(!__builtin_memcmp((void*)BASE(" v ")[3],"
-                     (cat4 constant "," n "))")))
+  (let* ((sub (at x 1)) (v (em-save f (em-expr f env (at sub 1)))) (s (get x 2))
+         (n (decimal (- (bytes s) 2))) (constant (em-ref f s)) (dst (em-slot f)))
+    ; compare-strings clamps the end, whereas substring must signal on a
+    ; short input. Preserve that distinction and compare by character.
+    (em-line f (cat4 "if(ISSTR(" v (cat3 ")&&INT(F1(1257," v "))>=") (cat n "){")))
+    (em-set f dst (cat4 "BOOL(R(1248,V(*)(V,V,V,V,V,V,V))(" v ",FIX(0),FIX("
+                        (cat4 n ")," constant ",FIX(0),NIL,NIL)==TRUE)")))
     (em-line f "}else{")
     (let ((piece (em-save f (cat4 "F3(1232," v ",FIX(0),FIX(" (cat n "))")))))
-      (em-set f dst (em-two f (head x) piece (em-ref f s))))
+      (em-set f dst (em-two f (head x) piece constant)))
     (em-line f "}") dst))
 
 ; Discover generic functions whose sole default method forwards its
@@ -796,11 +1134,12 @@ static int lp_preloaded(V sym,V unit_file){
           (move u (+ 3 (pos u)))
           (en-start u (cat4 "lp_cache(" sym (cat3 "," (en-read u "cl--generic") ",") (cat j ");"))))))))
 (defun en-dispatch ((f node) (fn node) (op str) (args node) (slow str)) str
-  (let* ((a (get args 0)) (name (get fn 0)) (j (get fn 1))
+  (let* ((a (get args 0)) (name (get fn 0)) (j (pos (at fn 1)))
+         (cache (cat4 (en-constant j) "," (en-constant (+ j 1)) (cat "," (en-constant (+ j 2)))))
          (fast (if (= name "length") (cat3 "lp_length(" a ")")
                  (cat4 (if (= name "elt") "lp_elt(" "lp_aref(") a "," (cat (get args 1) ")")))))
     (cat4 (cat4 "ISVEC(" a ")&&lp_current(" (em-ref f op))
-          (cat3 "," j ")?") fast (cat ":" slow))))
+          (cat3 "," cache ")?") fast (cat ":" slow))))
 
 ; A single condition clause maps directly to the runtime's protected call.
 ; Shared slots allow assignments made before a signal to survive unwinding.
@@ -817,7 +1156,7 @@ static int lp_preloaded(V sym,V unit_file){
     (when (and handler (/= (get x 1) "nil")) (em-bind f inner (get x 1) "err"))
     (let* ((value (if handler (em-seq f inner (at x 3) 1) (em-expr f inner (at x 2))))
            (header (cat4 "static V " id (if handler "(V err," "(") "I n,V*ctx){"))
-           (vars (cat3 "unsigned ticks=0; V*v=(V*)ctx[0],*a=(V*)ctx[1],*k=POOL+" (get f 10) ";")))
+           (vars "unsigned ticks=0; V*v=(V*)ctx[0],*a=(V*)ctx[1];"))
       (put (at (at f 9) 1) (cat4 header vars (join (at f 0) "\n") (cat3 "return " value ";}"))))
     (set-at! f 0 outer)))
 (defun en-condition ((f node) (env node) (x node)) str
@@ -878,7 +1217,7 @@ static int lp_preloaded(V sym,V unit_file){
     (let* ((sym (em-ref f name)) (entry (lookup (at f 1) name))
            (flag (cond ((or dynamic (en-special f name)) "1")
                        ((en-captured-mode) "0")
-                       (else (cat3 "dynamic_slot[" (decimal (+ (integer (get f 10)) (pos (at entry 0)))) "]"))))
+                       (else (cat3 "dynamic_slot[" (en-flag-index f (get entry 0)) "]"))))
            (local (em-slot f)))
       (unless (or (en-special f name) (en-captured-mode)) (put entry "dynamic"))
       (em-line f (cat4 "if(" flag "){R(12,void(*)(V,V))(" (cat4 sym "," value ");")))
@@ -937,9 +1276,9 @@ static int lp_preloaded(V sym,V unit_file){
                    (let ((b (byte-at name i))) (and ok (or (= b 45) (= b 95) (and (>= b 97) (<= b 122))
                                                          (and (>= b 48) (<= b 57)))))))
         (each dirs (lambda ((dir node)) unit
-          (let* ((file (cat4 (tag dir) "/" name ".el"))
-                 (r (run-process (two "/bin/test" (node "-f") (node file)) "")))
-            (when (= (tag r) "0")
+          (let ((file (cat4 (tag dir) "/" name ".el")))
+            (when (if (> (size dir) 0) (found (named-lookup (at dir 0) name))
+                    (= (tag (run-process (two "/bin/test" (node "-f") (node file)) "")) "0"))
               (each (em-forms (read-file file)) (lambda ((e node)) unit
                 (en-template-def u (at e 0)) (en-struct u (at e 0))))))))))))
 (defun en-substitution ((args node) (expr node)) node
@@ -1118,7 +1457,9 @@ static int lp_preloaded(V sym,V unit_file){
         (when (and (found pattern) (found bound) (/= (tag counter) (tag pattern)) (/= (tag counter) (tag bound)))
           (let ((r (get pattern 0)) (end (get bound 0)) (dst (get counter 0)))
             (em-line f (cat4 "if(" (en-ordinary pattern) "&&" (en-ordinary bound)))
-            (em-line f (cat4 "&&ISINT(" end ")&&lp_positive(" (cat r ")")))
+            (em-line f (cat4 "&&ISINT(" end ")&&lp_positive(" (cat r ",")))
+            (em-line f (cat4 (em-ref f (dialect-literal "\\")) "," (em-ref f "\"*\"")
+                        (cat3 "," (em-ref f "\"?\"") ")")))
             (em-line f (cat4 "&&!F1(1342," (em-ref f "inhibit-changing-match-data")
                             ")&&!F1(1342," (cat (em-ref f "search-spaces-regexp") ")){")))
             (em-line f (cat4 "while((I)F0(766)<(I)" end "&&R(575,V(*)(V,V,V,V))(" r))
@@ -1127,7 +1468,8 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-batch-words ((f node) (counter node)) unit
   (let ((sym (em-ref f "forward-word-strictly")) (dst (get counter 0)))
     (em-line f (cat4 "if(F1(1342," (em-ref f "inhibit-field-text-motion") ")&&lp_preloaded("
-                     (cat4 sym "," (em-ref f "native-comp-unit-file") ")){")))
+                     (cat4 sym "," (em-ref f "native-comp-unit-file")
+                           (cat3 "," (em-ref f "\"/preloaded/subr-\"") ")){"))))
     (em-line f (cat3 "V original=F1(1357," sym ");"))
     ; Start small for short regions. After the first partial large step,
     ; rewind once and finish in small blocks, then the original scalar loop.
@@ -1233,7 +1575,7 @@ static int lp_preloaded(V sym,V unit_file){
            (count (and (= (tag rhs) "nil") (en-count-loop? f env x name))))
       (if (not (or pair count)) (en-locals f env x)
         (let* ((dst (em-slot f)) (id (em-entry (at f 1) name))
-               (slot (decimal (+ (integer (get f 10)) (integer id)))))
+               (slot (en-flag-index f id)))
           ; The fallback also registers the dynamic slot and primitive guards.
           (em-line f (cat3 "if(dynamic_slot[" slot "]){"))
           (em-set f dst (en-locals f env x))

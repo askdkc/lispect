@@ -2,6 +2,16 @@
 
 (defvar lispect--library-units (make-hash-table :test #'eql))
 (defvar lispect--loading nil)
+(defvar lispect--pending-units nil)
+(defvar lispect--inner-keys (make-hash-table :test #'eq))
+(defvar lispect--inner-functions (make-hash-table :test #'equal))
+(defvar lispect--preload-bindings nil)
+
+(defun lispect--p (index)
+  ;; A reload can follow fmakunbound or a user redefinition. Keep the
+  ;; actual native function rooted independently of its current symbol.
+  (let ((binding (aref lispect--preload-bindings index)))
+    (if (consp binding) (cons 'macro (cdr binding)) binding)))
 
 (defun lispect--collect (name fn)
   (unless (and lispect--loading (symbolp name) (native-comp-function-p fn))
@@ -11,19 +21,37 @@
 (defun lispect--fn (unit index)
   (let ((functions (gethash unit lispect--library-units)))
     (unless functions
+      (when (assq unit lispect--pending-units)
+        (error "Recursive Lispect unit load %s" unit))
       (let ((lispect--loading (list unit))
+            (lispect--pending-units (cons (list unit) lispect--pending-units))
             (load-history load-history))
         (load (expand-file-name
                (format "../Frameworks/native-lisp/%s/lispect/lib-%d.eln"
                        comp-native-version-dir unit)
                invocation-directory) nil t t)
         (setq functions (vconcat (nreverse (cdr lispect--loading))))
+        ;; A failed load must leave no callable closures or pinned subrs.
+        ;; Each nested load commits only its own registrations.
+        (unless (< -1 index (length functions))
+          (error "Missing Lispect slot %s in unit %s" index unit))
+        (dolist (entry (cdar lispect--pending-units))
+          (puthash (car entry) (cdr entry) lispect--inner-keys)
+          (puthash (cdr entry) (car entry) lispect--inner-functions))
         (puthash unit functions lispect--library-units)))
     (aref functions index)))
 
 (defun lispect--macro (unit index)
   ;; Create a fresh macro pair at the original defalias, including on reload.
   (cons 'macro (lispect--fn unit index)))
+
+;; Keep the call short enough to preserve absolute elc documentation offsets.
+;; Resolve the slot first so the initializer runs in the caller's load context.
+(defun lispect--i (unit index)
+  (funcall (lispect--fn unit index)))
+
+(defun lispect--b (unit index constants _depth)
+  (funcall (lispect--fn unit index) constants))
 
 ;; The byte optimizer needs the original instructions of defsubst even
 ;; for native functions. Only supply them for the exact installed subr.
@@ -76,15 +104,17 @@
 ;; Emacs serializes compiler state into source for a subprocess. Store
 ;; only the unit number, native entry name and captures in a closure,
 ;; since the printed representation of a subr cannot be read back.
-(defvar lispect--inner-keys (make-hash-table :test #'eq))
-(defvar lispect--inner-functions (make-hash-table :test #'equal))
-
 (defun lispect--collect-inner (fn)
   (unless (and (integerp (car lispect--loading)) (native-comp-function-p fn))
     (error "Invalid Lispect inner function"))
-  (let ((key (cons (car lispect--loading) (subr-name fn))))
-    (puthash fn key lispect--inner-keys)
-    (puthash key fn lispect--inner-functions)))
+  (let ((key (cons (car lispect--loading) (subr-name fn)))
+        (pending (car lispect--pending-units)))
+    (if (eq (car pending) (car key))
+        (setcdr pending (cons (cons fn key) (cdr pending)))
+      ;; Dump generation registers directly, without an on-demand load.
+      (progn
+        (puthash fn key lispect--inner-keys)
+        (puthash key fn lispect--inner-functions)))))
 
 (defun lispect--resolve-inner (key)
   (let ((fn (gethash key lispect--inner-functions)))
@@ -138,6 +168,15 @@
         (state (make-vector (1+ (length captures)) nil))
         (i 0) (index 0) (parameters args) env prefix positional tail)
     (unless key (error "Unregistered Lispect closure"))
+    ;; A six-slot initializer template carries the original doc reference
+    ;; and interactive specification, including optional mode names.
+    (when (eq mutable :lispect-command)
+      (let ((raw (cdr doc)))
+        (setq spec (if (vectorp raw)
+                       (cons 'interactive (cons (aref raw 0) (aref raw 1)))
+                     (list 'interactive raw))
+              doc (car doc)
+              mutable nil)))
     (aset state 0 key)
     (dolist (value captures)
       (let (name)

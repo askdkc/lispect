@@ -21,12 +21,19 @@ def remaining(build, jobs):
         if Path(name).is_absolute() or '..' in Path(name).parts or not name.endswith('.el'):
             raise ValueError(f"Invalid library path {name}")
         wanted.append((name, symbol))
-    files = sorted({name for name, _ in wanted})
+    output = build / 'remaining.tsv'
+    if not wanted:
+        KIT['PLAN']['save'](output, "")
+        print("0 files, 0 bytecode function and macro sites")
+        print(output)
+        return
     previous = KIT['capture_sites'](build)
     known = {(name, row[3]) for name, rows in previous.items() for row in rows}
+    files = sorted({name for name, symbol in wanted if (name, symbol) not in known})
+    providers = KIT['inline_providers'](previous)
+    lookup = KIT['inline_lookup'](build)
     preloaded = set((build / 'preloaded.txt').read_text().splitlines())
     env = KIT['build_environment'](build)
-    output = build / 'remaining.tsv'
     with tempfile.TemporaryDirectory(dir=build) as tmp:
         work = Path(tmp)
         sites = work / 'sites'
@@ -47,7 +54,7 @@ def remaining(build, jobs):
             result = subprocess.run([
                 build / 'core/bootstrap-emacs', '-Q', '--batch', '--eval',
                 '(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 org--inhibit-version-check t)',
-                '-l', ROOT / 'emacs/library-capture.el', '-l', ROOT / 'tools/emacs-remaining.el',
+                '-l', KIT['hook_source'](build, 'library-capture.el'), '-l', ROOT / 'tools/emacs-remaining.el',
                 '-f', 'batch-byte-compile', *paths], cwd=work, capture_output=True,
                 env=dict(env, LISPECT_SITES=str(sites / f'{i}.tsv')))
             if result.returncode:
@@ -88,7 +95,7 @@ def remaining(build, jobs):
                 mode, helper = 'check-preload', build / 'inline.el'
             else:
                 mode, helper = 'check-library', src.with_suffix('.inline')
-                helpers = KIT['library_inlines'](build, previous, name, forms, raw)
+                helpers = KIT['library_inlines'](lookup, providers, name, forms, raw, KIT['inline_imports'](build, name))
                 helper.write_text('\n'.join(helpers) + '\n')
             proc = subprocess.run([KIT['BIN'] / 'lispect-emacs', mode, src,
                                    '--inline=' + str(helper)], capture_output=True, text=True)

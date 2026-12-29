@@ -55,6 +55,9 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
                 (core / "Standard.app/Contents/MacOS").mkdir(parents=True)
                 (core / "Standard.app/Contents/MacOS/Emacs").touch()
                 (core / "build.log").write_text("core log")
+                (core / "src/src").mkdir(parents=True)
+                for name in ("config.h", "emacs-module.h"):
+                    (core / "src/src" / name).write_text(name)
             elif step == "export":
                 assert args[:3] == (TOOL, "emacs", "export")
                 assert (args[3] / "Standard.app").is_dir()
@@ -76,7 +79,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
 
         with patch.dict(build.__globals__, run=run):
             try:
-                build(source, work, dest, 7)
+                build(source, work, dest, 7, compare=True)
             except subprocess.CalledProcessError:
                 assert failure and calls == stages[:stages.index(failure) + 1]
             else:
@@ -84,6 +87,8 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         assert not list(work.glob("reference-*")) and not list(work.glob("import-*"))
         if "core" in calls:
             assert (work / "logs/build.log").read_text() == "core log"
+            for name in ("config.h", "emacs-module.h"):
+                assert (work / "logs/module-headers" / name).read_text() == name
     # The same source checkout must resume without another import. Exercise
     # two successive failures, with the original reference kept for audit.
     work = root / "resume"
@@ -120,7 +125,7 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
     with patch.dict(build.__globals__, run=resume_run):
         for retry in (False, True):
             try:
-                build(source, work, dest, 7, resume=retry)
+                build(source, work, dest, 7, resume=retry, compare=not retry)
             except subprocess.CalledProcessError:
                 assert (work / "logs/Standard.app/Contents/MacOS/Emacs").is_file()
             else:

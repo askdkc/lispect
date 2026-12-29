@@ -1,0 +1,164 @@
+"""Exercise the standalone project entry point from a checkout or release."""
+from contextlib import redirect_stdout, redirect_stderr
+from io import BytesIO, StringIO
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import sys
+from types import SimpleNamespace
+from unittest.mock import patch
+
+
+def readonly(event, args):
+    if event == "open" and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
+        raise AssertionError(event)
+    if event in {"subprocess.Popen", "os.system", "os.mkdir", "os.rename", "os.remove", "os.rmdir"}:
+        raise AssertionError(event)
+
+
+sys.addaudithook(readonly)
+root = Path(__file__).resolve().parents[1]
+driver = runpy.run_path(str(root / "tools/emacs-compile.py"))
+kit = runpy.run_path(str(root / "tools/emacs-kit.py"))
+
+
+def distribution_inputs():
+    # Check the actual extracted files before switching to the synthetic
+    # project below. Include tools first needed during the final app audit.
+    make = (root / "Makefile").read_text()
+    paths = {"Makefile", "tools/lispect", "bench/emacs/core/source.sha256", "emacs/mark-abi.lisp",
+             "tests/emacs-unit-path.el", "tools/emacs-inventory.el", "tools/emacs-unit.py"}
+    for tool in ("core", "unit", "emacs"):
+        rule = re.search(rf"^\$\(ARM_OUT\)/lispect-{tool}: (.+)$", make, re.M)
+        assert rule, tool
+        deps = rule[1].replace("$(SOURCE)", "compiler/lispect.lisp").split()
+        assert deps[0] == "$(ARM_OUT)/lispect" and all("$" not in item for item in deps[1:])
+        paths.update(deps[1:])
+    paths.update("emacs/" + name + ".lisp" for name in (*kit["PORT_SOURCES"], *kit["HEAP_SOURCES"]))
+    paths.update("emacs/" + name + ".el" for name in kit["HOOKS"])
+    paths.update("tools/emacs-" + name + ".py" for name in (
+        "compile", "import", "install", "kit", "plan", "rebuild", "tree"))
+    for script in ("tools/emacs-compile.py", "tools/emacs-kit.py", "tools/emacs-install.py", "tests/emacs-kit.py"):
+        paths.update(re.findall(r'''ROOT / ['"]((?:tools|tests)/emacs-[\w.-]+)['"]''',
+                                (root / script).read_text()))
+    if make.startswith("LISPECT_PREBUILT := lispect\n"):
+        paths.add("lispect")
+        driver["plan_compiler"]()
+    else:
+        paths.add("tools/emacs-kernel.py")
+    return paths
+
+
+required = distribution_inputs()
+missing = [name for name in sorted(required) if not (root / name).is_file() or not (root / name).stat().st_size]
+assert not missing, missing
+hashed = set(driver["compiler_inputs"]())
+untracked = {name for name in required if not ({root / name, *(root / name).parents} & hashed)}
+assert not untracked, untracked
+assert not {root / "compiler", root / "compiler/sbcl", root / "bench/emacs"} & hashed
+assert os.access(root / "tools/lispect", os.X_OK)
+assert "emacs-compile.py" in (root / "tools/lispect").read_text()
+runpy.run_path(str(root / "tools/emacs-import.py"))
+runpy.run_path(str(root / "tests/emacs-kit.py"))
+print(f"Verified {len(required)} direct compilation, runtime and audit inputs")
+
+project = Path("/virtual/source-project")
+files = {}
+config = dict(format=kit["FORMAT"], native=kit["NATIVE_FORMAT"], runtime=kit["RUNTIME_FORMAT"], elisp="lispect-elisp-1", link=[])
+files[project / "kit.json"] = json.dumps(config).encode()
+for name in (*kit["PORT_SOURCES"], "memory", "emacs"):
+    files[project / "runtime" / (name + ".lisp")] = b"; native"
+for name in kit["HOOKS"]:
+    files[project / "runtime/hooks" / (name + ".lisp")] = kit["PLAN"]["HEADER"]
+for name in ("core.lisp", "primitives.lisp", "posix.lisp", "Contents/Info.plist", "Contents/PkgInfo",
+             "Contents/MacOS/libexec/rcs2log", "Contents/Resources/etc/DOC",
+             "Contents/Resources/info/dir", "Contents/Resources/info/emacs.info.gz"):
+    files[project / name] = b"fixture"
+for group, units in (("core", ["alloc", "emacs", "eval", "pdumper"]), ("gnu", ["fingerprint"]),
+                     ("helpers", [*kit["PROGRAMS"], "pop"])):
+    files[project / group / "objects.txt"] = "".join(n + ".o\n" for n in units).encode()
+    for name in units:
+        files[project / group / (name + ".lisp")] = kit["NATIVE_HEADER"]
+modules = ["loadup", "subr", "simple", "replace", "emacs-lisp/macroexp", "emacs-lisp/bytecomp",
+           "emacs-lisp/cconv", "emacs-lisp/byte-opt"]
+files[project / "elisp.txt"] = "".join(f"lisp/{n}.el\n" for n in modules).encode()
+files[project / "bytecode.txt"] = "".join(f"{n}.el\n" for n in modules[1:]).encode()
+for name in modules:
+    files[project / "elisp/lisp" / (name + ".lisp")] = kit["PLAN"]["HEADER"]
+
+
+def plan(*extra):
+    with redirect_stdout(StringIO()) as output, redirect_stderr(StringIO()) as errors:
+        try:
+            driver["main"]([str(project), "--work", "/virtual/work", *extra])
+        except SystemExit as exc:
+            assert exc.code == 2
+            return errors.getvalue()
+    return output.getvalue()
+
+
+def scan(folder, pattern):
+    scans.append(folder)
+    return [q for q in files if folder in q.parents and q.match(pattern)]
+
+
+scans = []
+with patch("runpy.run_path", return_value=kit), patch.object(Path, "resolve", lambda p, **kw: p), \
+     patch.object(Path, "is_file", lambda p: p in files), patch.object(Path, "is_symlink", return_value=False), \
+     patch.object(Path, "exists", lambda p: p in files), patch.object(Path, "rglob", scan), \
+     patch.object(Path, "read_text", lambda p: files[p].decode()), \
+     patch.object(Path, "stat", lambda p: SimpleNamespace(st_size=len(files[p]))), \
+     patch.object(Path, "open", lambda p, *a: BytesIO(files[p])):
+    good = plan("--plan")
+    assert "Plan only" in good and "8 Lispect modules" in good and "project-local" in good, good
+    assert scans.count(project) == 1
+    for name in ("core/alloc.lisp", "posix.lisp", "helpers/make-docfile.lisp",
+                 "Contents/Resources/etc/DOC", "Contents/Resources/info/dir"):
+        removed = files.pop(project / name)
+        for extra in (["--plan"], []):
+            assert name in plan(*extra), name
+        files[project / name] = removed
+    for name, content, reason in (
+        ("core/emacs.lisp", b'(linkage "")', "Missing native module header"),
+        ("kit.json", json.dumps(dict(config, native="unknown")).encode(), "Unknown native module format"),
+        ("core/source.m", b"raw", "unexpected build input"),
+        ("core/binary.o", b"object", "unexpected build input"),
+        ("elisp/lisp/simple.lisp", b"bad", "module header"),
+        ("Contents/Resources/lisp/extra.el", b"raw", "Mixed raw"),
+        ("helpers/objects.txt", b"hexl.o\n", "manifest entries"),
+        ("kit.json", json.dumps(dict(config, link="invalid")).encode(), "linker settings"),
+    ):
+        old = files.get(project / name)
+        files[project / name] = content
+        assert reason in plan("--plan"), name
+        if old is None:
+            del files[project / name]
+        else:
+            files[project / name] = old
+    # A module and its objects.txt row can disappear together. A second
+    # inventory from the configured checkout must still detect that loss.
+    sources = {"ports": dict(kit["PORT_INPUTS"])}
+    files[project / "core/objects.txt"] += b"nsterm.o\n"
+    for group in ("core", "gnu", "helpers"):
+        directory = project / group
+        sources[group] = []
+        for name in files[directory / "objects.txt"].decode().splitlines():
+            original = name[:-2] + (".m" if name == "nsterm.o" else ".c")
+            sources[group].append([name, original])
+            files[directory / Path(name).with_suffix(".lisp")] = (
+                kit["NATIVE_HEADER"] + f'(comment "source")\n(source-file "{original}")\n'.encode())
+    files[project / "kit.json"] = json.dumps(dict(config, native_sources=sources)).encode()
+    assert "13 C, 1 Objective-C, 4 replaced" in plan("--plan")
+    ns = project / "core/nsterm.lisp"
+    files[ns] = files[project / "core/emacs.lisp"]
+    assert "Wrong native source" in plan("--plan")
+    del files[ns]
+    files[project / "core/objects.txt"] = files[project / "core/objects.txt"].replace(b"nsterm.o\n", b"")
+    assert "disagree with objects.txt" in plan("--plan")
+    del sources["ports"]["sort.c"]
+    files[project / "kit.json"] = json.dumps(dict(config, native_sources=sources)).encode()
+    assert "Invalid configured native source inventory" in plan("--plan")
+print("Configured Objective-C module, paired deletion, swapped source and port omission checked")
+print("Standalone project plan and early rejection of thirteen invalid input sets passed")

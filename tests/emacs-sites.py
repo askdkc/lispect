@@ -10,6 +10,7 @@ from unittest.mock import patch
 root = Path(__file__).resolve().parent.parent
 kit = runpy.run_path(str(root / "tools/emacs-kit.py"))
 emacs = Path(sys.argv[1]).resolve()
+hooks_dir = Path(sys.argv[2]).resolve() if len(sys.argv) > 2 else root / "emacs"
 header = ";;; -*- lexical-binding: t; -*-\n"
 opt_out = "\n;; Local Variables:\n;; no-native-compile: t\n;; End:\n"
 
@@ -22,7 +23,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env = dict(os.environ, HOME=str(build), LISPECT_TREE=str(tree))
     startup = [emacs, "-Q", "--batch", "-L", tree, "--eval",
                '(progn (setq native-comp-jit-compilation nil) (setenv "EMACSLOADPATH" (getenv "LISPECT_TREE")))']
-    command = [*startup, "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile"]
+    command = [*startup, "-l", hooks_dir / "library-capture.el", "-f", "batch-byte-compile"]
 
     def capture(label, name, source):
         path = tree / name
@@ -91,3 +92,49 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             raise AssertionError("Accepted a stale provider")
 print("Autoload isolation, copied definitions and stale provider rejection passed")
+
+# Exercise the project-only packet hook in an isolated library. The first
+# four compiler sources use this filter without the capture advice, so
+# both routes must emit byte-identical files, including doc offsets.
+with tempfile.TemporaryDirectory() as tmp:
+    build = Path(tmp).resolve()
+    tree = build / "lisp"
+    tree.mkdir()
+    sites = build / "sites"
+    sites.mkdir()
+    source = tree / "lp-packets.el"
+    source.write_text(header + """
+(defvar lp-origin 7)
+(defvar lp-unread lp-origin "Preserve an existing binding.")
+(put 'lp-key 'lp-value '(a (b . c)))
+(defvar lp-boundary nil)
+(defalias 'lp-short-alias 'car)
+(defvar lp-after-alias nil)
+(provide 'a)
+""")
+    env = dict(os.environ, HOME=tmp, LISPECT_TREE=str(tree),
+               LISPECT_SITES=str(sites / "probe.tsv"), LISPECT_INITIALIZERS="1")
+    for hook in ("library-packets.el", "library-capture.el"):
+        subprocess.run([emacs, "-Q", "--batch", "--eval", "(setq native-comp-jit-compilation nil)",
+                        "-l", hooks_dir / hook, "-f", "batch-byte-compile", source],
+                       cwd=tree, check=True, env=env)
+        raw = source.with_suffix(".elc").read_bytes()
+        if hook == "library-packets.el":
+            baseline = raw
+        else:
+            assert raw == baseline
+    assert b"(provide 'a)" not in raw and b"(put 'lp-key" not in raw
+    assert b"(defalias 'lp-short-alias 'car)" in raw
+    assert b"(defvar lp-unread (byte-code " in raw
+    records = kit["initializer_records"](build)[source.name]
+    entries = list(kit["initializers"](raw, records, 2000))
+    assert len(entries) >= 3 and len(entries) == len(records)
+    assert all(stub.find(b"(lispect--b ") >= 0 for *_, stub in entries)
+    subprocess.run([emacs, "-Q", "--batch", "--eval", "(setq lp-unread 42)",
+                    "-l", source.with_suffix(".elc"), "--eval",
+                    """(unless (and (eq lp-unread 42) (featurep 'a)
+                                    (eq (symbol-function 'lp-short-alias) 'car)
+                                    (equal (get 'lp-key 'lp-value) '(a (b . c))))
+                         (error "Incorrect initialization semantics"))"""],
+                   cwd=tree, check=True, env=env)
+print("Short calls, conditional defvar lookup and alias-preserving replay passed")
