@@ -55,7 +55,7 @@
        (string-to-list (lp-tail (unibyte-string 0 255 1 0))) (lp-indexed [] 0) (lp-indexed [a b] -1)
        (lp-indexed [a b] 1) (lp-indexed [a b] 2) (lp-indexed [a b] hi)
        (condition-case err (lp-head \"a\") (args-out-of-range (car err)))
-       (lp-with-special 6) lp-special (lp-parallel 7 4 19) (lp-nested)
+       (lp-empty-bindings 3) (lp-with-special 6) lp-special (lp-parallel 7 4 19) (lp-nested)
        (funcall (car closures)) (funcall (cadr closures)) (lp-places 7)
        (lp-loops '(a b 1 -3 2 7)) (lp-errors 3) (lp-binding 8) (lp-GC (list hi lo))
        (cl-letf (((symbol-function 'lp-sub) (lambda (x) (+ x 90)))) (funcall old 3))))")

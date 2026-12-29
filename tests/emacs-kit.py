@@ -12,7 +12,7 @@ def run(*args, **kw):
     return subprocess.check_output(args, **kw)
 
 
-def audit(kit, work):
+def audit(kit, work, reference=None):
     build = work / 'build'
     contents = work / 'Lispect.app/Contents'
     exe = contents / 'MacOS/Emacs'
@@ -61,9 +61,15 @@ def audit(kit, work):
     assert seen == {f.relative_to(build / 'lisp') for f in (build / 'lisp').rglob("*.el")}
     print(f"Rebuilt {sum(map(len, inputs.values()))} native modules and {len(sources)} bytecode files")
     run('codesign', '--verify', '--deep', '--strict', work / 'Lispect.app')
-    unit, = (contents / 'Frameworks/native-lisp').glob('*/preloaded/lispect-lists.eln')
+    units, = (contents / 'Frameworks/native-lisp').glob('*/preloaded')
+    assert len((build / 'selected.sexp').read_text().splitlines()) >= 1000
     with tempfile.TemporaryDirectory() as tmp:
-        run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', unit, cwd=tmp)
+        run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
+        if reference:
+            args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
+                    build / 'selected.sexp']
+            assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)
+            print("Reference function metadata and string operations matched")
         run(exe, '-Q', '--batch', '--eval',
             "(unless (and (cdr (assq 'dumped-with-pdumper (pdumper-stats))) "
             "(native-comp-available-p)) (error \"No dump or native support\"))", cwd=tmp)

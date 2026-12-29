@@ -76,3 +76,5 @@
       (setq saved xs)
       (setq n (1- n)))
     (list (length xs) saved)))
+(defun lp-empty-bindings (x)
+  (let nil (setq x (1+ x)) (let* nil (list x (let nil)))))

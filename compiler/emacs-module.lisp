@@ -408,6 +408,9 @@
       ((or (= op "and") (= op "or")) (em-logic f env x))
       ((= op "cond") (em-cond f env x))
       ((and (= op "pcase") (> n 1)) (em-pcase f env x))
+      ; The Emacs printer writes empty binding lists as nil.
+      ((and (or (= op "let") (= op "let*")) (>= n 2) (= (get x 1) "nil"))
+       (em-seq f env x 2))
       ((and (or (= op "let") (= op "let*")) (>= n 2) (group? (at x 1)))
        (if (en-mode f) (en-owned-let f env x) (em-locals f env x)))
       ((and (en-mode f) (or (= op "ignore-errors") (= op "ignore-error")))

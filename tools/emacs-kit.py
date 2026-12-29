@@ -206,7 +206,7 @@ def extract(build, source, destination):
         run(BIN / "lispect", "run", picker, build, stdout=out)
 
 
-def preload(build, frameworks, env):
+def preload(build, frameworks, env, jobs):
     # Loading a real native unit during pdump also lets Emacs relocate
     # the system ELN directory against the installed binary at startup.
     boot = build / "core/bootstrap-emacs"
@@ -215,17 +215,49 @@ def preload(build, frameworks, env):
                                       env=dict(env, EMACSLOADPATH=str(build / "lisp"))).strip()
     if not re.fullmatch(r"[0-9_]+-[0-9a-f]+", version):
         raise ValueError(f"unexpected native version {version!r}")
-    rel = Path("native-lisp", version, "preloaded", "lispect-lists.eln")
-    source = build / "lists.el"
+    path = Path("native-lisp", version, "preloaded")
+    (build / path).mkdir(parents=True)
+    (frameworks / path).mkdir(parents=True)
+    probe_env = dict(env, EMACSLOADPATH=str(build / "lisp"))
+    run(boot, "-Q", "--batch", "-l", ROOT / "emacs/preload.el", build, env=probe_env)
+    # The bootstrap interpreter loads extra libraries for macro expansion.
+    # Replay the final bytecode startup up to site-load to identify which
+    # definitions are actually present, with their owner and arity.
+    hook = build / "lisp/site-load.el"
+    with hook.open("xb") as out:
+        out.write((ROOT / "emacs/preload-check.el").read_bytes())
+    with (build / "selection.log").open("wb") as log:
+        run("./temacs", "-batch", "-l", "loadup", "--temacs=pdump",
+            "--bin-dest", str(boot.parent) + "/", "--eln-dest", str(build) + "/",
+            cwd=boot.parent, stdout=log, stderr=subprocess.STDOUT, env=env)
+    hook.unlink()
+    source = build / "selected.el"
     extract(build, "emacs/preload.lisp", source)
-    (build / rel).parent.mkdir(parents=True)
-    run(BIN / "lispect-emacs", "eln-strict", source, build / rel,
-        "--emacs=" + str(boot), env=dict(env, EMACSLOADPATH=str(build / "lisp")))
-    with (build / "lisp/site-load.el").open("x") as out:
-        out.write(f'(load (expand-file-name "../{rel}") nil nil t)\n')
-    (frameworks / rel).parent.mkdir(parents=True)
-    shutil.copy2(build / rel, frameworks / rel)
-    return frameworks / rel
+    # Each form is printed with literal newlines escaped by preload.el.
+    definitions = source.read_text().removesuffix("\n").split("\n")
+    if len(definitions) != len((build / "selected.sexp").read_text().splitlines()):
+        raise ValueError("preload selection count mismatch")
+
+    def compile_chunk(start):
+        chunk = definitions[start:start+100]
+        unit = f"lispect-preload-{start//100:03d}"
+        source = build / (unit + ".el")
+        source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(chunk) + "\n")
+        rel = path / (unit + ".eln")
+        run(BIN / "lispect-emacs", "eln-strict", source, build / rel,
+            "--emacs=" + str(boot), env=probe_env)
+        shutil.copy2(build / rel, frameworks / rel)
+        return rel
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        units = list(pool.map(compile_chunk, range(0, len(definitions), 100)))
+    with hook.open("x") as out:
+        out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
+        for rel in units:
+            out.write(f'  (load (expand-file-name "../{rel}") nil nil t)\n')
+        out.write(")\n")
+    print(f"Preloading {len(definitions)} strict Lispect definitions", flush=True)
+    return frameworks / path
 
 
 def dump(kit, dest, jobs):
@@ -254,7 +286,7 @@ def dump(kit, dest, jobs):
     env.update(LC_ALL="C", HOME=str(home), EMACSDATA=str(build / "etc"),
                EMACSDOC=str(build / "etc"), EMACSPATH=str(build / "core"))
     byte_compile(kit, dest, jobs, env)
-    unit = preload(build, frameworks, env)
+    units = preload(build, frameworks, env, jobs)
     shutil.copy2(build / "core/temacs", build / "core/emacs")
     with (build / "dump.log").open("wb") as log:
         run("./temacs", "-batch", "-l", "loadup", "--temacs=pdump",
@@ -266,7 +298,8 @@ def dump(kit, dest, jobs):
     shutil.copy2(build / "core/emacs.pdmp", bin_dir / "libexec/Emacs.pdmp")
     run("codesign", "--force", "--deep", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
-    run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", unit)
+    run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", units,
+        build / "selected.sexp")
 
 
 def rebuild(kit, dest, jobs):
@@ -294,7 +327,7 @@ def rebuild(kit, dest, jobs):
         "--emacs=" + str(exe))
     run(exe, "-Q", "--batch", "-l", ROOT / "tests/emacs-editor.el",
         env=dict(os.environ, LISPECT_EDITOR_ELN=str(editor / "commands.eln")))
-    # Keep mixed ELNs separate from the load path. Only the two strict
+    # Keep mixed ELNs separate from the load path. Only the strict
     # units have been checked for startup and interactive installation.
     run(sys.executable, ROOT / "tools/emacs-tree.py", BIN / "lispect-emacs",
         exe, dest / "build/lisp", dest / "eln", str(jobs), "1")
