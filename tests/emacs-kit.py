@@ -1,6 +1,7 @@
 """Audit a rebuilt Darwin Emacs against a source kit, with no upstream checkout."""
 from collections import Counter
 from pathlib import Path
+import hashlib
 import json
 import os
 import re
@@ -166,6 +167,24 @@ def audit(kit, work, reference=None):
     linked = set(re.findall(r'^\[ *\d+\] (\S+\.o)$', link, re.M))
     expected = inputs['core'] | {'core.o', 'lispect-port.o', 'lispect-primitives.o',
                                  'lispect-posix.o', 'lispect-sort.o'}
+    if (work / "native.complete").exists():
+        assert not (work / "native.pending").exists()
+        assert json.loads((build / "native-errors.json").read_text()) == {}
+        records = json.loads((build / "native.json").read_text())
+        objects = {"core/" + n for n in expected}
+        objects.update(f"{group}/{n}" for group in ("gnu", "helpers") for n in inputs[group])
+        assert set(records) == objects
+        for name, row in records.items():
+            obj = build / name
+            if obj.name in inputs[obj.parent.name]:
+                suffix = ".native.ll"
+            elif obj.name in ("lispect-primitives.o", "lispect-sort.o"):
+                suffix = ".ll"
+            else:
+                suffix = ".s"
+            assert hashlib.sha256(obj.read_bytes()).hexdigest() == row["object"], name
+            assert hashlib.sha256(obj.with_suffix(suffix).read_bytes()).hexdigest() == row["ir"], name
+        print(f"Verified {len(records)} cached native objects and their compiler inputs")
     assert linked == expected, linked ^ expected
     assert str(build / 'libgnu.a') + '(fingerprint.o)' in link
     sources = set((kit / 'bytecode.txt').read_text().splitlines())

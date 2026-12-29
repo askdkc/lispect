@@ -84,5 +84,56 @@ with tempfile.TemporaryDirectory(dir=ROOT / "target") as tmp:
         assert not list(work.glob("reference-*")) and not list(work.glob("import-*"))
         if "core" in calls:
             assert (work / "logs/build.log").read_text() == "core log"
+    # The same source checkout must resume without another import. Exercise
+    # two successive failures, with the original reference kept for audit.
+    work = root / "resume"
+    rebuilt = work / "rebuilt"
+    calls = []
+
+    def resume_run(*args):
+        if args[0] == "make":
+            calls.append("make")
+        elif args[0] == sys.executable:
+            assert args[-1].read_text() == "reference"
+            calls.append("audit")
+        else:
+            op = args[2]
+            calls.append(op)
+            if op == "cross":
+                ref = args[5] / "Standard.app/Contents/MacOS"
+                ref.mkdir(parents=True)
+                (ref / "Emacs").write_text("reference")
+            elif op == "export":
+                args[4].mkdir()
+            elif op == "rebuild":
+                if not rebuilt.exists():
+                    (rebuilt / "build").mkdir(parents=True)
+                    (rebuilt / "native.pending").touch()
+                else:
+                    (rebuilt / "native.pending").unlink()
+                    (rebuilt / "build/strict.pending").touch()
+                raise subprocess.CalledProcessError(1, args)
+            elif op == "retry":
+                assert args[3:] == (rebuilt, "7")
+                (rebuilt / "build/strict.pending").unlink()
+
+    with patch.dict(build.__globals__, run=resume_run):
+        for retry in (False, True):
+            try:
+                build(source, work, dest, 7, resume=retry)
+            except subprocess.CalledProcessError:
+                assert (work / "logs/Standard.app/Contents/MacOS/Emacs").is_file()
+            else:
+                raise AssertionError("failed build installed")
+        build(source, work, dest, 7, resume=True)
+        assert calls == ["make", "cross", "export", "rebuild",
+                         "make", "rebuild", "make", "retry", "audit", "install"]
+        assert not (work / "logs/Standard.app").exists()
+        try:
+            build(source, work, dest, 7, resume=True)
+        except SystemExit:
+            pass
+        else:
+            raise AssertionError("resumed a completed installation")
     assert (source / "src/alloc.c").read_text() == "unchanged"
 print("Source path checks, bootstrap isolation, failure handling and install order passed")

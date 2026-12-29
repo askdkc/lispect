@@ -123,47 +123,48 @@ def export(work, kit, jobs):
     print(f"Exported {len(names)} core and {len(members)} library units plus {len(PROGRAMS)+1} helper units")
 
 
-def port_objects(kit, work):
+def port_jobs(kit, work):
     tool = BIN / "lispect-core"
+    job = REBUILD["Job"]
     for name, op, out in [("core", "assembly", "core"), ("posix", "posix-assembly", "lispect-posix"),
                           (None, "emacs-base", "lispect-port")]:
-        asm = work / (out + ".s")
-        with asm.open("xb") as dest:
-            run(tool, op, kit / (name + ".lisp") if name else "-", stdout=dest)
-        run("as", "-arch", "arm64", "-o", work / (out + ".o"), asm)
-    for op, data, backend, obj in [
-            ("sort-ir", (ROOT / "emacs/timsort.lisp").read_bytes(), "sort", "lispect-sort"),
-            ("defun-ir", (ROOT / "emacs/primitives.lisp").read_bytes() + b"\n" +
-             (kit / "primitives.lisp").read_bytes() + b"\n" +
-             (ROOT / "emacs/closure.lisp").read_bytes(), "defun", "lispect-primitives")]:
-        ir = work / (obj + ".ll")
-        with ir.open("xb") as dest:
-            run(tool, op, "-", input=data, stdout=dest)
-            # Lower all leaves together so the module has one bounds runtime.
-            leaves = [backend] + (["closure"] if backend == "defun" else [])
+        inputs = [kit / (name + ".lisp")] if name else []
+        cmd = [tool, op, inputs[0] if inputs else "-"]
+        yield job(work / (out + ".o"), work / (out + ".s"), inputs,
+                  lambda cmd=cmd: subprocess.check_output(cmd, stderr=subprocess.PIPE),
+                  ["as", "-arch", "arm64"])
+    emacs = ROOT / "emacs"
+    for op, sources, leaves, obj in [
+            ("sort-ir", [emacs / "timsort.lisp"], ["sort"], "lispect-sort"),
+            ("defun-ir", [emacs / "primitives.lisp", kit / "primitives.lisp", emacs / "closure.lisp"],
+             ["defun", "closure"], "lispect-primitives")]:
+        abi = [emacs / (leaf + "-abi.lisp") for leaf in leaves]
+
+        def lower(op=op, sources=sources, abi=abi, obj=obj):
+            data = b"\n".join(p.read_bytes() for p in sources)
+            body = subprocess.check_output([tool, op, "-"], input=data, stderr=subprocess.PIPE)
+            # Lower leaves together so the module has one bounds runtime.
             source = work / (obj + "-abi.lisp")
-            source.write_bytes(b"\n".join(
-                (ROOT / "emacs" / (leaf + "-abi.lisp")).read_bytes() for leaf in leaves))
-            abi = subprocess.check_output([BIN / "lispect-unit", source])
-            IMPORT["without_spans"](abi.decode())
-            dest.write(abi)
-        run("clang", "-arch", "arm64", "-O3", "-Wno-override-module", "-Xclang",
-            "-llvm-verify-each", "-x", "ir", "-c", ir, "-o", work / (obj + ".o"))
+            REBUILD["save"](source, b"\n".join(p.read_bytes() for p in abi))
+            return body + subprocess.check_output([BIN / "lispect-unit", source], stderr=subprocess.PIPE)
+
+        yield job(work / (obj + ".o"), work / (obj + ".ll"), sources + abi, lower,
+                  ["clang", "-arch", "arm64", "-O3", "-Wno-override-module", "-Xclang",
+                   "-llvm-verify-each", "-x", "ir", "-c"])
 
 
-def link(kit, dest, flags):
+def link(dest, flags):
     build = dest / "build"
     core = build / "core"
-    port_objects(kit, core)
     archive = build / 'libgnu.a'
-    run('ar', 'rcs', archive, *REBUILD['objects'](kit / 'gnu'), cwd=build / 'gnu')
+    run('ar', 'rcs', archive, *REBUILD['objects'](build / 'gnu'), cwd=build / 'gnu')
     for prog, subdir in PROGRAMS.items():
         folder = dest / "Lispect.app/Contents/MacOS" / subdir if subdir else build
         folder.mkdir(parents=True, exist_ok=True)
         objs = [prog + '.o'] + (['pop.o'] if prog == 'movemail' else [])
         run('clang', '-arch', 'arm64', *objs, archive, '-o', folder / prog, cwd=build / 'helpers')
     run("clang", "-arch", "arm64", "-O2", "-o", "temacs", "core.o",
-        *REBUILD["objects"](kit / "core"), *PORTS, archive, *flags,
+        *REBUILD["objects"](core), *PORTS, archive, *flags,
         "-Wl,-map,../link.map", cwd=core)
     run(build / 'make-fingerprint', 'temacs', cwd=core)
     run('codesign', '--force', '--sign', '-', 'temacs', cwd=core)
@@ -708,7 +709,7 @@ def verify_bundle(dest, jobs, version):
     print(f"Rebuilt {exe}")
 
 
-def rebuild(kit, dest, jobs):
+def rebuild(kit, dest, jobs, *, native_only=False):
     config = json.loads((kit / 'kit.json').read_text())
     if config["format"] != FORMAT:
         raise ValueError("incompatible Emacs kit")
@@ -717,13 +718,23 @@ def rebuild(kit, dest, jobs):
             raise ValueError(f"unexpected build input: {path}")
     if kit in dest.parents:
         raise ValueError("use a separate destination")
-    dest.mkdir(parents=True, exist_ok=False)
+    with REBUILD["prepare"](dest, kit) as marker:
+        build = dest / "build"
+        tasks = []
+        groups = ("core", "gnu", "helpers")
+        for group in groups:
+            edge = ROOT / "emacs/closure-dispatch.lisp" if group == "core" else None
+            tasks.extend(REBUILD["unit_jobs"](BIN / "lispect-unit", kit / group, build / group, edge))
+        tasks.extend(port_jobs(kit, build / "core"))
+        REBUILD["run_jobs"](build, tasks, jobs, [BIN / "lispect-unit", BIN / "lispect-core", Path(__file__)])
+        if (any(REBUILD["objects"](kit / g) != REBUILD["objects"](build / g) for g in groups)
+                or json.loads((kit / "kit.json").read_text()) != config):
+            raise ValueError("native build manifest changed during compilation")
+        if native_only:
+            return
+        marker.rename(dest / "native.complete")
     shutil.copytree(kit / "Contents", dest / "Lispect.app/Contents")
-    for group in ("core", "gnu", "helpers"):
-        edge = ROOT / "emacs/closure-dispatch.lisp" if group == "core" else None
-        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs,
-                           closure_dispatch=edge)
-    link(kit, dest, config["link"])
+    link(dest, config["link"])
     dump(kit, dest, jobs)
 
 
@@ -738,7 +749,7 @@ if __name__ == '__main__' and sys.argv[1:2] == ["retry"]:
         cli.error(str(exc))
 elif __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
-    cli.add_argument("mode", choices=["export", "rebuild"])
+    cli.add_argument("mode", choices=["export", "rebuild", "native"])
     cli.add_argument("source", type=Path)
     cli.add_argument("destination", type=Path)
     cli.add_argument("jobs", nargs="?", default=6, type=int)
@@ -746,8 +757,16 @@ elif __name__ == '__main__':
     if not 1 <= a.jobs <= 64:
         cli.error("jobs must be 1..64")
     required = ["lispect-unit"]
+    if a.mode == "native":
+        required.append("lispect-core")
     if a.mode == "rebuild":
         required.extend(["lispect", "lispect-core", "lispect-emacs", "emacs-module.lisp"])
     if not all((BIN / name).is_file() for name in required):
         cli.error("build the Lispect tools first with make emacs-core emacs-module")
-    (export if a.mode == 'export' else rebuild)(a.source.resolve(), a.destination.resolve(), a.jobs)
+    if a.mode == "export":
+        export(a.source.resolve(), a.destination.resolve(), a.jobs)
+    else:
+        try:
+            rebuild(a.source.resolve(), a.destination.resolve(), a.jobs, native_only=a.mode == "native")
+        except (ValueError, OSError) as exc:
+            cli.error(str(exc))
