@@ -16,24 +16,68 @@ and the license. The x86-64 releases also include the Rosetta runner.
 | Windows x86-64 | `lispect-X.Y.Z-windows-x86_64.zip` | Windows 10 (1803+) or 11, Zig for compilation |
 | Linux x86-64 | `lispect-X.Y.Z-linux-x86_64.tar.gz` | Clang for compilation, use the included `bin/lispect` launcher |
 
-Install Z3 for verification. The macOS preview keeps its ad hoc signature.
-The automatic publication job uses only the separate Developer ID signed
-archive after Apple accepts it. Windows executables are unsigned.
+Install Z3 for verification. CI builds the macOS preview for testing only.
+The release Mac builds and signs its own archive. Windows executables are unsigned.
+
+## Publish from the signing Mac
+
+The one-time setup requires Apple silicon, GitHub CLI access to
+`askdkc/lispect` with release permissions, and the CLICKEYS Developer ID
+Application certificate in the local keychain. Run this command from the
+checkout used to push tags. Run it again after updating the agent tools.
+
+```sh
+python3 -B tools/install-release-agent.py
+```
+
+1. Update the CLI, REPL and related version strings. Test and commit.
+2. Push the main branch and a new version tag from this clone. For example,
+   after setting `version` to a new value such as `0.15.0`, run
+   `git tag -a "v$version" -m "Lispect $version"` and
+   `git push --atomic origin HEAD:main "refs/tags/v$version"`.
+3. Leave the Mac logged in with its signing keychain unlocked. The local
+   pre-push hook queues the tag. A user LaunchAgent checks pending tags
+   every two minutes and at login. Ordinary pushes do not create work.
+   A fetched tag or a push from another clone does not authorize signing.
+
+The agent checks the exact local tag object, the remote commit, ancestry
+on main and the matching tag push's successful Actions verification.
+It builds in isolation with `make arm64` and `tools/release-arm64.sh`.
+It verifies the Apple certificate chain, team, timestamp, hardened runtime
+and CLI version. The private key stays in the Mac keychain.
+
+Only the Linux and Windows artifacts come from GitHub Actions. The Mac
+uploads three archives and three SHA-256 files to a draft, downloads
+them again, compares all six files and checks the Mac signature before
+publishing. It repeats the download checks on the public release.
+A retry reuses the signed archive and only uploads missing files.
+Any conflicting asset or unrelated draft stops publication.
+
+### Check or retry a release
+
+```sh
+state="$HOME/.local/share/lispect/release-agent"
+tail -50 "$state/release.log"
+ls "$state/pending" "$state/done"
+launchctl kickstart "gui/$(id -u)/com.github.askdkc.lispect.release"
+```
+
+A failed push cannot publish a missing remote tag. Remove its pending
+file if you abandon the tag. For failed CI jobs, rerun the failed jobs
+on the same tag push. Artifacts expire after seven days. If the keychain
+is locked, unlock it and let the job retry. The agent retains its archive
+under `builds/TAG/COMMIT/signed` to avoid signing again after a partial upload.
+To disable the agent run `launchctl bootout "gui/$(id -u)/com.github.askdkc.lispect.release"`,
+then remove the corresponding user LaunchAgent plist and the Lispect
+pre-push hook in the clone's shared Git hooks directory.
 
 ## Test a release
 
-In Actions, select **Release binaries**, then **Run workflow**. Select
-the branch and leave **publish** unchecked. Download the three
-`binary-*` artifacts from the run summary within seven days. Unpack
-the Actions artifacts to find the archives and their SHA-256 sidecars.
-A push to `ci/release-binaries` runs the same build-only checks.
+Use **Run workflow** on **Release binaries** to run build checks without
+publishing. The `ci/release-binaries` branch also runs build-only checks.
+The signing job ignores manual runs and branch pushes.
 
-The platform jobs rebuild the compiler, extract the archives and run
-the included executables. The verification job requires all three
-archives, matching version numbers and valid checksums. It rejects a
-tag that differs from the version reported by `lispect --version`.
-
-## Sign on a Mac without exporting the signing key
+## Manual recovery and optional Apple notarization
 
 Use the Mac with the CLICKEYS Inc. Developer ID Application identity.
 From the current checkout, build an isolated copy of a trusted local tag.
@@ -63,43 +107,11 @@ binaries. Tickets cannot be stapled to the raw executable or tarball.
 The workflow requires an Accepted response, an online ticket check
 and an unchanged executable digest. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow).
 
-## GitHub signing environment
-
-Use the `macos-signing` environment with required reviewers and deployment
-rules for main and trusted version tags. Only set secrets through GitHub's
-environment settings or `gh secret set --env macos-signing`. Never put
-private keys in this checkout, workflow inputs or logs.
-
-| Environment secret | Use |
-| --- | --- |
-| `NOTARY_KEY_BASE64` | Base64 of the App Store Connect API private key (.p8) |
-| `NOTARY_KEY_ID` | API key ID |
-| `NOTARY_ISSUER_ID` | Required for a team API key, omit for an individual key |
-| `MACOS_P12_BASE64` | Hosted signing only, base64 of a password-protected .p12 with one Developer ID Application identity |
-| `MACOS_P12_PASSWORD` | Hosted signing only, password for that .p12 |
-
-Local signing and verification require neither P12 secret. For fully
-automated releases, the macOS runner builds the tagged compiler before
-importing the signing identity into a temporary keychain, removes the
-keychain after signing, and submits the signed executable to Apple.
-The publication job stops if credentials are missing or any check fails.
-Preview builds require no secrets. No job exports keys from a developer Mac.
-
-## Publish a new version
-
-1. Update the version string in the CLI and REPL banner in
-   `compiler/lispect.lisp`. Commit and test the release revision.
-2. Create and push a new tag of the form `vX.Y.Z` on that revision.
-   With hosted signing configured, pushing this tag starts a **public release** automatically.
-3. Check the Actions summary and the [release page](https://github.com/askdkc/lispect/releases)
-   for the three archives and three corresponding `.sha256` files.
-
-Only the publish job has `contents: write`. It uses the repository's
-built-in GitHub token. No personal access token is needed. The workflow
-does not create tags or overwrite an existing release. To retry after
-a failed build, rerun the failed jobs, or manually dispatch the workflow
-for the existing tag with **publish** checked. A tag must already contain
-the workflow. For an incorrect published release, ship a new version.
+For optional submissions from GitHub, configure the `macos-signing`
+environment with `NOTARY_KEY_BASE64`, `NOTARY_KEY_ID` and, for team keys,
+`NOTARY_ISSUER_ID`. The manual workflow only checks or submits the already
+published binary. It has read-only permissions and cannot replace assets.
+Publication does not wait for Apple notarization.
 
 ## Verify a download
 
