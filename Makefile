@@ -526,7 +526,7 @@ CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = data.c buffer.c window.c lread.c treesit.c fns.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
+CORE_FILES = data.c buffer.c window.c lread.c treesit.c fns.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c font.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
@@ -688,6 +688,15 @@ check-emacs-apps:
 	cmp "$(CORE_WORK)/Standard.primitives" "$(CORE_WORK)/Lispect.primitives"
 	cmp "$(CORE_WORK)/Standard.buffer" "$(CORE_WORK)/Lispect.buffer"
 	"$(CORE_WORK)/Lispect.app/Contents/MacOS/Emacs" -Q --batch -l bench/emacs/core/timsort.el
+
+.PHONY: check-emacs-font-startup
+check-emacs-font-startup:
+	@set -eu; work="$(abspath $(CORE_WORK))"; \
+	for app in Standard Lispect; do \
+	  LP_CORE_RESULT="$$work/$$app.fonts" "$$work/$$app.app/Contents/MacOS/Emacs" \
+	    -Q --no-splash --no-desktop -l "$(CURDIR)/bench/emacs/core/font-startup.el"; \
+	done
+	cmp "$(CORE_WORK)/Standard.fonts" "$(CORE_WORK)/Lispect.fonts"
 
 .PHONY: check-emacs-eln-gc
 check-emacs-eln-gc: emacs-module

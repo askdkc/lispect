@@ -795,6 +795,67 @@ lp_slide (struct buffer_text *text, ptrdiff_t target, bool growing, bool multiby
   send_appdefined = YES;
   if (nr > 0)")))
     s))
+(defun cc-char-font ((s str)) str
+  (cc-replace s
+"  face_id = FACE_FOR_CHAR (f, FACE_FROM_ID (f, face_id), c, pos, Qnil);
+  struct face *face = FACE_FROM_ID (f, face_id);
+  if (! face->font)
+    return Qnil;
+  unsigned code = face->font->driver->encode_char (face->font, c);
+  if (code == FONT_INVALID_CODE)
+    return Qnil;
+  Lisp_Object font_object;
+  XSETFONT (font_object, face->font);"
+"  struct face *face = FACE_FROM_ID_OR_NULL (f, face_id);
+  if (!face)
+    return Qnil;
+
+  struct font *font;
+  if (NILP (position))
+    {
+      /* A character query needs a font and glyph, not a cached display
+         face.  Do not keep a live face pointer across font discovery or
+         pass it to face_for_font after the face cache may have changed.  */
+      if (face->ascii_face != face)
+        return Qnil;
+      struct face query = *face;
+      query.ascii_face = &query;
+      font = query.font;
+      if (!ASCII_CHAR_P (c) && !CHAR_BYTE8_P (c))
+        {
+          /* Preserve face_for_char's preference for the ASCII font for
+             symbols, but honor script-specific fontsets otherwise.  */
+          if (font && use_default_font_for_symbols
+              && EQ (CHAR_TABLE_REF (Vchar_script_table, c), Qsymbol))
+            {
+              Lisp_Object ascii;
+              XSETFONT (ascii, font);
+              if (!font_has_char (f, ascii, c))
+                font = NULL;
+            }
+          else
+            font = NULL;
+          if (!font && query.fontset >= 0)
+            {
+              Lisp_Object selected = font_for_char (&query, c, -1, Qnil);
+              if (!NILP (selected))
+                font = XFONT_OBJECT (selected);
+            }
+        }
+    }
+  else
+    {
+      face_id = FACE_FOR_CHAR (f, face, c, pos, Qnil);
+      face = FACE_FROM_ID_OR_NULL (f, face_id);
+      font = face ? face->font : NULL;
+    }
+  if (!font)
+    return Qnil;
+  unsigned code = font->driver->encode_char (font, c);
+  if (code == FONT_INVALID_CODE)
+    return Qnil;
+  Lisp_Object font_object;
+  XSETFONT (font_object, font);"))
 (defun cc-font ((s str)) str
   (let* ((s (cc-replace s "  glyphs = xmalloc (sizeof (CGGlyph) * len);"
              "  CGGlyph lp_glyphs[64];
@@ -1072,6 +1133,7 @@ lp_host_skip (struct mark_entry *lp_entry)
             ((= file "bidi.c") (cc-bidi-run (cc-bidi s)))
             ((= file "xdisp.c") (cc-display s))
             ((= file "nsterm.m") (cc-ns s))
+            ((= file "font.c") (cc-char-font s))
             ((= file "macfont.m") (cc-font s))
             ((= file "process.c") (cc-process s))
             ((= file "alloc.c") (cc-gc s))

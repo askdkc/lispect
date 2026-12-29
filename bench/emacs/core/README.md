@@ -219,9 +219,17 @@ export CORE_WORK="$PWD/target/emacs-core-fresh"
 make verify-emacs-gap verify-emacs-heap sanitize-emacs-core
 make build-emacs-core
 make check-emacs-apps
+make check-emacs-font-startup
 make benchmark-emacs-scans benchmark-emacs-heap
 make benchmark-emacs-core
 ```
+
+The font startup check opens and closes one graphical frame per app.
+It loads Org Agenda and compares displayability, font families and glyph
+codes before and after clearing the face cache. For character-only queries
+such as `char-displayable-p`, the Lispect build looks up the font directly
+so it can skip creating a display face during startup. Buffer positions
+still use the face at the specified position.
 
 The benchmark opens and automatically closes four separate Emacs windows.
 The two applications use the same configure prefix. Artifacts for another
