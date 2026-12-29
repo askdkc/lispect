@@ -409,9 +409,9 @@ def without_joins(generated):
         if not clean or shadow[1] != 'base':
             raise ValueError('unexpected allocation companion')
         source = clean[-1]
-        selector = re.fullmatch(rf'  {REG} = select i1 ({REG}), ptr .+', source)
+        selector = re.fullmatch(rf'  {REG} = select i1 ({REG}), (?:ptr|i64) .+', source)
         labels = re.findall(rf', ({REG}) \]', source)
-        if not selector and (' = phi ptr ' not in source or not labels):
+        if not selector and (not re.match(rf'  {REG} = phi (?:ptr|i64) ', source) or not labels):
             raise ValueError('allocation companion without pointer join')
         for field in ('base', 'count', 'stride', 'heap'):
             item = shadow if field == 'base' else SHADOW.fullmatch(next(lines, ''))
@@ -444,6 +444,8 @@ def checked_body(original, generated):
         # addresses. No other operand or annotation may change.
         if ' = getelementptr ' in a and a != b:
             a = re.sub(r' = getelementptr (?:inbounds )?(?:nuw )?', ' = getelementptr ', a, count=1)
+        if a != b:
+            a = re.sub(r' = (add|sub) (?:nuw |nsw )+(?=i64 )', r' = \1 ', a, count=1)
         if canonical(a) != canonical(b):
             raise ValueError(f'changed instruction {a!r} -> {b!r}')
 
@@ -451,6 +453,7 @@ def checked_body(original, generated):
 # Pin the entire private helper emitted by eu-runtime. Validate the
 # instrumentation separately from the round trip of original instructions.
 SPAN_HASH = '771fba91230f25eb19bd0a80b3dfa7b0580c77eeed82cc4f7069f91e327e5da4'
+TAG_HASH = '9505bd6c95040cb9b4a1f21c1602de1321d83880295d54dbf49c4719dfb5527e'
 DROP_HASH = '4768b32594dccc2d454d06f7a8c38eace7e2b365cd150e7d125ffea5360f1bcc'
 DROP_CALL = re.compile(rf'^  call void @__lispect_drop\(ptr {REG}, ptr {REG}, i64 (?:{REG}|1)\)\n', re.M)
 SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
@@ -524,8 +527,26 @@ def verify_accesses(generated):
         raise ValueError('guard without memory operation')
 
 
+# Require the exact SSA operands and a three-bit literal in either order.
+TAG_CALL = re.compile(rf'^  call void @__lispect_tag\(i64 ({REG}), i64 ([0-7])\)\n'
+                      rf'(?=  {REG} = or disjoint i64 \1, \2(?:,|$))', re.M)
+TAG_REVERSED = re.compile(rf'^  call void @__lispect_tag\(i64 ([0-7]), i64 ({REG})\)\n'
+                          rf'(?=  {REG} = or disjoint i64 \1, \2(?:,|$))', re.M)
+
+
 def without_spans(generated):
     verify_accesses(generated)
+    tags = 0
+    if '@__lispect_tag' in generated:
+        start = generated.find('\ndefine private void @__lispect_tag(')
+        end = generated.find('\n}\n', start) + 3
+        if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != TAG_HASH:
+            raise ValueError('unexpected pointer tag helper')
+        generated, direct = TAG_CALL.subn('', generated[:start] + generated[end:])
+        generated, reverse = TAG_REVERSED.subn('', generated)
+        tags = direct + reverse
+        if not tags or '@__lispect_tag' in generated or '@__lispect_span' not in generated:
+            raise ValueError('malformed pointer tag check')
     if '@__lispect_drop' in generated:
         start = generated.find('\ndefine private void @__lispect_drop(')
         end = generated.find('\n}\n', start) + 3
@@ -543,7 +564,7 @@ def without_spans(generated):
     if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != SPAN_HASH:
         raise ValueError('unexpected bounds helper')
     clean, count = SPAN_CALL.subn('', generated[:start] + generated[end:])
-    if not (count or drops) or '@__lispect_span' in clean:
+    if not (count or drops or tags) or '@__lispect_span' in clean:
         raise ValueError('malformed bounds call')
     return clean
 

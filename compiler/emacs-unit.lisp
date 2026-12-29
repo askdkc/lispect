@@ -203,9 +203,37 @@
                  (move offset (+ (pos offset) (* w (integer delta)))))
                 (else (set-tag! offset "?"))))) 0)
     (two (tag base) (at base 0) offset)))
+; Normalize one-origin i64 arithmetic for both propagation and loop analysis.
+; Never infer a scalar from a missing owner: it may be another address
+; whose provenance has not reached this instruction yet.
+(defun eu-delta ((scalars node) (v node)) bool
+  (if (= (tag v) "\"") (/= (eu-literal v) "?") (found (at scalars (eu-num v)))))
+(defun eu-shift ((scalars node) (x node)) node
+  (let* ((op (get x 1))
+         (swap (and (/= op "sub") (eu-delta scalars (at x 3))))
+         (base (at x (if swap 4 3))) (step (at x (if swap 3 4)))
+         (n (eu-literal step)))
+    (cond
+      ((or (= (tag base) "\"") (not (eu-delta scalars step))) (missing))
+      ((or (= op "add") (= op "sub"))
+       (add (two "(" (node "shift") base)
+            (node (if (and (= op "sub") (/= n "?")) (decimal (- 0 (integer n))) n))))
+      ; Check the actual address after tagging or untagging. Neither the
+      ; base nor an interior address is assumed to have zero low bits.
+      ((or (and (= op "or") (/= n "?") (>= (integer n) 0) (< (integer n) 8))
+           (and (= op "and") (= n "-8")))
+       (add (two "(" (node "shift") base) (node "?")))
+      (else (missing)))))
 (defun eu-derive ((slots node) (x node)) node
   (let ((op (head x)))
     (cond
+      ((= op "shift")
+       (let ((a (eu-address slots (at x 1))) (delta (get x 2)))
+         (if (found a)
+           (two (tag a) (at a 0)
+             (if (or (= delta "?") (= (get a 1) "?") (> (bytes (get a 1)) 17))
+               (node "?") (iv-num (+ (pos (at a 1)) (integer delta)))))
+           (missing))))
       ((= op "offset")
        (let ((base (eu-address slots (at x 4))))
          (if (found base) (eu-offset base x) (missing))))
@@ -355,6 +383,9 @@
     (cat4 "  %lp." name (cat3 "." id " = ")
       (cat (if (= condition "") (cat3 "phi " ty " ") (cat3 "select i1 " condition ", "))
            (join fields ", ")))))
+(defun eu-address-width ((f node) (id node)) bool
+  (let ((ty (eu-ty (at (eu-slot f id) 0))))
+    (or (= ty "ptr") (= ty "i64"))))
 (defun eu-combine ((f node) (slots node) (id node) (inputs node) (condition str)) node
   (let ((rows (node "")) (kind (node "")) (first (node "")) (same (node "yes"))
         (offset (node "")) (common (node "")) (known (node "yes")))
@@ -375,7 +406,7 @@
     (cond
       ((not (found known)) (missing))
       ((found same) (two (tag first) (at common 0) offset))
-      ((or (/= (size rows) (size inputs)) (/= (eu-ty (at (eu-slot f id) 0)) "ptr")) (missing))
+      ((or (/= (size rows) (size inputs)) (not (eu-address-width f id))) (missing))
       (else
         (let ((owner (two (tag kind) (node "-1") (node ""))) (defs (node "")))
           (put defs (eu-shadow (tag id) condition inputs rows 0 "base" "ptr"))
@@ -399,9 +430,6 @@
 ; A cycle alone proves nothing. Require at least one resolved address,
 ; the same owner on every entry and no opaque source. The offset varies
 ; across iterations, so check the actual address at each access.
-(defun eu-address-width ((f node) (id node)) bool
-  (let ((ty (eu-ty (at (eu-slot f id) 0))))
-    (or (= ty "ptr") (= ty "i64"))))
 (defun eu-loop-address ((f node) (slots node) (joins node) (defs node) (id i64)) node
   (let ((work (one "" (iv-num id))) (seen (node "")) (cursor (node "0"))
         (base (node "")) (valid (node "yes")))
@@ -425,7 +453,7 @@
                     (and (= (head x) "cast")
                          (or (= (get x 1) "ptrtoint") (= (get x 1) "inttoptr"))))
                 (push! work (at x 4)))
-               ((= (head x) "freeze") (push! work (at x 1)))
+               ((or (= (head x) "freeze") (= (head x) "shift")) (push! work (at x 1)))
                ((= (head x) "choose") (push! work (at x 3)) (push! work (at x 4)))
                (else (set-tag! valid "")))))
           (else (progn0)))))
@@ -560,8 +588,9 @@
     (progn0)))
 
 (defun eu-memory ((f node)) node
-  (let ((slots (node "")) (owners (node "")) (joins (node "")) (graph (node "")) (pending (node "")))
-    (each (at f 4) (lambda ((s node)) unit (push! slots (missing)) (push! joins (node ""))))
+  (let ((scalars (node "")) (math (node "")) (slots (node "")) (owners (node ""))
+        (joins (node "")) (graph (node "")) (pending (node "")))
+    (each (at f 4) (lambda ((s node)) unit (push! scalars (missing)) (push! slots (missing)) (push! joins (node ""))))
     (fold (i 5 (size f)) (k 0)
       (let* ((b (at f i)) (term (at b (- (size b) 1))))
         (push! graph (eu-successors f term joins (eu-text (at b 1))))
@@ -569,13 +598,24 @@
           (let* ((raw (at b j)) (s (if (= (head raw) "try") (at raw 1) raw)))
             (when (= (head s) "bind")
               (let* ((id (at s 1)) (x (at s 2)) (owner (eu-allocation x)))
+                (when (and (= (head x) "cast") (or (= (get x 1) "zext") (= (get x 1) "sext"))
+                           (= (eu-ty (at (eu-slot f id) 0)) "i64")
+                           (let ((w (eu-width (eu-ty (at x 3))))) (and (> w 0) (< w 8))))
+                  (set-at! scalars (pos id) (node "yes")))
                 (cond ((found owner)
                        (push! owner x)
                        (push! owners (copy owner))
                        (set-at! slots (pos id) (two (tag id) owner (node "0"))))
+                      ((and (= (head x) "binary") (= (eu-ty (at (eu-slot f id) 0)) "i64")
+                            (or (= (get x 1) "add") (= (get x 1) "sub")
+                                (= (get x 1) "or") (= (get x 1) "and")))
+                       (push! math s))
                       ((or (= (head x) "offset") (= (head x) "cast") (= (head x) "choose")
                            (= (head x) "freeze")) (push! pending s)) (else (progn0))))) 0)) 0))
     (when (> (size owners) 0)
+      (each math (lambda ((s node)) unit
+        (let ((shift (eu-shift scalars (at s 2))))
+          (when (found shift) (push! pending (add (two "(" (node "bind") (at s 1)) shift))))))
       (let ((changed (node "yes")))
         (while (found changed)
           (set-tag! changed "")
@@ -666,6 +706,22 @@ done:
   ret void
 }
 ")
+; Check LLVM's disjoint contract before applying the tag. This checks
+; exactly the bits being set, even for an unaligned interior pointer.
+(defun eu-tag-check () str
+  "
+define private void @__lispect_tag(i64 %address, i64 %bits) alwaysinline nounwind {
+entry:
+  %overlap = and i64 %address, %bits
+  %ok = icmp eq i64 %overlap, 0
+  br i1 %ok, label %done, label %fail
+fail:
+  call void @llvm.ubsantrap(i8 18)
+  unreachable
+done:
+  ret void
+}
+")
 ; free(NULL) is a no-op. Only nonnull deallocation requires a live
 ; heap base. Reuse the span check with a zero width for null.
 (defun eu-nullable-drop () str
@@ -743,7 +799,9 @@ entry:
   (let ((index (node "0")) (line (node "0")))
     (each sites (lambda ((site node)) unit
       (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
-             (plain (and (= (head x) "offset") (/= (eu-text (at x 1)) "")
+             (binary (= (head x) "binary"))
+             (flags (if binary 2 1))
+             (plain (and (or binary (= (head x) "offset")) (/= (eu-text (at x flags)) "")
                          (found (at slots (pos (at s 1))))))
              (a (if (or (= (head s) "phi") (= (head x) "choose"))
                   (at slots (pos (at s 1))) (missing)))
@@ -758,12 +816,19 @@ entry:
           (let ((old (get lines (pos line))))
             (cond
               (shadow (set-at! lines (pos line) (node (cat3 old "\n" (get (at a 0) 3)))))
+              ((and plain binary (= (get x 1) "or"))
+               (require (= (eu-text (at x 2)) "disjoint ") "unit: invalid pointer tag flags")
+               (set-tag! runtime "tag")
+               (set-at! lines (pos line)
+                 (node (cat4 "  call void @__lispect_tag(i64 " (eu-value f "i64" (at x 3))
+                         ", i64 " (cat3 (eu-value f "i64" (at x 4)) ")\n" old)))))
               (plain
-              (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1)) " = getelementptr ")))
+               (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1))
+                                   (if binary (cat3 " = " (get x 1) " ") " = getelementptr "))))
                 (require (begins old prefix) "unit: address annotation mismatch")
                 (set-at! lines (pos line)
-                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x 1)))) (bytes old)))))))
-              (else (set-tag! runtime "yes")
+                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x flags)))) (bytes old)))))))
+              (else (unless (found runtime) (set-tag! runtime "yes"))
                      (when (= (tag guards) "drop") (put runtime "drop"))
                      (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
 
@@ -866,6 +931,7 @@ entry:
               (progn
                 (require (begins text "}") "unit: missing function trailer")
                 (write "}") (write (eu-runtime))
+                (when (= (tag runtime) "tag") (write (eu-tag-check)))
                 (when (> (size runtime) 0) (write (eu-nullable-drop)))
                 (write (slice text 1 (bytes text))))
               (write text))))

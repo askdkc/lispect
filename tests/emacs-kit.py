@@ -117,7 +117,7 @@ def audit(kit, work, reference=None):
     verify_guards = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))["without_spans"]
     inputs = {}
     guards = {}
-    joins = selected = guarded_joins = loop_guards = 0
+    tag_checks = joins = selected = guarded_joins = loop_guards = 0
     for group in ('core', 'gnu', 'helpers'):
         names = (kit / group / 'objects.txt').read_text().splitlines()
         assert names and len(set(names)) == len(names)
@@ -129,7 +129,9 @@ def audit(kit, work, reference=None):
             ir = (build / group / Path(name).with_suffix('.native.ll')).read_bytes()
             verify_guards(ir.decode())
             calls = ir.count(b'call void @__lispect_span(')
-            assert ir.count(b'define private void @__lispect_span(') == int(calls > 0)
+            tags = ir.count(b'call void @__lispect_tag(')
+            tag_checks += tags
+            assert ir.count(b'define private void @__lispect_span(') == int(calls + tags > 0)
             guards[group] += calls
             loop_guards += audit_loop_guards(ir)
             joins += len(re.findall(rb'^  %lp\.base\.\d+ = phi ptr ', ir, re.M))
@@ -146,6 +148,8 @@ def audit(kit, work, reference=None):
     assert command.count("call void @__lispect_span(ptr %frame,") == 7
     audit_closure_edge(kit, build)
     assert all(guards.values()), guards
+    assert tag_checks, "No disjoint pointer tags checked"
+    print(f"Checked {tag_checks} pointer tag operations")
     assert loop_guards, "No guarded loop-carried pointers"
     print(f"Bounds checks on {loop_guards} loop-carried addresses")
     assert joins and selected and guarded_joins, (joins, selected, guarded_joins)

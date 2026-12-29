@@ -123,6 +123,47 @@ release = "  call void @xfree(ptr %p)\n"
 done = "  ret ptr null\n"
 bounds = "memory access outside allocation"
 dead = "access outside allocation lifetime"
+bits = "  %addr = ptrtoint ptr %p to i64\n"
+back = "  %q = inttoptr i64 %next to ptr\n"
+plus = bits + "  %next = add nuw i64 %addr, 8\n" + back
+memory(stack + plus + store + done)
+memory(stack + plus.replace(", 8", ", 9") + store + done, bounds)
+memory(stack + bits + "  %next = sub i64 %addr, 1\n" + back + read + done, bounds)
+memory(stack + plus + "  ret ptr %q\n", "returning stack address")
+memory(heap + plus + "  call void @xfree(ptr %q)\n" + done, "free of interior address")
+memory(heap + plus + release + read + done, dead)
+tagged = bits + "  %tag = or disjoint i64 4, %addr\n  %next = and i64 %tag, -8\n" + back
+memory(heap + tagged + release + read + done, dead)
+memory(heap + bits + """  %slot = alloca i64, align 8
+  %tag = or disjoint i64 %addr, 4
+  store i64 %tag, ptr %slot, align 8
+  %saved = load i64, ptr %slot, align 8
+  %next = and i64 %saved, -8
+""" + back + release + read + done, dead)
+merged = memory(stack + bits + """  %h = call ptr @xmalloc(i64 32)
+  %other = ptrtoint ptr %h to i64
+  %first = add i64 %addr, 8
+  %second = sub i64 %other, -16
+  %next = select i1 %flag, i64 %first, i64 %second
+""" + back + read + done)
+assert "select i1 %flag, ptr %p, ptr %h" in merged
+assert "call void @__lispect_span(ptr %lp.base." in merged
+memory(stack + tagged + end + read + done, dead)
+# An integer distance is not a borrowed pointer into either operand.
+memory(stack + bits + "  %other = alloca i64, align 8\n"
+       "  %rhs = ptrtoint ptr %other to i64\n  %next = sub i64 %addr, %rhs\n"
+       + back + "  ret ptr %q\n")
+loop = memory(stack + bits + """  br label %loop
+loop:
+  %cursor = phi i64 [ %addr, %entry ], [ %next, %loop ]
+  %q = inttoptr i64 %cursor to ptr
+  store i64 1, ptr %q, align 8
+  %next = add i64 %cursor, 8
+  br i1 %flag, label %loop, label %exit
+exit:
+  ret ptr null
+""")
+assert "call void @__lispect_span(ptr %p, ptr %q," in loop
 memory(stack + start + offset + store + read + end + done)
 memory(stack + offset + start + end + start + read + end + done)
 memory(heap + offset + store + release + done)
@@ -456,6 +497,18 @@ entry:
   call void @rpl_free(ptr %loaded)
   ret void
 }
+define void @tagged(i32 %i) {
+entry:
+  %p = alloca [16 x i8], align 8
+  %a = ptrtoint ptr %p to i64
+  %step = sext i32 %i to i64
+  %b = add nuw nsw i64 %step, %a
+  %tag = or disjoint i64 %b, 4
+  %next = and i64 %tag, -8
+  %q = inttoptr i64 %next to ptr
+  store volatile i64 42, ptr %q, align 8
+  ret void
+}
 define void @drop(i64 %i) {
 entry:
   %p = call ptr @malloc(i64 32)
@@ -464,6 +517,18 @@ entry:
   ret void
 }
 """
+# Replay the same branch and release cases through word-sized addresses.
+words = guarded[guarded.index("define void @either("):guarded.index("define void @walk(")]
+words = words.replace("@either(", "@either_word(").replace("@choice(", "@choice_word(")
+words = words.replace("  br label %join\ndynamic:", "  %a = ptrtoint ptr %buf to i64\n  br label %join\ndynamic:")
+words = words.replace("  br label %join\njoin:", "  %b = ptrtoint ptr %alloc to i64\n  br label %join\njoin:")
+words = words.replace("  %p = phi ptr [ %buf, %local ], [ %alloc, %dynamic ]",
+                      "  %word = phi i64 [ %a, %local ], [ %b, %dynamic ]\n  %p = inttoptr i64 %word to ptr")
+words = words.replace("  %p = select i1 %flag, ptr %small, ptr %large", """  %a = ptrtoint ptr %small to i64
+  %b = ptrtoint ptr %large to i64
+  %word = select i1 %flag, i64 %a, i64 %b
+  %p = inttoptr i64 %word to ptr""")
+guarded += words
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     ir = root / "guards.ll"
@@ -471,15 +536,22 @@ with tempfile.TemporaryDirectory() as tmp:
     driver["translate"](str(compiler), ir)
     native = root / "guards.native.ll"
     code = native.read_text()
-    assert code.count("call void @__lispect_span(") == 12
+    assert code.count("call void @__lispect_span(") == 15
+    assert "call void @__lispect_tag(i64 %b, i64 4)" in code
+    assert "%b = add i64 %step, %a" in code
+    reverse = code.replace("tag(i64 %b, i64 4)", "tag(i64 4, i64 %b)")
+    driver["verify"](guarded.replace("or disjoint i64 %b, 4", "or disjoint i64 4, %b"),
+                     reverse.replace("or disjoint i64 %b, 4", "or disjoint i64 4, %b"))
     assert "call void @__lispect_span(ptr %p, ptr %data, i64 %n, i64 1, i64 %bytes)" in code
     assert "call void @__lispect_drop(ptr %p, ptr %loaded, i64 1)" in code
     assert "call void @__lispect_span(ptr %base, ptr %p, i64 %n, i64 1, i64 1)" in code
-    assert code.count("call void @__lispect_drop(") == 3
-    assert code.count(" = phi i64 ") == 4
-    assert code.count(" = select i1 %flag, i64 ") == 3
+    assert code.count("call void @__lispect_drop(") == 4
+    assert code.count(" = phi i64 ") == 8
+    assert code.count(" = select i1 %flag, i64 ") == 7
     assert "getelementptr inbounds" not in code
-    for changed in [code.replace("i64 1, i64 %bytes)", "i64 1, i64 1)", 1),
+    for changed in [code.replace("@__lispect_tag(i64 %b, i64 4)", "@__lispect_tag(i64 %a, i64 4)"),
+                    code.replace("%overlap = and", "%overlap = or"),
+                    code.replace("i64 1, i64 %bytes)", "i64 1, i64 1)", 1),
                     code.replace("ptr %b, ptr %right", "ptr %b, ptr %left", 1),
                     code.replace("phi i64 [ 4, %local ]", "phi i64 [ 4, %dynamic ]", 1),
                     code.replace("select i1 %flag, i64", "select i1 %other, i64", 1),
@@ -508,11 +580,12 @@ entry:
 #include <stdlib.h>
 #include <signal.h>
 extern unsigned char checked(long);
-extern void null_drop(void);
+extern void null_drop(void), tagged(int);
 extern void reloaded(long, long, long), compare(long, long, long), reloaded_drop(long);
 void *make_multibyte_string(void *p, long chars, long bytes) { return p; }
 void rpl_free(void *p) { free(p); }
 extern void walk(long, long, long);
+extern void either_word(long, long, long, long), choice_word(long, long);
 extern void either(long, long, long, long), choice(long, long);
 extern void copy_bytes(long, long), heap_bytes(long, long), drop(long);
 static void trapped(int signal_number) { _Exit(72); }
@@ -520,9 +593,10 @@ int main(int argc, char **argv) {
   signal(SIGTRAP, trapped);
   signal(SIGILL, trapped);
   switch (atoi(argv[1])) {
-  case 0: reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
+  case 0: tagged(0); tagged(8); reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
           null_drop(); assert(checked(0) == 42 && checked(7) == 42);
           copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0);
+          either_word(0,0,3,0); either_word(1,7,13,1); choice_word(0,3); choice_word(1,15);
           either(0,0,3,0); either(1,7,13,1);
           choice(0,3); choice(1,15); walk(8,1,7); walk(7,2,3); break;
   case 1: checked(-1); break;
@@ -545,6 +619,14 @@ int main(int argc, char **argv) {
   case 18: compare(1,0,8); break;
   case 19: compare(0,5,8); break;
   case 20: reloaded_drop(1); break;
+  case 21: tagged(4); break;
+  case 22: tagged(16); break;
+  case 23: tagged(-8); break;
+  case 24: either_word(0,99,4,0); break;
+  case 25: either_word(1,7,14,1); break;
+  case 26: either_word(0,7,0,1); break;
+  case 27: choice_word(0,4); break;
+  case 28: choice_word(1,16); break;
   }
   return 0;
 }
@@ -552,7 +634,7 @@ int main(int argc, char **argv) {
     for opt in ["-O0", "-O3"]:
         subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
                         native, "main.c", "-o", "probe"], cwd=root, check=True)
-        for case in range(21):
+        for case in range(29):
             result = subprocess.run([root / "probe", str(case)], cwd=root)
             assert result.returncode == (72 if case else 0), (opt, case, result)
 print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")
