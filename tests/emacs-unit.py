@@ -77,3 +77,82 @@ int main(void) {
         raise AssertionError("unsupported function accepted")
     assert not (root / "bad.native.ll").exists()
 print("Native block round trip, independent execution, invalid edges, types and effects passed")
+
+
+def memory(body, reason=None):
+    """Check imported SSA before any native code is emitted or executed."""
+    header = "define ptr @probe(i1 %flag) {"
+    source = driver["Function"](header, "entry:\n" + body, {}).source()
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "memory.lisp")
+        path.write_text(source)
+        result = subprocess.run([compiler, path], capture_output=True, text=True)
+        if reason is None:
+            assert result.returncode == 0, (source, result.stderr)
+        else:
+            assert result.returncode > 0 and "unit: " + reason in result.stderr, (source, result)
+            assert not result.stdout
+
+
+stack = "  %p = alloca [2 x i64], align 8\n"
+heap = "  %p = call ptr @xmalloc(i64 16)\n"
+offset = "  %q = getelementptr i8, ptr %p, i64 8\n"
+start = "  call void @llvm.lifetime.start.p0(i64 16, ptr %p)\n"
+end = "  call void @llvm.lifetime.end.p0(i64 16, ptr %p)\n"
+read = "  %v = load i64, ptr %q, align 8\n"
+store = "  store i64 42, ptr %q, align 8\n"
+release = "  call void @xfree(ptr %p)\n"
+done = "  ret ptr null\n"
+bounds = "memory access outside allocation"
+dead = "access outside allocation lifetime"
+memory(stack + start + offset + store + read + end + done)
+memory(stack + offset + start + end + start + read + end + done)
+memory(heap + offset + store + release + done)
+memory(stack + offset + read + start + done, dead)
+memory(stack + offset + start + end + read + done, dead)
+memory(stack + offset + "  ret ptr %q\n", "returning stack address")
+memory(stack + start.replace("16", "32") + done, "lifetime exceeds allocation")
+memory(stack.replace("[2 x i64]", "%struct.opaque") + start +
+       offset.replace("i64 8", "i64 12") + read + done, bounds)
+memory("  %p = call ptr @calloc(i64 2, i64 8)\n" +
+       offset.replace("i64 8", "i64 16") + store + done, bounds)
+indexed = "  %q = getelementptr [2 x i64], ptr %p, i64 0, i64 1\n"
+memory(stack + indexed + store + done)
+memory(stack + indexed.replace("i64 1", "i64 2") + store + done, bounds)
+memory(stack + offset.replace("i64 8", "i64 16") +
+       "  call void @llvm.memset.p0.i64(ptr %q, i8 0, i64 0, i1 false)\n" + done)
+memory(stack + release + done, "free of stack allocation")
+memory(heap + offset + release.replace("%p", "%q") + done, "free of interior address")
+memory(heap + release + release + done, dead)
+memory(heap + offset + release + store + done, dead)
+memory(heap + release + "  ret ptr %p\n", dead)
+memory(stack + offset.replace("i64 8", "i64 -1") + read + done, bounds)
+memory(heap + offset.replace("i64 8", "i64 9") + store + done, bounds)
+memory(stack + offset + "  call void @llvm.memcpy.p0.p0.i64(ptr %q, ptr %p, i64 9, i1 false)\n" + done, bounds)
+memory(stack + offset + "  call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %q, i64 9, i1 false)\n" + done, bounds)
+memory(stack + offset + "  call void @llvm.memset.p0.i64(ptr %q, i8 0, i64 9, i1 false)\n" + done, bounds)
+memory(store.replace("%q", "null") + done, "null memory access")
+memory(stack + """  %i = ptrtoint ptr %p to i64
+  %q = inttoptr i64 %i to ptr
+  ret ptr %q
+""", "returning stack address")
+diamond = """  br i1 %flag, label %a, label %b
+a:
+  br label %join
+b:
+  br label %join
+join:
+  %q = phi ptr [ %p, %a ], [ %p, %b ]
+"""
+memory(heap + diamond + store + release + done)
+memory(heap + diamond.replace("b:\n", "b:\n" + release) + store + done, dead)
+loop = """  br label %again
+again:
+  store i8 1, ptr %p, align 1
+  call void @free(ptr %p)
+  br i1 %flag, label %again, label %exit
+exit:
+"""
+memory(heap + loop + done, dead)
+memory(loop.replace("again:\n", "again:\n" + heap) + done)
+print("Allocation bounds, address escape, branch and loop lifetimes passed")
