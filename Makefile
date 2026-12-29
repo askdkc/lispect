@@ -475,6 +475,7 @@ test-emacs-editor: emacs-editor
 .PHONY: test-emacs-tools
 test-emacs-tools: emacs-module emacs-core
 	python3 tests/emacs-source.py
+	python3 tests/emacs-plan.py
 	python3 tests/emacs-unit.py "$(ARM_OUT)/lispect-unit"
 	python3 bench/emacs/core/flow-check.py
 	python3 bench/emacs/core/memory-check.py $(ARM_OUT)/lispect-core

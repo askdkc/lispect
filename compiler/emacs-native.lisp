@@ -501,10 +501,12 @@ static int lp_preloaded(V sym,V unit_file){
     (if (= (size guards) 0) "1" (join guards "&&"))))
 ; Both dump and on-demand units have already passed scope analysis.
 ; Only on-demand libraries defer their top-level defalias to load time.
+(defun en-check-mode () bool
+  (or (= (arg 0) "check-preload") (= (arg 0) "check-library")))
 (defun en-captured-mode () bool
-  (or (= (arg 0) "eln-preload") (en-library-mode)))
+  (or (en-check-mode) (= (arg 0) "eln-preload") (en-library-mode)))
 (defun en-library-mode () bool
-  (or (= (arg 0) "eln-library") (= (arg 0) "eln-library-batch")))
+  (or (= (arg 0) "check-library") (= (arg 0) "eln-library") (= (arg 0) "eln-library-batch")))
 (defun en-install ((u node) (f node) (x node) (ps node)) str
   (cond
     ((em-directive? (head x)) (cat (en-label f) "()"))
@@ -586,7 +588,8 @@ static int lp_preloaded(V sym,V unit_file){
       (fold (i 3 (argc)) (k 0)
         (when (begins (arg i) "--inline=")
           (en-private-helpers u (slice (arg i) 9 (bytes (arg i))))) 0))
-    (when (and (= (arg 0) "eln-library-batch") (begins (get dirs 0) "--inline="))
+    (when (and (or (en-check-mode) (= (arg 0) "eln-library-batch"))
+               (> (size dirs) 0) (begins (get dirs 0) "--inline="))
       (let ((opt (get dirs 0)))
         (en-private-helpers u (slice opt 9 (bytes opt)))))
     (en-start u (cat4 "V macrop=" (en-read u "macrop") ",specialp=" (cat (en-read u "special-form-p") ";")))
@@ -603,7 +606,10 @@ static int lp_preloaded(V sym,V unit_file){
         (if (and lex (or fun extra (em-directive? op)) (en-attempt u entry f strict))
           (em-advance (if fun native other) 1)
           (progn
-            (when strict (error (cat4 "E_ELN: host form required: " op " " (get f 4))))
+            (when strict
+              (if (en-check-mode)
+                (print (cat4 "reject\t" (tag count) "\t" (cat3 (get x 1) "\t" (get f 4))))
+                (error (cat4 "E_ELN: host form required: " op " " (get f 4)))))
             (when (and (= (arg 0) "report-eln") fun)
               (print (cat4 "host\t" (get x 1) "\t" (if lex (get f 4) "dynamic-scope"))))
             (en-start u (en-host u (tag entry) lex))
@@ -615,7 +621,18 @@ static int lp_preloaded(V sym,V unit_file){
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
     (put stats (decimal (- (- (pos count) (pos defs)) (pos other)))) (put stats (tag other))
-    (if (= (arg 0) "report-eln") "" (en-finish u abi))))
+    (if (or (en-check-mode) (= (arg 0) "report-eln")) "" (en-finish u abi))))
+; Perform the same strict lowering as a captured unit, without loading
+; the target, invoking clang or publishing any executable code.
+(defun en-check-main () unit
+  (require (or (= (argc) 2) (and (= (argc) 3) (begins (arg 2) "--inline=")))
+           "usage: check-library|check-preload FILE.el [--inline=FILE]")
+  (let ((stats (node "")) (deps (node "")))
+    (when (= (argc) 3) (put deps (arg 2)))
+    (en-unit (read-file (arg 1)) true stats "" deps)
+    (require (and (> (pos (at stats 0)) 0) (= (get stats 3) "0") (= (get stats 4) "0"))
+             "E_ELN: incomplete captured unit")
+    (print (cat "checked\t" (get stats 0)))))
 (defun en-main () unit
   (require (and (>= (argc) 2) (or (= (arg 0) "report-eln") (= (arg 0) "emit-eln") (>= (argc) 3)))
            "usage: lispect-emacs eln|eln-strict FILE.el OUT.eln [--emacs=EXECUTABLE] [--deps=DIR]")

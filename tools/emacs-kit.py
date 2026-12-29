@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "target/arm64"
 IMPORT = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
 REBUILD = runpy.run_path(str(ROOT / "tools/emacs-rebuild.py"))
+PLAN = runpy.run_path(str(ROOT / "tools/emacs-plan.py"))
 PROGRAMS = {
     "emacsclient": "bin", "etags": "bin", "ebrowse": "bin",
     "movemail": "libexec", "hexl": "libexec",
@@ -340,7 +341,7 @@ def append_captured(build, candidates, source):
             selected.write(row + "\n")
 
 
-def preload(build, frameworks, env, jobs):
+def prepare_preloads(build, env):
     # Loading a real native unit during pdump also lets Emacs relocate
     # the system ELN directory against the installed binary at startup.
     boot = build / "core/bootstrap-emacs"
@@ -350,8 +351,6 @@ def preload(build, frameworks, env, jobs):
     if not re.fullmatch(r"[0-9_]+-[0-9a-f]+", version):
         raise ValueError(f"unexpected native version {version!r}")
     path = Path("native-lisp", version, "preloaded")
-    (build / path).mkdir(parents=True)
-    (frameworks / path).mkdir(parents=True)
     probe_env = dict(env, EMACSLOADPATH=str(build / "lisp"))
     run(boot, "-Q", "--batch", "-l", ROOT / "emacs/preload.el", build, env=probe_env)
     # The bootstrap interpreter loads extra libraries for macro expansion.
@@ -374,23 +373,16 @@ def preload(build, frameworks, env, jobs):
     if len(definitions) != len((build / "selected.sexp").read_text().splitlines()):
         raise ValueError("preload selection count mismatch")
 
-    inlines = preload_inlines(build, candidates, definitions)
-
-    def compile_chunk(start):
+    preload_inlines(build, candidates, definitions)
+    units = []
+    for start in range(0, len(definitions), 100):
         chunk = definitions[start:start+100]
         unit = f"lispect-preload-{start//100:03d}"
         source = build / (unit + ".el")
         source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(chunk) + "\n")
-        rel = path / (unit + ".eln")
-        run(BIN / "lispect-emacs", "eln-preload", source, build / rel,
-            "--emacs=" + str(boot), "--inline=" + str(inlines), env=probe_env)
-        shutil.copy2(build / rel, frameworks / rel)
-        return rel
-
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        units = list(pool.map(compile_chunk, range(0, len(definitions), 100)))
+        units.append(path / (unit + ".eln"))
     shutil.copy2(ROOT / "emacs/library-loader.el", build / "library-loader.el")
-    with hook.open("x") as out:
+    with (build / "site-load.el").open("x") as out:
         out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
         out.write('  (load (expand-file-name "../library-loader.el") nil t t)\n')
         out.write("  (lispect--remember-inlines)\n")
@@ -400,8 +392,8 @@ def preload(build, frameworks, env, jobs):
             out.write(f'  (let ((lispect--loading (list -{index})))\n'
                       f'    (load (expand-file-name "../{rel}") nil nil t))\n')
         out.write("  (lispect--bind-inlines))\n")
-    print(f"Preloading {len(definitions)} strict Lispect definitions", flush=True)
-    return frameworks / path
+    print(f"Prepared {len(definitions)} preload definitions", flush=True)
+    return version
 
 
 def inline_record(name, number, slot, raw):
@@ -411,7 +403,7 @@ def inline_record(name, number, slot, raw):
     return f"{owner} ({number} {slot} ".encode() + raw.strip()[1:] + b"\n"
 
 
-def libraries(build, contents, native, jobs, env):
+def prepare_libraries(build, contents, stage):
     """Replace exactly the bytecode definitions recorded by the compiler."""
     preloaded = set((build / "preloaded.txt").read_text().splitlines())
     if "subr.el" not in preloaded:
@@ -419,11 +411,11 @@ def libraries(build, contents, native, jobs, env):
     grouped = {name: rows for name, rows in capture_sites(build).items() if name not in preloaded}
     sources = build / "libraries"
     sources.mkdir()
-    # Link outside the app bundle. Publish the complete directory only
-    # after every batch has finished successfully, before signing.
-    output = build / "library-units"
-    output.mkdir()
-    tasks, changes, manifest = [], [], []
+    output = stage / "lispect"
+    output.mkdir(parents=True)
+    patches = build / "library-patches"
+    patches.mkdir()
+    count, changed, manifest = 0, 0, []
     templates = bytearray()
     # Bound the size of top_level_run and its relocation pool. A large
     # library may span multiple ELNs, each registered at its own first use.
@@ -444,7 +436,7 @@ def libraries(build, contents, native, jobs, env):
             form = verified_site(data, name, record)
             last = start + size
             chunk, slot = divmod(len(accepted), limit)
-            number = len(tasks) + chunk
+            number = count + chunk
             loader = "lispect--macro" if form.startswith("(defmacro ") else "lispect--fn"
             stub = f"\n(defalias '{sym} ({loader} {number} {slot}))".encode()
             if len(stub) > size:
@@ -463,46 +455,28 @@ def libraries(build, contents, native, jobs, env):
             manifest.append(f"{name}\t{sym}\t{number}\t{slot}\t{start}\t{size}\t{signature}\n")
         for start in range(0, len(accepted), limit):
             forms = accepted[start:start+limit]
-            source = sources / f"lib-{len(tasks)}.el"
+            source = sources / f"lib-{count}.el"
             source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
-            deps = sources
             helpers = library_inlines(build, grouped, name, forms, original)
             if helpers:
                 private = source.with_suffix(".inline.el")
                 private.write_text("\n".join(helpers) + "\n")
-                deps = "--inline=" + str(private)
-            tasks.append((source, output / source.with_suffix(".eln").name, deps))
+            count += 1
         if accepted:
-            changes.append((target, data))
-
-    def compile_batch(index):
-        batch = tasks[index:index+12]
-        args = [item for task in batch for item in task]
-        with (sources / f"batch-{index}.log").open("wb") as log:
-            run(BIN / "lispect-emacs", "eln-library-batch", build / "core/bootstrap-emacs",
-                *args, stdout=log, stderr=subprocess.STDOUT,
-                env=dict(env, EMACSLOADPATH=str(build / "lisp")))
-
-    with ThreadPoolExecutor(max_workers=jobs) as pool:
-        # Start the heaviest batches first without changing stable library IDs.
-        order = sorted(range(0, len(tasks), 12), reverse=True,
-                       key=lambda i: sum(src.stat().st_size for src, _, _ in tasks[i:i+12]))
-        list(pool.map(compile_batch, order))
+            patch = patches / (name + "c")
+            patch.parent.mkdir(parents=True, exist_ok=True)
+            patch.write_bytes(data)
+            changed += 1
     (output / "inline.dat").write_bytes(templates)
-    output.rename(native / "lispect")
-    for target, data in changes:
-        target.write_bytes(data)
     (build / "libraries.tsv").write_text("".join(manifest))
-    print(f"Compiled {len(manifest)} definitions in {len(tasks)} native units for {len(changes)} on-demand libraries", flush=True)
+    print(f"Prepared {len(manifest)} definitions in {count} units for {changed} libraries", flush=True)
 
 
 def dump(kit, dest, jobs):
     build = dest / 'build'
     app = dest / "Lispect.app"
     contents = app / "Contents"
-    bin_dir = contents / "MacOS"
-    frameworks = contents / "Frameworks"
-    frameworks.mkdir(exist_ok=True)
+    (contents / "Frameworks").mkdir(exist_ok=True)
     (build / "etc").symlink_to(contents / "Resources/etc")
     # During dump the compression handler cannot yet be autoloaded.
     # Expand sources in an isolated tree, keeping bytecode newer.
@@ -516,13 +490,48 @@ def dump(kit, dest, jobs):
             shutil.copyfileobj(inp, out)
         os.utime(plain, (0, 0))
     (build / "native-lisp").mkdir()
-    env = {k: v for k, v in os.environ.items() if not k.startswith("EMACS")}
-    home = build / "home"
-    home.mkdir()
-    env.update(LC_ALL="C", HOME=str(home), EMACSDATA=str(build / "etc"),
-               EMACSDOC=str(build / "etc"), EMACSPATH=str(build / "core"))
+    (build / "home").mkdir()
+    env = build_environment(build)
     byte_compile(kit, dest, jobs, env)
-    units = preload(build, frameworks, env, jobs)
+    version = prepare_preloads(build, env)
+    prepare_libraries(build, contents, build / "staged")
+    (build / "strict.pending").write_text(version)
+    finish(dest, jobs)
+
+
+def build_environment(build):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMACS")}
+    env.update(LC_ALL="C", HOME=str(build / "home"), EMACSDATA=str(build / "etc"),
+               EMACSDOC=str(build / "etc"), EMACSPATH=str(build / "core"))
+    return env
+
+
+def finish(dest, jobs):
+    build = dest / "build"
+    pending = build / "strict.pending"
+    if not pending.is_file():
+        raise ValueError("No pending strict compilation in this work directory")
+    version = pending.read_text()
+    if not re.fullmatch(r"[0-9_]+-[0-9a-f]+", version):
+        raise ValueError("Invalid pending native ABI")
+    app = dest / "Lispect.app"
+    contents = app / "Contents"
+    lib = contents / "Resources/lisp"
+    bin_dir = contents / "MacOS"
+    frameworks = contents / "Frameworks"
+    path = Path("native-lisp", version)
+    units = frameworks / path / "preloaded"
+    stage = build / "staged"
+    env = build_environment(build)
+    if (bin_dir / "Emacs").exists() or (frameworks / path).exists():
+        raise ValueError("Will not replace a published build")
+    PLAN["compile_units"](build, stage, jobs, env)
+    # No bundle changes until every captured unit is ready.
+    pending.rename(build / "strict.complete")
+    shutil.copytree(stage / "preloaded", build / path / "preloaded")
+    (frameworks / path).parent.mkdir(parents=True, exist_ok=True)
+    stage.rename(frameworks / path)
+    shutil.copy2(build / "site-load.el", build / "lisp/site-load.el")
     shutil.copy2(build / "core/temacs", build / "core/emacs")
     with (build / "dump.log").open("wb") as log:
         run("./temacs", "-batch", "-l", "loadup", "--temacs=pdump",
@@ -532,7 +541,7 @@ def dump(kit, dest, jobs):
     (build / "lisp/site-load.el").unlink()
     shutil.copy2(build / "core/temacs", bin_dir / "Emacs")
     shutil.copy2(build / "core/emacs.pdmp", bin_dir / "libexec/Emacs.pdmp")
-    libraries(build, contents, units.parent, jobs, env)
+    shutil.copytree(build / "library-patches", lib, dirs_exist_ok=True)
     run("codesign", "--force", "--deep", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", units,
@@ -540,22 +549,6 @@ def dump(kit, dest, jobs):
     run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tools/emacs-inventory.el",
         lib, build / "selected.sexp", build / "definitions.tsv")
 
-
-def rebuild(kit, dest, jobs):
-    config = json.loads((kit / 'kit.json').read_text())
-    if config["format"] != FORMAT:
-        raise ValueError("incompatible Emacs kit")
-    for path in kit.rglob("*"):
-        if path.is_symlink() or path.suffix in {".c", ".m", ".o", ".a", ".ll", ".pdmp", ".elc", ".eln"}:
-            raise ValueError(f"unexpected build input: {path}")
-    if kit in dest.parents:
-        raise ValueError("use a separate destination")
-    dest.mkdir(parents=True, exist_ok=False)
-    shutil.copytree(kit / "Contents", dest / "Lispect.app/Contents")
-    for group in ("core", "gnu", "helpers"):
-        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs)
-    link(kit, dest, config["link"])
-    dump(kit, dest, jobs)
     exe = dest / "Lispect.app/Contents/MacOS/Emacs"
     editor = dest / "editor"
     editor.mkdir()
@@ -573,7 +566,33 @@ def rebuild(kit, dest, jobs):
     print(f"Rebuilt {exe}")
 
 
-if __name__ == '__main__':
+def rebuild(kit, dest, jobs):
+    config = json.loads((kit / 'kit.json').read_text())
+    if config["format"] != FORMAT:
+        raise ValueError("incompatible Emacs kit")
+    for path in kit.rglob("*"):
+        if path.is_symlink() or path.suffix in {".c", ".m", ".o", ".a", ".ll", ".pdmp", ".elc", ".eln"}:
+            raise ValueError(f"unexpected build input: {path}")
+    if kit in dest.parents:
+        raise ValueError("use a separate destination")
+    dest.mkdir(parents=True, exist_ok=False)
+    shutil.copytree(kit / "Contents", dest / "Lispect.app/Contents")
+    for group in ("core", "gnu", "helpers"):
+        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs)
+    link(kit, dest, config["link"])
+    dump(kit, dest, jobs)
+
+
+if __name__ == '__main__' and sys.argv[1:2] == ["retry"]:
+    cli = argparse.ArgumentParser(prog="lispect emacs retry")
+    cli.add_argument("work", type=Path)
+    cli.add_argument("jobs", type=int, nargs="?", default=6)
+    a = cli.parse_args(sys.argv[2:])
+    try:
+        finish(a.work.resolve(), a.jobs)
+    except (ValueError, OSError) as exc:
+        cli.error(str(exc))
+elif __name__ == '__main__':
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("mode", choices=["export", "rebuild"])
     cli.add_argument("source", type=Path)
