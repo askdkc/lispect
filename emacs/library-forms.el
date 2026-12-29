@@ -281,12 +281,12 @@
                     (lispect-literal-p (cdr x) inner)))))))
 
 (defun lispect-arguments-p (args env)
-  ;; The compiler uses the MANY calling convention for rest arguments.
-  ;; Fixed-arity native subrs have at most eight positional arguments.
+  ;; Wide fixed signatures share the vector ABI with &rest. Keep
+  ;; the positional count within the byte compiler's argument field.
   (and (proper-list-p args)
        (let ((rest (memq '&rest args)))
          (and (if rest (= (length rest) 2)
-                (<= (- (length args) (if (memq '&optional args) 1 0)) 8))
+                (<= (- (length args) (if (memq '&optional args) 1 0)) 127))
               (seq-every-p (lambda (s) (or (memq s '(&optional &rest))
                                            (lispect-binding-p s env))) args)))))
 

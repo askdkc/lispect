@@ -105,6 +105,9 @@ source = """;;; -*- lexical-binding: t; -*-
         (lambda (y) (interactive "p") (1+ y))))
 (defun lp-grid! (item@cell)
   (let ((.count 2)) (list .count item@cell 5x5-test-value 2C-test-value 1.25e-3)))
+(defun lp-ten (a b c d e f g h i &optional j)
+  (setq lp-invocations (1+ lp-invocations))
+  (list a b c d e f g h i j))
 (defun lp-wide (a b c d e f g h)
   (lambda (i &optional j) (list a b c d e f g h i j)))
 (defun lp-shared (x)
@@ -155,6 +158,15 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                    (lp-trap nil) (boundp 'lp-local)
                    (lp-scoped 13) (lp-tagged 'outer) (lp-escaped (list nil)) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
                    (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
+                   (func-arity 'lp-ten) (func-arity (symbol-function 'lp-ten))
+                   (lp-ten 1 2 3 4 5 6 7 8 9)
+                   (apply #'lp-ten (number-sequence 1 10))
+                   (eval '(lp-ten 1 2 3 4 5 6 7 8 9))
+                   (condition-case e (funcall (symbol-function 'lp-ten) 1 2 3 4 5 6 7 8)
+                     (wrong-number-of-arguments (list (car e) (nth 2 e))))
+                   (condition-case e (apply #'lp-ten (number-sequence 1 11))
+                     (wrong-number-of-arguments (list (car e) (nth 2 e))))
+                   lp-invocations
                    (lp-computed 2) lp-invocations
                    (command-modes 'lp-computed)
                    (call-interactively 'lp-computed t)
@@ -171,7 +183,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
-        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-grid!', 'lp-wide', 'lp-shared']
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-grid!', 'lp-ten', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -186,7 +198,7 @@ with tempfile.TemporaryDirectory() as tmp:
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-grid! lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-grid! lp-ten lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))

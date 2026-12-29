@@ -137,7 +137,7 @@ V comp_unit;
     (put args (if (< idx 0) (en-read u sym) (cat3 "FIX(" (decimal idx) ")")))
     (put args (en-string u label))
     (put args (cat3 "FIX(" (get ps 0) ")"))
-    (put args (if (en-many ps) "NIL" (cat3 "FIX(" (get ps 1) ")")))
+    (put args (if (= (get ps 1) "emacs_variadic_function") "NIL" (cat3 "FIX(" (get ps 1) ")")))
     (put args meta) (put args "unit")
     (cat3 "SUBR(" (join args ",") ")")))
 (defun en-many ((ps node)) bool (or (= (get ps 1) "emacs_variadic_function") (> (pos (at ps 1)) 8)))
@@ -186,22 +186,25 @@ V comp_unit;
     (put out "lp_entry:;")
     (put out (join (at f 0) "\n"))
     (put out "}") (join out "\n")))
+; Emacs 31 dispatches a finite maximum above eight via aMANY. Keep
+; the real maximum for func-arity. funcall_subr checks only the minimum
+; on this path, so reject excess arguments before evaluating any body.
+(defun en-wide-fixed ((ps node)) bool
+  (and (/= (get ps 1) "emacs_variadic_function") (> (pos (at ps 1)) 8)))
+(defun en-limit-arguments ((f node) (ps node) (callee str)) unit
+  (let* ((signal (em-ref f "signal")) (wrong (em-ref f "wrong-number-of-arguments"))
+         (check (cat4 "if(n>" (get ps 1) "){FN(3,"
+                 (cat4 signal "," wrong (cat3 ",MANY(1125,2," callee ",FIX(n)));return NIL;}"))))
+         (lines (one "" (node check))))
+    (each (at f 0) (lambda ((line node)) unit (push! lines line)))
+    (set-at! f 0 lines)))
 (defun en-lambda ((child node) (ps node)) str
   (let* ((u (at child 9)) (idx (+ 2 (size (at u 4)))))
     (when (= (size ps) 2) (put ps ""))
     (put ps "nil") (put ps "")
     (put (at u 4) (en-label child))
-    ; The Emacs ABI uses MANY above eight positional slots, including
-    ; hidden captures. Its dispatcher checks only the minimum in that
-    ; case, so enforce the fixed maximum before executing the body.
-    (when (and (en-many ps) (/= (get ps 1) "emacs_variadic_function"))
-      (let* ((signal (em-ref child "signal")) (wrong (em-ref child "wrong-number-of-arguments"))
-             (check (cat4 "if(n>" (get ps 1) "){FN(3,"
-                     (cat4 signal "," wrong (cat3 ",MANY(1125,2,d_reloc[" (decimal idx)
-                       "],FIX(n)));return NIL;}"))))
-             (lines (one "" (node check))))
-        (each (at child 0) (lambda ((line node)) unit (push! lines line)))
-        (set-at! child 0 lines)))
+    (when (en-wide-fixed ps)
+      (en-limit-arguments child ps (cat3 "d_reloc[" (decimal idx) "]")))
     (put (at u 1) (en-function child ps))
     (en-start u (cat (en-register u "" (en-label child) ps idx) ";"))
     (when (en-captured-mode)
@@ -553,6 +556,8 @@ static int lp_preloaded(V sym,V unit_file){
                   (or yes (and (= (size m) 2) (em-captures? (at m 1)) (dt-uses x (tag m)))))))
       (set-tag! (at f 6) "cells"))
     (let ((ps (if (em-directive? (head x)) (em-top x f) (em-function x f))))
+      (when (and (not (found (at f 4))) (en-wide-fixed ps))
+        (en-limit-arguments f ps (em-ref f (get x 1))))
       (if (found (at f 4)) (progn (en-rollback u sizes) false)
         (let* ((guard (en-guard u f base)) (install (en-install u f x ps)))
           (move u (+ base (size (at f 1))))
