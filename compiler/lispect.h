@@ -12,9 +12,17 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef _WIN32
+#include <io.h>
+#include <fcntl.h>
+#include <conio.h>
+#include <locale.h>
+#include <wchar.h>
+#else
 #include <sys/wait.h>
 #include <unistd.h>
 #include <termios.h>
+#endif
 
 typedef struct Object Object;
 typedef struct {
@@ -502,6 +510,9 @@ static V p_read(V path) {
     return ref(o);
 }
 
+#ifdef _WIN32
+#include "lispect-windows.h"
+#else
 // The only external compiler operation accepts already generated C, never Lisp.
 // Use argv directly so neither source paths nor output names enter a shell.
 static int wait_for(pid_t child) {
@@ -529,12 +540,17 @@ static V p_process(V command, V input) {
     FILE *in = tmpfile(), *out = tmpfile(), *err = tmpfile();
     if (!in || !out || !err || fputs(str(input), in) < 0 || fseek(in, 0, SEEK_SET))
         die("cannot stage process");
-    char **av = (char **)calloc(command.o->len + 2, sizeof *av);
+    char **av = (char **)calloc(command.o->len + 3, sizeof *av);
     if (!av) die("out of memory");
-    av[0] = (char *)str(p_tag(command));
-    if (!*av[0]) av[0] = args[-1];
+    const char *name = str(p_tag(command));
+    size_t start = 0;
+#ifdef LISPECT_ROSETTA_VM
+    // Empty names re-enter the runner, even for non-executable guest files.
+    if (!*name) av[start++] = args[-2];
+#endif
+    av[start++] = *name ? (char *)name : args[-1];
     for (size_t i = 0; i < command.o->len; ++i)
-        av[i + 1] = (char *)str(p_tag(command.o->items[i]));
+        av[i + start] = (char *)str(p_tag(command.o->items[i]));
     publish_stdout();
     pid_t pid = fork();
     if (!pid) {
@@ -656,6 +672,7 @@ static V solver_request(V input, bool optional) {
     return ref(answer);
 }
 
+#endif
 static V p_z3(V input) { return solver_request(input, false); }
 static V p_probe(V input) { return solver_request(input, true); }
 
@@ -772,7 +789,11 @@ static V p_assemble(V src, V path, V dest, V rules, V visitor);
 #else
 static V p_assemble(V src, V path, V dest, V rules, V visitor) { return num(0); }
 #endif
+#ifdef LISPECT_ROSETTA_VM
+static V p_step(V op, V x, V y);
+#else
 static V p_step(V op, V x, V y) { die("native-step outside lowering"); }
+#endif
 
 static V p_isarm(void) {
 #ifdef LISPECT_ARM64_IMAGE
@@ -786,6 +807,7 @@ static V p_isarm(void) {
 #ifdef LISPECT_ARM64_IMAGE
 static bool arm64_image(const char *source, const char *dest);
 #endif
+#ifndef _WIN32
 static bool build(const char *source, const char *dest) {
     char tmp[PATH_MAX], cfile[PATH_MAX], exe[PATH_MAX];
     if (snprintf(tmp, sizeof tmp, "%s.tmp.XXXXXX", dest) >= (int)sizeof(tmp) - 16 ||
@@ -879,9 +901,29 @@ static V p_run(V code, V skip) {
         exit(status);
     return num(0);
 }
+#endif
 #if !defined(LISPECT_SHARED) && !defined(LISPECT_ARM64_IMAGE)
 static V entry(V, V *);
+#if defined(_WIN32) && defined(UNICODE)
+int wmain(int argc, wchar_t **wide) {
+    if (!setlocale(LC_CTYPE, ".UTF-8")) die("UTF-8 runtime required");
+    char **argv = calloc((size_t)argc + 1, sizeof *argv);
+    if (!argv) die("out of memory");
+    for (int i = 0; i < argc; ++i) {
+        size_t n = wcstombs(NULL, wide[i], 0);
+        if (n == (size_t)-1) die("invalid argument encoding");
+        argv[i] = malloc(n + 1);
+        if (!argv[i]) die("out of memory");
+        if (wcstombs(argv[i], wide[i], n + 1) != n) die("invalid argument");
+    }
+#else
 int main(int argc, char **argv) {
+#endif
+#ifdef _WIN32
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
+    _setmode(_fileno(stderr), _O_BINARY);
+#endif
     nargs = argc - 1;
     args = argv + 1;
     entry(num(0), NULL);

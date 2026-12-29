@@ -1,0 +1,46 @@
+; One executable tests the child and parent paths. An empty command name
+; re-enters the current application, including when hosted by Rosetta.
+(defun payload () str
+  (fold (i 0 13) (s "0123456789") (cat s s)))
+
+(defun child () unit
+  (assert (= (argc) 6))
+  (assert (= (arg 1) ""))
+  (assert (= (arg 2) "two words"))
+  (assert (= (arg 3) "a\\\"b\\"))
+  (assert (= (arg 4) "日本語"))
+  (assert (= (arg 5) "& | < > %PATH%"))
+  (let ((s (payload)))
+    (write s)
+    (console "stderr" s)
+    (assert (= (read-file "-") s))))
+
+(defun parent () unit
+  (let ((cmd (node "")) (s (payload)))
+    (push! cmd (node "child"))
+    (push! cmd (node ""))
+    (push! cmd (node "two words"))
+    (push! cmd (node "a\\\"b\\"))
+    (push! cmd (node "日本語"))
+    (push! cmd (node "& | < > %PATH%"))
+    (let ((reply (run-process cmd s)))
+      (assert (= (tag reply) "0"))
+      (assert (= (tag (at reply 0)) s))
+      (assert (= (tag (at reply 1)) s))))
+  (let ((cmd (node "")))
+    (push! cmd (node "fail"))
+    (let ((reply (run-process cmd "")))
+      (assert (= (tag reply) "1"))
+      (assert (= (tag (at reply 0)) "before"))
+      (assert (= (tag (at reply 1)) "lispect: expected failure\n"))))
+  (assert (= (tag (run-process (node "lispect-missing-command-38102.exe") "")) "127"))
+  (print "process ok"))
+
+(cond ((= (argc) 0) (parent))
+      ((= (arg 0) "child") (child))
+      ((= (arg 0) "fail") (write "before") (error "expected failure"))
+      ((= (arg 0) "probe") (write (probe-z3 "(check-sat)\n")))
+      ((= (arg 0) "solver")
+       (assert (= (z3-query "(check-sat)\n(assert false)\n(check-sat)\n") "sat\nunsat\n"))
+       (print "solver ok"))
+      (else (error "unknown test")))

@@ -1,0 +1,82 @@
+name: Windows x86-64 self-host
+
+on:
+  push:
+    branches: [ci/windows-self-host]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        env:
+          # Keep multiline Lisp strings byte-identical to the release source.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
+        with:
+          persist-credentials: false
+      - name: Install Zig and Z3 in the runner temp directory
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Install-Tool($Name, $Url, $SHA256) {
+            $archive = Join-Path $env:RUNNER_TEMP "$Name.zip"
+            $folder = Join-Path $env:RUNNER_TEMP "$Name tools"
+            Invoke-WebRequest -Uri $Url -OutFile $archive -MaximumRetryCount 2
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $SHA256) {
+              throw "$Name archive checksum mismatch"
+            }
+            New-Item -ItemType Directory -Path $folder | Out-Null
+            tar.exe -xf $archive -C $folder
+            if ($LASTEXITCODE) { throw "Cannot extract $Name" }
+            $exe = Get-ChildItem $folder -Recurse -Filter "$Name.exe" | Select-Object -First 1
+            if (!$exe) { throw "Missing $Name.exe" }
+            "LISPECT_$($Name.ToUpperInvariant())=$($exe.FullName)" >> $env:GITHUB_ENV
+            & $exe.FullName $(if ($Name -eq 'zig') { 'version' } else { '-version' })
+            if ($LASTEXITCODE) { throw "$Name failed" }
+          }
+          $index = Invoke-RestMethod https://ziglang.org/download/index.json
+          $zig = $index.'0.17.1'.'x86_64-windows'
+          Install-Tool zig $zig.tarball $zig.shasum
+          Install-Tool z3 'https://github.com/Z3Prover/z3/releases/download/z3-5.5.0/z3-5.5.0-x64-win.zip' '973a2821a7df4e4f2df78ca689f8380cad98a7a119f4449f80aa141d6001ee5a'
+      - name: Bootstrap on Windows from the checked-in seed
+        shell: pwsh
+        run: |
+          if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "Expected x86-64" }
+          python tools/bootstrap-hosted.py
+          if ($LASTEXITCODE) { throw "Bootstrap failed" }
+          Copy-Item compiler/lispect.lisp,examples/closures.lisp,examples/script.lisp,examples/verified.lisp,examples/rejected/overflow.lisp,tests/windows-process.lisp,tests/rosetta-windows.ps1 target/windows/
+          Set-Location target/windows
+          .\lispect.exe build windows-process.lisp -o process.exe
+          if ($LASTEXITCODE) { throw "Process fixture build failed" }
+      - name: Test Windows processes, Z3 and two compiler rebuilds
+        shell: pwsh
+        working-directory: target/windows
+        run: .\rosetta-windows.ps1 -CompilerOnly -SelfHost
+      - name: Run the ARM64 compiler on Windows through Rosetta.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import gzip,pathlib; pathlib.Path('target/windows/seed.arm64').write_bytes(gzip.open('bootstrap/lispect-arm64.gz').read())"
+          python tools/rosetta-dispatch.py > target/windows/rosetta-dispatch.inc
+          .\target\windows\lispect.exe emit-c compiler/rosetta.lisp > target/windows/driver.c
+          & $env:LISPECT_ZIG cc -target x86_64-windows-gnu -municode -s -std=c11 -O2 -Icompiler -Itarget/windows -include compiler/rosetta-vm.h target/windows/driver.c -o target/windows/Rosetta.exe
+          Set-Location target/windows
+          function Test-Guest([string[]]$Command, [string]$Expected) {
+            $result = & .\Rosetta.exe seed.arm64 @Command
+            if ($LASTEXITCODE -ne 0 -or ($result -join '|') -cne $Expected) {
+              throw "Unexpected ARM64 compiler result for $Command ($LASTEXITCODE) $result"
+            }
+            Write-Host "PASS Rosetta.exe seed.arm64 $Command -> $Expected"
+          }
+          Test-Guest @('check', 'closures.lisp') 'typechecked'
+          Test-Guest @('eval', '(+ 20 22)') '42'
+          Test-Guest @('verify', 'verified.lisp') 'verified 10 obligations'
+          Test-Guest @('run', 'windows-process.lisp') 'process ok'
