@@ -2,6 +2,7 @@
 from collections import Counter
 from pathlib import Path
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -23,7 +24,8 @@ def audit_libraries(build, contents, sources):
         name, symbol, unit, slot, start, size, signature = row.split('\t')
         assert name in sources and name not in preloaded
         assert units.setdefault(unit, name) == name
-        edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot))
+        macro = signature.endswith(" macro)")
+        edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot, macro))
     assert len(edits) >= 900
     native, = (contents / 'Frameworks/native-lisp').glob('*/lispect')
     assert {f.name for f in native.glob('*.eln')} == {f'lib-{n}.eln' for n in units}
@@ -36,15 +38,19 @@ def audit_libraries(build, contents, sources):
             data))
         end = 0
         rows = edits.get(name, [])
-        for index, (start, size, symbol, unit, slot) in enumerate(rows):
+        for index, (start, size, symbol, unit, slot, macro) in enumerate(rows):
             chunk, position = divmod(index, 100)
             assert (int(unit), int(slot)) == (next_unit + chunk, position)
             assert start >= end
             end = start + size
-            assert data[start:end].startswith(f"\n(defalias '{symbol} #[".encode())
-            stub = f"\n(defalias '{symbol} (lispect--fn {unit} {slot}))".encode()
+            prefix = "'(macro . #[" if macro else "#["
+            loader = "lispect--macro" if macro else "lispect--fn"
+            assert data[start:end].startswith(f"\n(defalias '{symbol} {prefix}".encode())
+            stub = f"\n(defalias '{symbol} ({loader} {unit} {slot}))".encode()
+            if len(stub) > size:
+                stub = f"\n(defalias'{symbol}({loader} {unit} {slot}))".encode()
             assert len(stub) <= size
-            if symbol.encode() in optimized:
+            if not macro and symbol.encode() in optimized:
                 owner = json.dumps(name + 'c', ensure_ascii=False)
                 templates.extend(f"{owner} ({unit} {slot} ".encode() +
                                  data[start:end].strip()[1:] + b"\n")
@@ -156,8 +162,12 @@ def audit(kit, work, reference=None):
             kind, file, name = line.split('\t', 2)
             assert file in sources and name
             counts[kind] += 1
-        assert counts['library'] == len((build / 'libraries.tsv').read_text().splitlines())
-        assert counts['preloaded'] + counts['dump-only'] == len((build / 'selected.sexp').read_text().splitlines())
+        rows = (build / 'libraries.tsv').read_text().splitlines()
+        selected = (build / 'selected.sexp').read_text().splitlines()
+        assert counts['library-macro'] == sum(row.endswith(' macro)') for row in rows)
+        assert counts['library'] + counts['library-macro'] == len(rows)
+        assert counts['preloaded-macro'] == sum(row.endswith(' macro))') for row in selected)
+        assert counts['preloaded'] + counts['preloaded-macro'] + counts['dump-only'] == len(selected)
         print("Top-level definitions", dict(counts))
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
@@ -172,7 +182,14 @@ def audit(kit, work, reference=None):
                         ROOT / 'target/arm64/lispect-emacs', exe], cwd=tmp, check=True)
         subprocess.run([sys.executable, ROOT / 'tests/emacs-bootstrap.py', work,
                         *([reference] if reference else [])], cwd=tmp, check=True)
+        macro_args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-macros.el']
+        def macro_transcript(binary):
+            # pcase documentation carries source paths in help button properties.
+            source_dir = binary.parent.parent / "Resources/lisp"
+            return run(binary, *macro_args, cwd=tmp).replace(os.fsencode(source_dir), b"@lisp")
+        expansions = macro_transcript(exe)
         if reference:
+            assert macro_transcript(reference) == expansions
             args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
                     build / 'selected.sexp']
             assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)

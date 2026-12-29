@@ -1,14 +1,16 @@
 ;;; preload-check.el --- Inspect real bytecode bindings at site-load -*- lexical-binding: t; -*-
 
 (defun lispect-preload-match-p (row)
-  (let* ((name (car row)) (fn (symbol-function name)))
+  (let* ((name (car row)) (binding (symbol-function name))
+         (macro (eq (nth 3 (nth 2 row)) 'macro))
+         (fn (if macro (and (eq (car-safe binding) 'macro) (cdr binding)) binding)))
     (and (byte-code-function-p fn)
          (equal (list (func-arity fn)
                       (if (consp (cadr (interactive-form fn)))
                           '(interactive :lispect-computed)
                         (interactive-form fn))
                       (command-modes fn))
-                (nth 2 row))
+                (if macro (butlast (nth 2 row)) (nth 2 row)))
          (equal (symbol-file name 'defun) (concat (cadr row) "c")))))
 
 (let ((rows (with-temp-buffer

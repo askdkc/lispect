@@ -33,6 +33,9 @@ with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
                         libraries], cwd=root, check=True)
         subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-special.el").resolve()],
                        cwd=root, check=True)
+    if libraries.is_file() and " macro)\n" in libraries.read_text():
+        subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-macros.el").resolve()],
+                       cwd=root, check=True, stdout=subprocess.DEVNULL)
     if (work / "build/byte-compile/0000.elc").is_file():
         subprocess.run([sys.executable, Path("tests/emacs-bootstrap.py").resolve(),
                         work, "--installed", binary], cwd=root, check=True)

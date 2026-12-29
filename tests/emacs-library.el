@@ -4,7 +4,7 @@
 (let* ((manifest (pop command-line-args-left))
        (dir (expand-file-name (concat comp-native-version-dir "/lispect/")
                               (car (last native-comp-eln-load-path))))
-       (count 0) (commands 0) (variadic 0) (seen (make-hash-table)))
+       (count 0) (macros 0) (commands 0) (variadic 0) (seen (make-hash-table)))
   (cl-assert (not (featurep 'range)))
   ;; A later global declaration must not invalidate lexical parameters.
   (defvar range 71)
@@ -33,12 +33,18 @@
              (expected (car (read-from-string (nth 6 fields))))
              (fn (lispect--fn id slot)))
         (cl-assert (subr-native-elisp-p fn))
-        (cl-assert (equal expected (lispect-test-signature fn))
-                   nil "Native signature mismatch for %s" (nth 1 fields))
+        (let ((macro (eq (nth 3 expected) 'macro)))
+          (when macro
+            (cl-incf macros)
+            (let ((pair (lispect--macro id slot)))
+              (cl-assert (and (eq (car pair) 'macro) (eq (cdr pair) fn)
+                              (not (eq pair (lispect--macro id slot)))))))
+          (cl-assert (equal expected (append (lispect-test-signature fn) (when macro '(macro))))
+                   nil "Native signature mismatch for %s" (nth 1 fields)))
         (when (nth 1 expected)
           (cl-assert (commandp fn))
           (cl-incf commands))
-        (when (eq (cdar expected) 'many) (cl-incf variadic))
+        (when (and (not (nth 3 expected)) (eq (cdar expected) 'many)) (cl-incf variadic))
         (cl-assert (equal (subr-name fn) (format "lp_%s" slot)))
         (cl-assert (lispect-test-same-path-p (expand-file-name (format "lib-%d.eln" id) dir)
                                  (native-comp-unit-file (subr-native-comp-unit fn))))
@@ -50,5 +56,5 @@
              (cl-assert (= n (length (gethash id lispect--library-units))))) seen)
   (cl-assert (and (> commands 0) (> variadic 0)))
   (princ (format "%d commands, %d variadic functions\n" commands variadic))
-  (princ (format "%d library functions in %d native units verified\n"
-                 count (hash-table-count seen))))
+  (princ (format "%d library functions and %d macro expanders in %d native units verified\n"
+                 (- count macros) macros (hash-table-count seen))))

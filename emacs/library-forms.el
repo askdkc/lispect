@@ -5,7 +5,7 @@
 (defun lispect-name-p (s)
   (and (symbolp s) (eq s (intern-soft (symbol-name s)))
        (or (memq s '(1+ 1-))
-           (string-match-p "\\`[a-zA-Z_+*/<>=~%-][a-zA-Z0-9_+*/<>=~%:.-]*\\'" (symbol-name s)))))
+           (string-match-p "\\`[a-zA-Z_+*/<>=~%-][a-zA-Z0-9_+*/<>=~%:.$?-]*\\'" (symbol-name s)))))
 
 (defun lispect-binding-p (s env)
   ;; Parameters must still be lexical. Dynamic lets carry an explicit
@@ -20,6 +20,7 @@
 (defvar lispect--reserved nil)
 (defvar lispect--inline-getters nil)
 (defvar lispect--converted nil)
+(defvar lispect--catch-tags nil)
 (defvar lispect--closed-count 0)
 
 (defun lispect--getter-p (name)
@@ -68,6 +69,41 @@
     (let* ((captures (mapcar (lambda (e) (lispect--normalize e bindings)) (nth 2 x)))
            (normalized (lispect--normalize-function (cadr x) (nthcdr 4 x) nil)))
       (append (list (car x) (car normalized) captures (nth 3 x)) (cdr normalized))))
+   ((and lispect--converted (memq (car x) '(catch throw))
+         (eq (car-safe (cadr x)) 'quote) (length= (cadr x) 2)
+         (symbolp (cadadr x)) (not (eq (cadadr x) (intern-soft (symbol-name (cadadr x)))))
+         (or (eq (car x) 'catch) (assq (cadadr x) lispect--catch-tags)))
+    ;; Uninterned loop exits must resolve to the same object in the
+    ;; parent and its native thunk. Distinct symbols may share a name.
+    (let* ((tag (cadadr x))
+           (id (or (cdr (assq tag lispect--catch-tags))
+                   (prog1 lispect--local-id
+                     (push (cons tag lispect--local-id) lispect--catch-tags)
+                     (setq lispect--local-id (1+ lispect--local-id))))))
+      (cons (car x) (cons (list :lispect-catch-tag id)
+                          (mapcar (lambda (e) (lispect--normalize e bindings)) (cddr x))))))
+   ((and lispect--converted (eq (car x) 'internal--with-suppressed-warnings)
+         (eq (car-safe (cadr x)) 'quote))
+    ;; Only the body runs. A leading declaration for every binder in
+    ;; the final let is the dynamic-binding idiom used by mh-dlet*.
+    (let ((body (cddr x)) names)
+      (when (and (length= body 1) (eq (car-safe (car body)) 'progn))
+        (setq body (cdar body)))
+      (while (and (eq (car-safe (car body)) 'defvar) (length= (car body) 2)
+                  (lispect-name-p (cadar body)))
+        (push (cadar body) names)
+        (setq body (cdr body)))
+      (when names
+        (unless (and (length= body 1) (memq (caar body) '(let let*))
+                     (equal (reverse names) (mapcar (lambda (b) (or (car-safe b) b))
+                                                    (cadar body))))
+          (throw 'lispect--collision nil))
+        ;; The declaration is local to these binders. A parameter of
+        ;; the same name remains lexical in an initializer and after exit.
+        (setq body (list (cons (if (eq (caar body) 'let) :lispect-dlet :lispect-dlet*)
+                               (cdr (lispect--normalize (car body) bindings))))))
+      (if names (car body)
+        (cons 'progn (mapcar (lambda (e) (lispect--normalize e bindings)) body)))))
    ((eq (car x) 'cond)
     (cons 'cond (mapcar (lambda (clause)
                           (if (proper-list-p clause)
@@ -112,7 +148,7 @@
           (mapcar (lambda (x) (lispect--normalize x bindings)) body))))
 
 (defun lispect-normalize-function (args body env)
-  (let ((lispect--local-id 0) (lispect--reserved (append args env)))
+  (let ((lispect--local-id 0) (lispect--catch-tags nil) (lispect--reserved (append args env)))
     (or (catch 'lispect--collision
           (lispect--normalize-function args body nil))
         (cons args body))))
@@ -132,16 +168,25 @@
     body))
 
 (defun lispect-quoted-symbol-p (s)
-  ;; Quoted data also includes lambda-list markers, punctuation and
-  ;; digit-prefixed symbols. Require an unescaped, reversible token.
+  ;; Quoted expressions in macro bodies can contain backquote, comma,
+  ;; character syntax and lambda-list markers. Preserve reader escapes.
   (and (symbolp s) (eq s (intern-soft (symbol-name s)))
-       (string-match-p "\\`[a-zA-Z0-9_+*/<>=~%:.&|!@$?^-]+\\'" (symbol-name s))
-       (equal (symbol-name s) (prin1-to-string s))
+       (string-match-p "\\`[a-zA-Z0-9_+*/<>=~%:.&|!@#$?^`,;-]+\\'" (symbol-name s))
        (not (equal (symbol-name s) "."))
+       (not (string-match-p "\\`[+-]?[0-9]+\\'" (symbol-name s)))
        (condition-case nil
-           (let* ((token (symbol-name s)) (parsed (read-from-string token)))
+           (let* ((token (prin1-to-string s)) (parsed (read-from-string token)))
              (and (eq (car parsed) s) (= (cdr parsed) (length token))))
          (error nil))))
+
+(defun lispect--unibyte-literal-p (s)
+  ;; The intermediate UTF-8 file must only see octal escapes for raw
+  ;; bytes. Require both the byte values and the representation to survive.
+  (let* ((print-escape-newlines t) (print-escape-control-characters t)
+         (text (prin1-to-string s)))
+    (and (string-match-p "\\`[[:ascii:]]*\\'" text)
+         (let ((decoded (read text)))
+           (and (not (multibyte-string-p decoded)) (equal s decoded))))))
 
 (defun lispect-literal-p (x &optional parents quoted)
   ;; Vectors and dotted pairs are read into the ELN relocation pool.
@@ -150,7 +195,7 @@
       (lispect-name-p x) (keywordp x)
       (and (or parents quoted) (lispect-quoted-symbol-p x))
       (and (stringp x) (equal-including-properties x (substring-no-properties x))
-           (or (multibyte-string-p x) (string-match-p "\\`[[:ascii:]]*\\'" x)))
+           (or (multibyte-string-p x) (lispect--unibyte-literal-p x)))
       (and (or (vectorp x) (consp x)) (not (memq x parents))
            (< (length parents) 120)
            (let ((inner (cons x parents)))
@@ -204,6 +249,8 @@
         (and (= 2 (length x)) (proper-list-p fn) (cddr fn)
              (lispect-arguments-p (cadr fn) env)
              (seq-every-p check (cddr fn)))))
+     ((eq (car x) :lispect-catch-tag)
+      (and lispect--converted (length= x 2) (natnump (cadr x))))
      ((eq (car x) 'internal-get-closed-var)
       (and lispect--converted (= (length x) 2) (natnump (cadr x))
            (< (cadr x) lispect--closed-count)))
@@ -218,7 +265,8 @@
      ((memq (car x) '(quote function))
       (and (= 2 (length x)) (lispect-literal-p (cadr x) nil t)
            (or (eq (car x) 'quote) (symbolp (cadr x)))))
-     ((memq (car x) '(let let*))
+     ((or (memq (car x) '(let let*))
+          (and lispect--converted (memq (car x) '(:lispect-dlet :lispect-dlet*))))
       (and (proper-list-p (cadr x))
            (seq-every-p
             (lambda (b)

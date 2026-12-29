@@ -21,6 +21,10 @@
         (puthash unit functions lispect--library-units)))
     (aref functions index)))
 
+(defun lispect--macro (unit index)
+  ;; Create a fresh macro pair at the original defalias, including on reload.
+  (cons 'macro (lispect--fn unit index)))
+
 ;; The byte optimizer needs the original instructions of defsubst even
 ;; for native functions. Only supply them for the exact installed subr.
 (defvar lispect--dump-inlines (make-hash-table :test #'eq))

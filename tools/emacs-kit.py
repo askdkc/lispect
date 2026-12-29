@@ -255,9 +255,14 @@ def preload_candidates(build):
 
 
 def verified_site(data, name, record):
-    start, size, digest, sym, _, form = record
+    start, size, digest, sym, signature, form = record
+    macro = form.startswith("(defmacro ")
+    if macro != signature.endswith(" macro)") or not form.startswith(
+            f"({'defmacro' if macro else 'defun'} {sym} "):
+        raise ValueError(f"definition kind mismatch for {name} {sym}")
+    prefix = "'(macro . #[" if macro else "#["
     raw = data[start:start+size]
-    if (not raw.startswith(f"\n(defalias '{sym} #[".encode())
+    if (not raw.startswith(f"\n(defalias '{sym} {prefix}".encode())
             or hashlib.sha256(raw).hexdigest() != digest):
         raise ValueError(f"definition mismatch for {name} {sym} at {start}")
     return form
@@ -440,10 +445,15 @@ def libraries(build, contents, native, jobs, env):
             last = start + size
             chunk, slot = divmod(len(accepted), limit)
             number = len(tasks) + chunk
-            stub = f"\n(defalias '{sym} (lispect--fn {number} {slot}))".encode()
+            loader = "lispect--macro" if form.startswith("(defmacro ") else "lispect--fn"
+            stub = f"\n(defalias '{sym} ({loader} {number} {slot}))".encode()
             if len(stub) > size:
-                continue
-            if sym.encode() in inline_names:
+                # Both quote and open parenthesis terminate a symbol in
+                # the Emacs reader. Tiny bytecode bodies can need both bytes.
+                stub = f"\n(defalias'{sym}({loader} {number} {slot}))".encode()
+                if len(stub) > size:
+                    continue
+            if loader == "lispect--fn" and sym.encode() in inline_names:
                 # Preserve the byte optimizer's input as inert data. The
                 # runtime definition in the library is the native slot.
                 templates.extend(inline_record(name, number, slot, original[start:last]))

@@ -14,7 +14,8 @@
     (insert-file-contents selection)
     (while (not (eobp))
       (let ((row (read (current-buffer))))
-        (puthash (cons (cadr row) (car row)) t preloads))
+        (puthash (cons (cadr row) (car row))
+                 (if (eq (nth 3 (nth 2 row)) 'macro) 'macro 'function) preloads))
       (forward-line 1)))
   (dolist (path (directory-files-recursively tree "\\.elc\\'"))
     (let ((load-file-name path) (file (substring path (length tree) -1)))
@@ -29,10 +30,13 @@
                                  (cadr form)))
                          (key (cons file name)) (body (nth 2 form))
                          (kind (cond ((eq (car-safe body) 'lispect--fn) "library")
+                                     ((eq (car-safe body) 'lispect--macro) "library-macro")
                                      ((byte-code-function-p body)
-                                      (if (not (gethash key preloads)) "bytecode"
+                                      (if (not (eq (gethash key preloads) 'function)) "bytecode"
                                         (remhash key preloads) "preloaded"))
-                                     ((eq (car-safe (car-safe (cdr-safe body))) 'macro) "macro")
+                                     ((eq (car-safe (car-safe (cdr-safe body))) 'macro)
+                                      (if (not (eq (gethash key preloads) 'macro)) "macro"
+                                        (remhash key preloads) "preloaded-macro"))
                                      (t "other"))))
                     (push (format "%s\t%s\t%S\n" kind file name) rows)))))
           (end-of-file nil)))))

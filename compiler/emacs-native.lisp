@@ -597,7 +597,8 @@ static int lp_preloaded(V sym,V unit_file){
              (extra (and (or (= op "defsubst") (= op "defmacro")) (>= (size x) 4)))
              (f (em-frame (tag count))))
         (em-advance count 1)
-        (when (en-captured-mode) (require fun "library unit requires defun forms"))
+        (when (en-captured-mode)
+          (require (or fun (and extra (= op "defmacro"))) "expected captured definition"))
         (when fun (em-advance defs 1))
         (if (and lex (or fun extra (em-directive? op)) (en-attempt u entry f strict))
           (em-advance (if fun native other) 1)
@@ -607,7 +608,9 @@ static int lp_preloaded(V sym,V unit_file){
               (print (cat4 "host\t" (get x 1) "\t" (if lex (get f 4) "dynamic-scope"))))
             (en-start u (en-host u (tag entry) lex))
             (when lex (en-forward u x))))
-        (when lex (en-template-def u x) (en-struct u x) (en-import u x dirs)))))
+        ; Captured bodies already contain the compiler's macro expansions.
+        (when (and lex (not (en-captured-mode)))
+          (en-template-def u x) (en-struct u x) (en-import u x dirs)))))
     (when (/= pairs "") (en-start u "UNBIND(1);"))
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
@@ -756,10 +759,10 @@ static int lp_preloaded(V sym,V unit_file){
 ; Dynamic lets use specbind/unbind on the current Emacs thread. Each flag
 ; is determined when its definition loads, after preceding defvars. The
 ; constant pool remains the only owner of Lisp objects across calls.
-(defun en-local-bind ((f node) (env node) (name str) (value str) (counter str)) unit
+(defun en-local-bind ((f node) (env node) (name str) (value str) (counter str) (dynamic bool)) unit
   (if (not (em-name? name)) (progn (em-reject f "binding") (progn0))
     (let* ((sym (em-ref f name)) (entry (lookup (at f 1) name))
-           (flag (cond ((en-special f name) "1")
+           (flag (cond ((or dynamic (en-special f name)) "1")
                        ((en-captured-mode) "0")
                        (else (cat3 "dynamic_slot[" (decimal (+ (integer (get f 10)) (pos (at entry 0)))) "]"))))
            (local (em-slot f)))
@@ -780,15 +783,17 @@ static int lp_preloaded(V sym,V unit_file){
       (em-set f (get binding 0) value))
   (em-line f "}") value)
 (defun en-locals ((f node) (env node) (x node)) str
-  (let* ((serial (= (head x) "let*")) (inner (copy env)) (pending (node ""))
+  (let* ((serial (or (= (head x) "let*") (= (head x) ":lispect-dlet*")))
+         (dynamic (or (= (head x) ":lispect-dlet") (= (head x) ":lispect-dlet*")))
+         (inner (copy env)) (pending (node ""))
          (count (em-save f "0")))
     (each (at x 1) (lambda ((p node)) unit
       (when (and (group? p) (or (= (size p) 0) (> (size p) 2))) (em-reject f "let"))
       (let* ((s (if (group? p) (head p) (tag p)))
              (rhs (if (= (size p) 2) (em-expr f (if serial inner env) (at p 1)) "NIL")))
-        (if serial (en-local-bind f inner s rhs count)
+        (if serial (en-local-bind f inner s rhs count dynamic)
           (push! pending (one s (node rhs)))))))
-    (each pending (lambda ((p node)) unit (en-local-bind f inner (tag p) (get p 0) count)))
+    (each pending (lambda ((p node)) unit (en-local-bind f inner (tag p) (get p 0) count dynamic)))
     (let ((v (em-seq f inner x 2)))
       (em-line f (cat4 "if(" count ")UNBIND(" (cat count ");"))) v)))
 (defun en-ignore ((f node) (env node) (x node)) str

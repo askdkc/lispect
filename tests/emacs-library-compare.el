@@ -94,3 +94,15 @@
   (prin1 (condition-case err (apply #'make-ses--locprn args)
            (error (list (car err) (error-message-string err)))))
   (terpri))
+
+;; These no-argument functions have just enough space in the original
+;; .elc record for a defalias without optional separating whitespace.
+(require 'nndoc)
+(with-temp-buffer
+  (insert "one\ntwo")
+  (dolist (name '(nndoc-rfc822-forward-body-end-function nndoc-exim-bounce-body-end-function))
+    (when (fboundp 'lispect--fn)
+      (cl-assert (subr-native-elisp-p (symbol-function name))))
+    (goto-char (point-min))
+    (prin1 (list name (funcall name) (point)))
+    (terpri)))
