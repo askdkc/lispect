@@ -184,24 +184,93 @@
 ; allocations, so ending one also invalidates all derived addresses.
 (defun eu-address ((slots node) (v node)) node
   (if (= (tag v) "\"") (missing) (at slots (eu-num v))))
-(defun eu-offset ((base node) (x node)) node
+; Named LLVM types in the module header retain the ABI layout of C records.
+; Resolve by-value dependencies lazily. Pointers never recurse into the
+; pointee. Unsupported, cyclic or opaque records have no inferred extent.
+(defun eu-records ((text str)) node
+  (let ((records (node "")) (darwin (node "")))
+    (each (split-lines (cat text "\n")) (lambda ((line node)) unit
+      (let ((s (tag line)))
+        (when (= s "target datalayout = \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\"")
+          (set-tag! darwin "yes"))
+        (when (begins s "%")
+          (let ((p (node "1")))
+            (while (and (< (pos p) (bytes s)) (/= (peek s (pos p)) 32)) (tick p))
+            (when (and (< (+ (pos p) 8) (bytes s)) (= (slice s (pos p) (+ (pos p) 8)) " = type "))
+              (push! records (one (slice s 0 (pos p)) (node (slice s (+ (pos p) 8) (bytes s)))))))))))
+    (if (found darwin) records (node ""))))
+(defun eu-pad ((n i64) (align i64)) i64
+  (logand (+ n (- align 1)) (- 0 align)))
+; Layout = size, alignment, followed by (field-type byte-offset) pairs.
+(defun eu-layout ((records node) (ty str) (depth i64)) node
+  (cond
+    ((> depth 64) (missing))
+    ((begins ty "%")
+     (let ((decl (lookup records ty)))
+       (when (and (found decl) (= (size decl) 1))
+         (push! decl (missing))
+         (let* ((body (get decl 0)) (packed (begins body "<{ "))
+                (start (if packed 3 2)) (end (- (bytes body) start))
+                (layout (one "0" (node "1"))) (cursor (iv-num start)))
+           (when (and (or packed (begins body "{ ")) (> end start)
+                      (= (slice body end (bytes body)) (if packed " }>" " }")))
+             (while (and (found layout) (< (pos cursor) end))
+               (let ((begin (pos cursor)))
+                 (while (and (< (pos cursor) end) (/= (peek body (pos cursor)) 44)) (tick cursor))
+                 (let* ((field (slice body begin (pos cursor))) (child (eu-layout records field (+ depth 1))))
+                   (if (and (found child) (<= (pos layout) 1000000000))
+                     (let* ((align (if packed 1 (pos (at child 0)))) (off (eu-pad (pos layout) align)))
+                       (when (> align (pos (at layout 0))) (move (at layout 0) align))
+                       (push! layout (one field (iv-num off)))
+                       (move layout (+ off (pos child))))
+                     (set-tag! layout "")))
+                 (move cursor (+ (pos cursor) 2))))
+             (when (and (found layout) (<= (pos layout) 1000000000))
+               (move layout (eu-pad (pos layout) (pos (at layout 0))))
+               (set-at! decl 1 layout)))))
+       (if (found decl) (at decl 1) (missing))))
+    ((begins ty "[")
+     (let ((p (node "1")))
+       (while (and (< (pos p) (bytes ty)) (>= (peek ty (pos p)) 48) (<= (peek ty (pos p)) 57)) (tick p))
+       (if (and (> (pos p) 1) (<= (pos p) 10) (< (+ (pos p) 4) (bytes ty))
+                (= (slice ty (pos p) (+ (pos p) 3)) " x "))
+         (let* ((elem (slice ty (+ (pos p) 3) (- (bytes ty) 1))) (child (eu-layout records elem (+ depth 1))))
+           (if (and (found child) (<= (pos child) 1000000000))
+             (two (decimal (* (integer (slice ty 1 (pos p))) (pos child))) (at child 0) (node elem))
+             (missing))) (missing))))
+    ((begins ty "<") (missing))
+    (else (let ((w (eu-width ty)))
+            (if (> w 0) (one (decimal w) (iv-num w)) (missing))))))
+(defun eu-stride ((records node) (ty str)) i64
+  (if (or (begins ty "%") (begins ty "["))
+    (let ((layout (eu-layout records ty 0))) (if (found layout) (pos layout) -1))
+    (eu-width ty)))
+(defun eu-offset ((records node) (base node) (x node)) node
   (let ((ty (node (eu-text (at x 2)))) (offset (node (get base 1))))
     (fold (i 5 (size x)) (k 0)
-      (when (> i 5)
-        (if (begins (tag ty) "[")
-          (let ((p (node "1")))
-            (while (and (< (pos p) (bytes (tag ty))) (/= (peek (tag ty) (pos p)) 32))
-              (move p (+ 1 (pos p))))
-            (set-tag! ty (if (< (+ (pos p) 4) (bytes (tag ty)))
-                           (slice (tag ty) (+ (pos p) 3) (- (bytes (tag ty)) 1)) "?")))
-          (set-tag! ty "?")))
-      (let ((delta (eu-literal (at (at x i) 1))) (w (eu-width (tag ty))))
-        (unless (= (tag offset) "?")
-          (cond ((= delta "0") (progn0))
-                ((and (/= delta "?") (> w 0) (<= w 1000000000)
-                      (<= (bytes delta) 9) (<= (bytes (tag offset)) 17))
-                 (move offset (+ (pos offset) (* w (integer delta)))))
-                (else (set-tag! offset "?"))))) 0)
+      (unless (= (tag offset) "?")
+        (let ((delta (eu-literal (at (at x i) 1))))
+          (cond
+            ((or (= delta "?") (> (bytes delta) 9) (> (bytes (tag offset)) 17)) (set-tag! offset "?"))
+            ((and (> i 5) (begins (tag ty) "%"))
+             (let ((layout (eu-layout records (tag ty) 0)) (idx (integer delta)))
+               (if (found layout)
+                 (progn
+                   (require (and (>= idx 0) (< (+ idx 1) (size layout))) "unit: invalid record field")
+                   (let ((field (at layout (+ idx 1))))
+                     (set-tag! ty (tag field))
+                     (move offset (+ (pos offset) (pos (at field 0))))))
+                 (set-tag! offset "?"))))
+            (else
+              (when (> i 5)
+                (let ((array (eu-layout records (tag ty) 0)))
+                  (if (and (begins (tag ty) "[") (found array)) (set-tag! ty (get array 1))
+                    (set-tag! ty "?"))))
+              (unless (= delta "0")
+                (let ((w (eu-stride records (tag ty))))
+                  (if (and (> w 0) (<= w 1000000000))
+                    (move offset (+ (pos offset) (* w (integer delta))))
+                    (set-tag! offset "?")))))))) 0)
     (two (tag base) (at base 0) offset)))
 ; Normalize one-origin i64 arithmetic for both propagation and loop analysis.
 ; Never infer a scalar from a missing owner: it may be another address
@@ -224,7 +293,7 @@
            (and (= op "and") (= n "-8")))
        (add (two "(" (node "shift") base) (node "?")))
       (else (missing)))))
-(defun eu-derive ((slots node) (x node)) node
+(defun eu-derive ((records node) (slots node) (x node)) node
   (let ((op (head x)))
     (cond
       ((= op "shift")
@@ -236,7 +305,7 @@
            (missing))))
       ((= op "offset")
        (let ((base (eu-address slots (at x 4))))
-         (if (found base) (eu-offset base x) (missing))))
+         (if (found base) (eu-offset records base x) (missing))))
       ((and (= op "cast") (= (get x 1) "ptrtoint")) (eu-address slots (at x 4)))
       ((and (= op "cast") (= (get x 1) "inttoptr"))
        ; A narrowed integer may have lost high address bits. Retain
@@ -388,10 +457,10 @@
               (push! transfer (two "" id v)) 0))
           (push! edges transfer)) 0))
     edges))
-(defun eu-allocation ((x node)) node
+(defun eu-allocation ((records node) (x node)) node
   (let ((fn (eu-callee x)))
     (cond ((= (head x) "stack")
-           (let ((w (eu-width (eu-text (at x 1)))))
+           (let ((w (eu-stride records (eu-text (at x 1)))))
              (two "stack" (iv-num (if (= (size x) 3) w (eu-count w (eu-literal (at x 4))))) (node ""))))
           ((= fn "@xpalloc")
            (require (and (= (size x) 11) (= (head (at x 7)) "ptr") (= (head (at x 10)) "i64"))
@@ -638,7 +707,7 @@
                   facts))))) 0))
     (progn0)))
 
-(defun eu-memory ((f node)) node
+(defun eu-memory ((records node) (f node)) node
   (let ((scalars (node "")) (math (node "")) (slots (node "")) (owners (node ""))
         (joins (node "")) (graph (node "")) (pending (node "")))
     (each (at f 4) (lambda ((s node)) unit (push! scalars (missing)) (push! slots (missing)) (push! joins (node ""))))
@@ -648,7 +717,7 @@
         (fold (j 3 (size b)) (n 0)
           (let* ((raw (at b j)) (s (if (= (head raw) "try") (at raw 1) raw)))
             (when (= (head s) "bind")
-              (let* ((id (at s 1)) (x (at s 2)) (owner (eu-allocation x)))
+              (let* ((id (at s 1)) (x (at s 2)) (owner (eu-allocation records x)))
                 (when (and (= (head x) "cast") (or (= (get x 1) "zext") (= (get x 1) "sext"))
                            (= (eu-ty (at (eu-slot f id) 0)) "i64")
                            (let ((w (eu-width (eu-ty (at x 3))))) (and (> w 0) (< w 8))))
@@ -658,6 +727,8 @@
                          (require (/= (head (at b j)) "try") "unit: exceptional xpalloc")
                          (require (not (= (eu-text (at x 1)) "musttail ")) "unit: tail-only xpalloc"))
                        (push! owner x)
+                       (when (= (tag owner) "stack")
+                         (put owner (decimal (eu-stride records (eu-text (at (at owner 2) 1))))))
                        (when (= (eu-callee (at owner 2)) "@xpalloc") (put owner (tag id)))
                        (push! owners (copy owner))
                        (set-at! slots (pos id) (two (tag id) owner (node "0"))))
@@ -683,7 +754,7 @@
               (unless (found (at slots id))
                 (let ((derived (if (= (head (at s 2)) "choose")
                                    (eu-choice f slots (at s 1) (at s 2))
-                                   (eu-derive slots (at s 2)))))
+                                   (eu-derive records slots (at s 2)))))
                   (when (found derived)
                     (set-at! slots id derived)
                     (set-tag! changed "yes")))))))
@@ -705,13 +776,13 @@
                    (eu-transfer slots block id (at x 3))
                    (eu-transfer slots block id (at x 4)))
                  (cond ((= (head x) "read")
-                        (eu-access slots block (at x 2) (eu-width (eu-ty (at (eu-slot f id) 0)))))
+                        (eu-access slots block (at x 2) (eu-stride records (eu-ty (at (eu-slot f id) 0)))))
                        ((= (head x) "invoke")
                         (eu-call-memory slots block x)
                         (when (= (eu-callee x) "@realloc") (eu-resize-edge slots block b id x)))
                        (else (progn0)))))
               ((= op "do") (eu-call-memory slots block (at s 1)))
-              ((= op "write") (eu-access slots block (at s 4) (eu-width (eu-ty (at s 2)))))
+              ((= op "write") (eu-access slots block (at s 4) (eu-stride records (eu-ty (at s 2)))))
               ((and (= op "return") (= (eu-ty (at f 2)) "ptr"))
                (let ((a (eu-address slots (at s 1))))
                  (when (found a)
@@ -807,7 +878,7 @@ entry:
                       (else (eu-size-arg f x 6))))
          (stride (cond ((= (tag x) "merged") (cat "%lp.stride." (get owner 4)))
                        ((>= (integer n) 0) "1")
-                       ((= (head x) "stack") (decimal (eu-width (eu-text (at x 1)))))
+                       ((= (head x) "stack") (get owner 3))
                        ((= fn "@xpalloc") (eu-size-arg f x 10))
                        ((= fn "@xnrealloc") (eu-size-arg f x 8))
                        ((eu-array-alloc fn) (eu-size-arg f x 7))
@@ -834,15 +905,15 @@ entry:
             (put guards (cat4 "  call void @__lispect_span(ptr " (eu-base f a) ", ptr "
                        (cat4 (eu-value f "ptr" p) ", i64 " size
                              (cat3 ", i64 " (if release "1" width) ")"))))))))))
-(defun eu-guards ((f node) (slots node) (s node)) node
+(defun eu-guards ((records node) (f node) (slots node) (s node)) node
   (let* ((guards (node "")) (op (head s))
          (x (if (= op "bind") (at s 2) (if (= op "do") (at s 1) (missing))))
          (fn (eu-callee x)))
     (cond ((= op "write")
-           (let ((w (eu-width (eu-ty (at s 2)))))
+           (let ((w (eu-stride records (eu-ty (at s 2)))))
              (when (> w 0) (eu-span f slots (at s 4) (decimal w) guards))))
           ((= (head x) "read")
-           (let ((w (eu-width (eu-ty (at (eu-slot f (at s 1)) 0)))))
+           (let ((w (eu-stride records (eu-ty (at (eu-slot f (at s 1)) 0)))))
              (when (> w 0) (eu-span f slots (at x 2) (decimal w) guards))))
           ((> (eu-byte-count fn) 0)
            (let ((width (eu-size-arg f x (eu-byte-count fn))))
@@ -858,7 +929,7 @@ entry:
     guards))
 ; Keep host metadata indexed by original physical line, including
 ; multiline landing pads and switches. Prefix calls after reattachment.
-(defun eu-instrument ((f node) (slots node) (sites node) (out node) (lines node) (runtime node)) unit
+(defun eu-instrument ((records node) (f node) (slots node) (sites node) (out node) (lines node) (runtime node)) unit
   (let ((index (node "0")) (line (node "0")))
     (each sites (lambda ((site node)) unit
       (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
@@ -870,7 +941,7 @@ entry:
                   (at slots (pos (at s 1))) (missing)))
              (shadow (and (found a) (= (tag a) (get s 1)) (= (get (at a 0) 2) "merged")))
              (capacity (= (eu-callee x) "@xpalloc"))
-             (guards (eu-guards f slots s)))
+             (guards (eu-guards records f slots s)))
         (when (or capacity plain shadow (> (size guards) 0))
           (while (< (pos index) (pos site))
             (let ((text (get out (pos index))))
@@ -903,7 +974,7 @@ entry:
                      (when (= (tag guards) "drop") (put runtime "drop"))
                      (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
 
-(defun eu-compile ((f node) (runtime node)) unit
+(defun eu-compile ((records node) (f node) (runtime node)) unit
   (require (and (= (head f) "native") (> (size f) 5)) "unit: expected native function")
   (let ((incoming (node "")) (ends (node "")) (sites (node "")) (out (node "")) (next (iv-num (eu-num (at f 3)))))
     (require (and (>= (pos next) 0) (<= (pos next) (size (at f 4)))) "unit: argument count")
@@ -948,7 +1019,7 @@ entry:
           (require (and (> line0 k) (< line0 (size lines))) "unit: metadata outside function")
           (set-at! lines line0 (node (cat (get lines line0) (eu-text (at note 1)))))
           line0))
-      (eu-instrument f (eu-memory f) sites out lines runtime)
+      (eu-instrument records f (eu-memory records f) sites out lines runtime)
       (print (join lines "\n")))))
 
 ; Match the pinned Emacs 31 closure layout at the typed block level.
@@ -982,29 +1053,44 @@ entry:
     (fold (i 1 (size (at patch 0))) (k 0) (push! slots (at (at patch 0) i)) 0)
     (push! f (at patch 1)) (push! f (at patch 2))))
 
-(let ((runtime (node "")) (forms (read-all (read-file (arg 0)))) (patched (node "")))
-  (when (> (argc) 1)
-    (require (= (argc) 2) "unit: expected source and optional closure dispatch")
-    (each forms (lambda ((f node)) unit
-      (when (and (= (head f) "native") (= (eu-text (at (at f 1) 0)) "@funcall_lambda"))
-        (require (not (found patched)) "unit: duplicate closure entry")
-        (eu-closure-edge f (read-all (read-file (arg 1))))
-        (set-tag! patched "yes"))))
-    (require (found patched) "unit: missing closure entry"))
-  (fold (i 0 (size forms)) (k 0)
-    (let ((f (at forms i)))
-      (if (= (head f) "linkage")
-        (progn
-          (arity f 1)
-          ; ThinLTO summaries must remain at the end of the module.
-          (let ((text (eu-text (at f 1))))
-            (if (and (found runtime) (= i (- (size forms) 1)))
-              (progn
-                (require (begins text "}") "unit: missing function trailer")
-                (write "}") (write (eu-runtime))
-                (when (= (tag runtime) "tag") (write (eu-tag-check)))
-                (when (> (size runtime) 0) (write (eu-nullable-drop)))
-                (write (slice text 1 (bytes text))))
-              (write text))))
-        (eu-compile f runtime)) 0))
-  (when (found patched) (print "\ndeclare { ptr, i64 } @lp_try_closure(i64, i64, i64, i64, ptr)")))
+(defun eu-report-layouts ((records node)) unit
+  (each records (lambda ((decl node)) unit
+    (let ((layout (eu-layout records (tag decl) 0)) (row (node "")))
+      (when (found layout)
+        (put row (tag decl)) (put row (tag layout)) (put row (get layout 0))
+        (fold (i 1 (size layout)) (k 0) (put row (get (at layout i) 0)) 0)
+        (print (join row " ")))))))
+
+(defun eu-module ((forms node) (records node)) unit
+  (let ((runtime (node "")) (patched (node "")))
+    (when (> (argc) 1)
+      (require (= (argc) 2) "unit: expected source and optional closure dispatch")
+      (each forms (lambda ((f node)) unit
+        (when (and (= (head f) "native") (= (eu-text (at (at f 1) 0)) "@funcall_lambda"))
+          (require (not (found patched)) "unit: duplicate closure entry")
+          (eu-closure-edge f (read-all (read-file (arg 1))))
+          (set-tag! patched "yes"))))
+      (require (found patched) "unit: missing closure entry"))
+    (fold (i 0 (size forms)) (k 0)
+      (let ((f (at forms i)))
+        (if (= (head f) "linkage")
+          (progn
+            (arity f 1)
+            ; ThinLTO summaries must remain at the end of the module.
+            (let ((text (eu-text (at f 1))))
+              (if (and (found runtime) (= i (- (size forms) 1)))
+                (progn
+                  (require (begins text "}") "unit: missing function trailer")
+                  (write "}") (write (eu-runtime))
+                  (when (= (tag runtime) "tag") (write (eu-tag-check)))
+                  (when (> (size runtime) 0) (write (eu-nullable-drop)))
+                  (write (slice text 1 (bytes text))))
+                (write text))))
+          (eu-compile records f runtime)) 0))
+    (when (found patched) (print "\ndeclare { ptr, i64 } @lp_try_closure(i64, i64, i64, i64, ptr)"))))
+
+(let* ((forms (read-all (read-file (arg 0))))
+       (records (if (and (> (size forms) 0) (= (head (at forms 0)) "linkage"))
+                  (eu-records (eu-text (at (at forms 0) 1))) (node ""))))
+  (if (and (= (argc) 2) (= (arg 1) "--layouts"))
+    (eu-report-layouts records) (eu-module forms records)))

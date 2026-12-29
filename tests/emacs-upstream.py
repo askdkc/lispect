@@ -20,7 +20,25 @@ SUMMARY = re.compile(r'^Ran (\d+) tests?, (\d+) results? as expected, (\d+) unex
                      r'(?:, (\d+) skipped)?', re.M)
 
 
-def exercise(source, exe, logs, home):
+def module_args(tests, headers, exe, home):
+    resources = home / 'test/src/emacs-module-resources'
+    resources.mkdir(parents=True)
+    (home / 'src').mkdir()
+    (home / 'Frameworks').symlink_to(exe.parents[1] / 'Frameworks')
+    subprocess.run(['clang', '-shared', '-fPIC', '-I/opt/homebrew/include', '-I', headers,
+                    '-L/opt/homebrew/lib', '-o', resources / 'mod-test.dylib',
+                    tests / 'src/emacs-module-resources/mod-test.c', '-lgmp'], check=True)
+    # Upstream finds its fixture relative to invocation-directory. Bind
+    # that variable only during load and use the actual installed binary
+    # for the four child-process assertion tests.
+    return ['--eval', '''(let ((invocation-directory (expand-file-name "~/src/")))
+              (load (expand-file-name "test/src/emacs-module-tests.el" (getenv "EMACS_SOURCE"))
+                    nil nil t))''',
+            '--eval', '(setq mod-test-emacs (expand-file-name invocation-name invocation-directory))',
+            '-f', 'ert-run-tests-batch-and-exit']
+
+
+def exercise(source, exe, logs, home, headers=None):
     tests = source / 'test'
     lisp = tests / 'lisp'
     env = {k: v for k, v in os.environ.items() if not k.startswith('EMACS')}
@@ -32,9 +50,14 @@ def exercise(source, exe, logs, home):
         (shutil.copytree if item.is_dir() else shutil.copy2)(item, home / name)
     total = expected = skipped = 0
     failed = []
-    for group in ['core', 'data', *GROUPS]:
+    groups = ['core', 'data', *GROUPS]
+    if headers:
+        groups.append('emacs-module')
+    for group in groups:
         cmd = [exe, '-Q', '--batch', '--eval', '(setq native-comp-jit-compilation nil)']
-        if group == 'core':
+        if group == 'emacs-module':
+            cmd += module_args(tests, headers, exe, home)
+        elif group == 'core':
             cmd += ['-l', ROOT / 'bench/emacs/core/ert.el']
         else:
             path = lisp / (group + '-tests.el')
@@ -72,7 +95,7 @@ def exercise(source, exe, logs, home):
         skipped += omissions
     if failed:
         raise SystemExit("Failed ERT groups, see logs\n" + "\n".join(failed))
-    print(f"{len(GROUPS)+2} groups, {total} tests, {expected} expected results, {skipped} skipped")
+    print(f"{len(groups)} groups, {total} tests, {expected} expected results, {skipped} skipped")
 
 
 if __name__ == '__main__':
@@ -80,7 +103,9 @@ if __name__ == '__main__':
     cli.add_argument('source', type=Path)
     cli.add_argument('executable', type=Path)
     cli.add_argument('logs', type=Path)
+    cli.add_argument('--module-headers', type=Path,
+                     help='also test the module ABI with config.h and emacs-module.h from this directory')
     a = cli.parse_args()
     a.logs.mkdir(parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(dir=a.logs.resolve()) as directory:
-        exercise(a.source.resolve(), a.executable.resolve(), a.logs.resolve(), Path(directory))
+        exercise(a.source.resolve(), a.executable.resolve(), a.logs.resolve(), Path(directory), a.module_headers)

@@ -96,10 +96,12 @@ int main(void) {
 print("Native block round trip, independent execution, invalid edges, types and effects passed")
 
 
-def memory(body, reason=None):
+def memory(body, reason=None, *, header_types=""):
     """Check imported SSA before any native code is emitted or executed."""
     header = "define ptr @probe(i1 %flag) {"
     source = driver["Function"](header, "entry:\n" + body, {}).source()
+    if header_types:
+        source = driver["form"]("linkage", driver["q"](header_types)) + "\n" + source
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "memory.lisp")
         path.write_text(source)
@@ -109,7 +111,7 @@ def memory(body, reason=None):
             return result.stdout
         else:
             assert result.returncode > 0 and "unit: " + reason in result.stderr, (source, result)
-            assert not result.stdout
+            assert not result.stdout or (header_types and result.stdout == header_types)
 
 
 stack = "  %p = alloca [2 x i64], align 8\n"
@@ -123,6 +125,30 @@ release = "  call void @xfree(ptr %p)\n"
 done = "  ret ptr null\n"
 bounds = "memory access outside allocation"
 dead = "access outside allocation lifetime"
+records = """target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+%Packet = type <{ i8, %Outer, i16 }>
+%Outer = type { i8, [2 x %Inner], i32 }
+%Inner = type { i8, i64, i16 }
+%Unknown = type opaque
+"""
+packet = "  %p = alloca %Packet, align 1\n"
+tail = "  %q = getelementptr %Packet, ptr %p, i64 0, i32 2\n"
+nested = "  %q = getelementptr %Packet, ptr %p, i64 0, i32 1, i32 1, i64 1, i32 1\n"
+memory(packet + tail + "  store i16 7, ptr %q, align 1\n" + done, header_types=records)
+memory(packet + tail + read.replace("align 8", "align 1") + done, bounds, header_types=records)
+memory(packet + nested + store.replace("align 8", "align 1") + done, header_types=records)
+# Packed prefix 1 + array offset 8 + record stride 24 + field offset 8.
+for n, error in [(49, None), (48, bounds)]:
+    memory(f"  %p = call ptr @malloc(i64 {n})\n" + nested +
+           store.replace("align 8", "align 1") + done, error, header_types=records)
+memory(packet + nested.replace("i64 1,", "i64 2,") + read + done, bounds, header_types=records)
+memory(packet + tail.replace("i32 2", "i32 3") + done, "invalid record field", header_types=records)
+memory(stack + "  %v = load %Inner, ptr %p, align 8\n" + done, bounds, header_types=records)
+# Layouts for a different target must never justify a static offset.
+fallback = memory(packet + tail + read + done, header_types=records.replace("i64:64", "i64:32"))
+assert "call void @__lispect_span" not in fallback
+print("Packed, nested, padded and target-specific record layout checks passed")
+
 # Emacs resizers signal on failure and transfer ownership on return.
 resize = "  %new = call ptr @xrealloc(ptr %p, i64 8)\n"
 array = "  %new = call ptr @xnrealloc(ptr %p, i64 2, i64 8)\n"
@@ -419,7 +445,15 @@ memory(stack + spill + load + "  %result = call ptr @make_multibyte_string(ptr %
 print("Spilled pointer bounds, ownership, clobbers and branch joins passed")
 
 guarded = """source_filename = "bounds.c"
-declare ptr @malloc(i64)
+""" + records + """declare ptr @malloc(i64)
+define void @record_access(i64 %n, i64 %i) {
+entry:
+  %table = alloca %Outer, i64 %n, align 8
+  %inner = getelementptr inbounds %Outer, ptr %table, i64 %i, i32 1, i64 1
+  store volatile %Inner zeroinitializer, ptr %inner, align 8
+  %v = load volatile %Inner, ptr %inner, align 8
+  ret void
+}
 declare void @free(ptr)
 declare void @rpl_free(ptr)
 declare ptr @make_multibyte_string(ptr, i64, i64)
@@ -587,7 +621,9 @@ with tempfile.TemporaryDirectory() as tmp:
     driver["translate"](str(compiler), ir)
     native = root / "guards.native.ll"
     code = native.read_text()
-    assert code.count("call void @__lispect_span(") == 17
+    assert code.count("call void @__lispect_span(") == 19
+    assert code.count("call void @__lispect_span(ptr %table, ptr %inner, i64 %n, i64 64, i64 24)") == 2
+    runpy.run_path("tests/emacs-layout.py")["check"](root / "guards.lisp", code)
     assert "call void @__lispect_span(ptr %p, ptr %q, i64 %lp.capacity.5, i64 4, i64 1)" in code
     assert "call void @__lispect_span(ptr %r, ptr %field, i64 %n, i64 %w, i64 1)" in code
     assert "call void @__lispect_tag(i64 %b, i64 4)" in code
@@ -640,7 +676,7 @@ extern void reloaded(long, long, long), compare(long, long, long), reloaded_drop
 void *make_multibyte_string(void *p, long chars, long bytes) { return p; }
 void rpl_free(void *p) { free(p); }
 extern void walk(long, long, long);
-extern void grow(long, long, long, long);
+extern void grow(long, long, long, long), record_access(long, long);
 void *xpalloc(void *p, long *count, long inc, long limit, long width) {
   *count = 3;
   return realloc(p, *count * width);
@@ -654,7 +690,7 @@ int main(int argc, char **argv) {
   signal(SIGTRAP, trapped);
   signal(SIGILL, trapped);
   switch (atoi(argv[1])) {
-  case 0: grow(11, 7, 2, 4); tagged(0); tagged(8); reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
+  case 0: record_access(2, 1); grow(11, 7, 2, 4); tagged(0); tagged(8); reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
           null_drop(); assert(checked(0) == 42 && checked(7) == 42);
           copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0);
           either_word(0,0,3,0); either_word(1,7,13,1); choice_word(0,3); choice_word(1,15);
@@ -691,6 +727,8 @@ int main(int argc, char **argv) {
   case 29: grow(12, 0, 2, 4); break;
   case 30: grow(0, 8, 2, 4); break;
   case 31: grow(-1, 0, 2, 4); break;
+  case 32: record_access(2, 2); break;
+  case 33: record_access(1, -1); break;
   }
   return 0;
 }
@@ -698,7 +736,7 @@ int main(int argc, char **argv) {
     for opt in ["-O0", "-O3"]:
         subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
                         native, "main.c", "-o", "probe"], cwd=root, check=True)
-        for case in range(32):
+        for case in range(34):
             result = subprocess.run([root / "probe", str(case)], cwd=root)
             assert result.returncode == (72 if case else 0), (opt, case, result)
 print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")

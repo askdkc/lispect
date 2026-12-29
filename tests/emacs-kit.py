@@ -115,6 +115,7 @@ def audit(kit, work, reference=None):
         assert f.suffix not in {'.c', '.m', '.o', '.a', '.ll', '.elc', '.eln', '.pdmp', '.dylib'}, f
         with f.open('rb') as inp:
             assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
+    runpy.run_path(str(ROOT / "tests/emacs-layout.py"))["audit"](kit, build)
     verify_guards = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))["without_spans"]
     inputs = {}
     guards = {}

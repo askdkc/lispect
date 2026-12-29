@@ -460,15 +460,34 @@ SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
                        rf'(?:, i64 (?:{REG}|-?\d+)){{3}}\)\n', re.M)
 
 
-def access_bytes(ty):
+def access_bytes(ty, records):
+    """Independently compute the width of a guarded Darwin aggregate access."""
     sizes = {'i1': 1, 'i8': 1, 'i16': 2, 'i32': 4, 'i64': 8, 'i128': 16,
              'ptr': 8, 'float': 4, 'double': 8}
-    if ty in sizes:
-        return sizes[ty]
-    array = re.fullmatch(r'[<\[]([0-9]+) x (.*)[>\]]', ty)
-    if not array:
-        raise ValueError(f'unsupported guarded memory type {ty}')
-    return int(array[1]) * access_bytes(array[2])
+
+    def layout(name, depth):
+        if depth > 64:
+            raise ValueError("recursive record layout")
+        if name in sizes:
+            return sizes[name], sizes[name]
+        array = re.fullmatch(r'[<\[]([0-9]+) x (.*)[>\]]', name)
+        if array:
+            width, align = layout(array[2], depth + 1)
+            return int(array[1]) * width, align
+        body = records.get(name, "")
+        packed = body.startswith("<{ ")
+        if not packed and not body.startswith("{ "):
+            raise ValueError(f'unsupported guarded memory type {name}')
+        total, alignment = 0, 1
+        for field in args(body[3:-3] if packed else body[2:-2]):
+            width, align = layout(field, depth + 1)
+            if not packed:
+                alignment = max(alignment, align)
+                total += -total % align
+            total += width
+        return total + (-total % alignment), alignment
+
+    return layout(ty, 0)[0]
 
 
 # (byte count argument, number of leading address operands), indexed
@@ -485,6 +504,7 @@ RELEASES = {"free", "xfree", "rpl_free", "lisp_free", "realloc", "xrealloc", "xn
 
 def verify_accesses(generated):
     """Match guards to the address and width of the following memory operation."""
+    records = dict(re.findall(r"^(%[^ ]+) = type (.+)$", generated, re.M))
     pending = []
     for line in generated.splitlines():
         if line == 'declare void @llvm.ubsantrap(i8 immarg)':
@@ -501,7 +521,7 @@ def verify_accesses(generated):
         access = re.match(rf'(?:load|store) (?:volatile )?({TYPE})(?:,| )', code)
         if access:
             fields = list(args(code))
-            expected = [(fields[1], 'i64 ' + str(access_bytes(access[1])))]
+            expected = [(fields[1], 'i64 ' + str(access_bytes(access[1], records)))]
         else:
             call = re.search(r'@([a-z0-9_.]+)\((.*)\)', code)
             if not call or (call[1] not in BYTE_RANGES and call[1] not in RELEASES):
