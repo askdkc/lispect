@@ -211,6 +211,84 @@ def extract(build, source, destination):
         run(BIN / "lispect", "run", picker, build, stdout=out)
 
 
+def capture_sites(build):
+    grouped = {}
+    for batch in sorted((build / "sites").glob("*.tsv")):
+        for line in batch.read_text().split("\n"):
+            if not line:
+                continue
+            name, sym, start, size, digest, signature, form = line.split("\t", 6)
+            path = Path(name)
+            if path.is_absolute() or ".." in path.parts or path.suffix != ".el":
+                raise ValueError(f"invalid library path {name}")
+            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, signature, form))
+    return grouped
+
+
+def preload_candidates(build):
+    candidates = []
+    with (build / "candidates.tsv").open("w") as out:
+        for name, records in sorted(capture_sites(build).items()):
+            counts = {}
+            for _, _, _, sym, _, _ in records:
+                counts[sym] = counts.get(sym, 0) + 1
+            for record in records:
+                sym, signature = record[3:5]
+                if counts[sym] == 1:
+                    out.write(f"{len(candidates)}\t{name}\t{sym}\t{signature}\n")
+                    candidates.append((name, record))
+    return candidates
+
+
+def verified_site(data, name, record):
+    start, size, digest, sym, _, form = record
+    raw = data[start:start+size]
+    if (not raw.startswith(f"\n(defalias '{sym} #[".encode())
+            or hashlib.sha256(raw).hexdigest() != digest):
+        raise ValueError(f"definition mismatch for {name} {sym} at {start}")
+    return form
+
+
+def preload_inlines(build, candidates, definitions):
+    calls = set(re.findall(r"\(([^()\s]+)", "\n".join(definitions)))
+    helpers = {}
+    for index in (build / "unbound.txt").read_text().splitlines():
+        name, record = candidates[int(index)]
+        sym = record[3]
+        if sym not in calls:
+            continue
+        # Only accept explicit defsubst declarations with the corresponding
+        # byte compiler optimizer. A normal unbound reference stays a call.
+        source = (build / "lisp" / name).read_bytes()
+        symbol = re.escape(sym.encode())
+        if not re.search(rb"^\(defsubst\s+" + symbol + rb"\s", source, re.M):
+            continue
+        data = (build / "lisp" / (name + "c")).read_bytes()
+        if not re.search(rb"\[function-put " + symbol +
+                         rb" [^]\n]*put byte-optimizer byte-compile-inline-expand\]", data):
+            continue
+        if sym in helpers:
+            raise ValueError(f"ambiguous preload inline {sym}")
+        helpers[sym] = verified_site(data, name, record)
+    path = build / "inline.el"
+    path.write_text("".join(helpers[sym] + "\n" for sym in sorted(helpers)))
+    return path
+
+
+def append_captured(build, candidates, source):
+    data = {}
+    with source.open("a") as forms, (build / "selected.sexp").open("a") as selected:
+        for line in (build / "captured.tsv").read_text().split("\n"):
+            if not line:
+                continue
+            index, row = line.split("\t", 1)
+            name, record = candidates[int(index)]
+            if name not in data:
+                data[name] = (build / "lisp" / (name + "c")).read_bytes()
+            forms.write(verified_site(data[name], name, record) + "\n")
+            selected.write(row + "\n")
+
+
 def preload(build, frameworks, env, jobs):
     # Loading a real native unit during pdump also lets Emacs relocate
     # the system ELN directory against the installed binary at startup.
@@ -228,6 +306,7 @@ def preload(build, frameworks, env, jobs):
     # The bootstrap interpreter loads extra libraries for macro expansion.
     # Replay the final bytecode startup up to site-load to identify which
     # definitions are actually present, with their owner and arity.
+    candidates = preload_candidates(build)
     hook = build / "lisp/site-load.el"
     with hook.open("xb") as out:
         out.write((ROOT / "emacs/preload-check.el").read_bytes())
@@ -238,10 +317,13 @@ def preload(build, frameworks, env, jobs):
     hook.unlink()
     source = build / "selected.el"
     extract(build, "emacs/preload.lisp", source)
+    append_captured(build, candidates, source)
     # Each form is printed with literal newlines escaped by preload.el.
     definitions = source.read_text().removesuffix("\n").split("\n")
     if len(definitions) != len((build / "selected.sexp").read_text().splitlines()):
         raise ValueError("preload selection count mismatch")
+
+    inlines = preload_inlines(build, candidates, definitions)
 
     def compile_chunk(start):
         chunk = definitions[start:start+100]
@@ -249,8 +331,8 @@ def preload(build, frameworks, env, jobs):
         source = build / (unit + ".el")
         source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(chunk) + "\n")
         rel = path / (unit + ".eln")
-        run(BIN / "lispect-emacs", "eln-strict", source, build / rel,
-            "--emacs=" + str(boot), env=probe_env)
+        run(BIN / "lispect-emacs", "eln-preload", source, build / rel,
+            "--emacs=" + str(boot), "--inline=" + str(inlines), env=probe_env)
         shutil.copy2(build / rel, frameworks / rel)
         return rel
 
@@ -259,9 +341,13 @@ def preload(build, frameworks, env, jobs):
     shutil.copy2(ROOT / "emacs/library-loader.el", build / "library-loader.el")
     with hook.open("x") as out:
         out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
-        for rel in units:
-            out.write(f'  (load (expand-file-name "../{rel}") nil nil t)\n')
-        out.write('  (load (expand-file-name "../library-loader.el") nil t t))\n')
+        out.write('  (load (expand-file-name "../library-loader.el") nil t t)\n')
+        # Negative IDs identify dumped closures and cannot collide with
+        # the nonnegative library IDs used by lispect--fn.
+        for index, rel in enumerate(units, 1):
+            out.write(f'  (let ((lispect--loading (list -{index})))\n'
+                      f'    (load (expand-file-name "../{rel}") nil nil t))\n')
+        out.write(")\n")
     print(f"Preloading {len(definitions)} strict Lispect definitions", flush=True)
     return frameworks / path
 
@@ -271,18 +357,7 @@ def libraries(build, contents, native, jobs, env):
     preloaded = set((build / "preloaded.txt").read_text().splitlines())
     if "subr.el" not in preloaded:
         raise ValueError("missing preloaded library census")
-    grouped = {}
-    for batch in sorted((build / "sites").glob("*.tsv")):
-        for line in batch.read_text().split("\n"):
-            if not line:
-                continue
-            name, sym, start, size, digest, signature, form = line.split("\t", 6)
-            if name in preloaded:
-                continue
-            path = Path(name)
-            if path.is_absolute() or ".." in path.parts or path.suffix != ".el":
-                raise ValueError(f"invalid library path {name}")
-            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, signature, form))
+    grouped = {name: rows for name, rows in capture_sites(build).items() if name not in preloaded}
     sources = build / "libraries"
     sources.mkdir()
     # Link outside the app bundle. Publish the complete directory only
@@ -295,11 +370,11 @@ def libraries(build, contents, native, jobs, env):
         data = bytearray(target.read_bytes())
         last = 0
         forms = []
-        for start, size, digest, sym, signature, form in sorted(records):
-            raw = data[start:start+size]
-            if (start < last or not raw.startswith(f"\n(defalias '{sym} #[".encode())
-                    or hashlib.sha256(raw).hexdigest() != digest):
-                raise ValueError(f"definition mismatch for {name} {sym} at {start}")
+        for record in sorted(records):
+            start, size, _, sym, signature, _ = record
+            if start < last:
+                raise ValueError(f"overlapping definition for {name} {sym} at {start}")
+            form = verified_site(data, name, record)
             last = start + size
             number, slot = len(tasks), len(forms)
             stub = f"\n(defalias '{sym} (lispect--fn {number} {slot}))".encode()

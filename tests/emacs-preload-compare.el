@@ -53,3 +53,20 @@
   (let ((command-history nil))
     (call-interactively 'delete-indentation t)
     (prin1 (list (buffer-string) (point) command-history)) (terpri)))
+
+;; Exercise the cconv versions of window walkers in a restored dump.
+;; Compare layout and visitation order without printing object addresses.
+(save-window-excursion
+  (delete-other-windows)
+  (let* ((top (selected-window))
+         (bottom (split-window-below))
+         (layout (window-state-get (frame-root-window) t))
+         seen)
+    (walk-windows (lambda (w)
+                    (garbage-collect)
+                    (push (list (eq w top) (eq w bottom) (window-edges w)) seen))
+                  'no-minibuffer)
+    (delete-window bottom)
+    (window-state-put layout (frame-root-window))
+    (prin1 (list seen (mapcar #'window-edges (get-buffer-window-list (current-buffer)))))
+    (terpri)))

@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUPS = [
-    "subr", "simple", "json", "calendar/calendar",
+    "subr", "simple", "replace", "json", "calendar/calendar",
     *("emacs-lisp/" + name for name in (
         "range", "seq", "map", "subr-x", "rx", "cl-lib", "cl-seq", "cl-macs",
         "backquote", "byte-run", "cl-extra", "cl-generic", "cl-preloaded", "gv",

@@ -381,7 +381,7 @@
         (if (= (size env) 0) fn
           (progn (put actuals fn)
             (each env (lambda ((b node)) unit (put actuals (get b 0))))
-            (em-call f (if (and (en-mode f) (en-library-mode))
+            (em-call f (if (and (en-mode f) (en-captured-mode))
                            "lispect--partial" "apply-partially") actuals)))))))
 ; cconv already boxes mutable variables. Pass the actual Lisp values,
 ; in order, as the hidden prefix of the native function's argument list.
@@ -498,6 +498,8 @@
            (= op "defconst") (= op "declare") (= op "interactive"))
        (em-reject f op))
       ((or (not (em-name? op)) (> n 160)) (em-reject f "computed-call"))
+      ((and (en-mode f) (found (lookup (at (at f 9) 10) op)))
+       (en-preload-call f env x (lookup (at (at f 9) 10) op)))
       (else (let ((args (node "")))
               (fold (i 1 n) (k 0) (put args (em-expr f env (at x i))) 0)
               (em-call f op args))))))
@@ -753,7 +755,7 @@ static int install(E*e, const Entry*d, int strict, V lexical){
   (if (and (> (argc) 0) (or (= (arg 0) "eln-batch") (= (arg 0) "eln-library-batch"))) (en-batch-files)
   (if (and (> (argc) 0) (= (arg 0) "abi"))
     (print (en-abi-id (en-probe (en-target))))
-  (if (and (> (argc) 0) (or (= (arg 0) "eln") (= (arg 0) "eln-strict") (= (arg 0) "eln-library")
+  (if (and (> (argc) 0) (or (= (arg 0) "eln") (= (arg 0) "eln-strict") (= (arg 0) "eln-preload") (= (arg 0) "eln-library")
                               (= (arg 0) "emit-eln") (= (arg 0) "report-eln")))
     (en-main) (em-main)))))
 (em-cli)

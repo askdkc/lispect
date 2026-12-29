@@ -37,6 +37,9 @@
 (defun lispect--call-inner (key &rest args)
   (let ((fn (gethash key lispect--inner-functions)))
     (unless fn
+      ;; Dumped entries already exist at startup. A missing negative
+      ;; key cannot name an on-demand file in the current installation.
+      (when (< (car key) 0) (error "Unknown dumped Lispect closure %S" key))
       ;; A restored closure may be the first use of its unit.
       (lispect--fn (car key) 0)
       (setq fn (gethash key lispect--inner-functions)))

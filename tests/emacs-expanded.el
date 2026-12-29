@@ -5,6 +5,18 @@
 (require 'cl-lib)
 (load (expand-file-name "../emacs/library-forms.el" (file-name-directory load-file-name)) nil t t)
 
+;; The helper belongs to files-x.el, which has not yet loaded. Its
+;; defsubst body must run without installing any global definition.
+(let ((helper 'connection-local-criteria-for-default-directory)
+      (process-environment '("BLAH=blah" "BLAH2=blah2"))
+      (command-line-max-length 35)
+      (system-type 'gnu/linux))
+  (cl-assert (not (fboundp helper)))
+  (cl-assert (subr-native-elisp-p (symbol-function 'multiple-command-partition-arguments)))
+  (cl-assert (equal (multiple-command-partition-arguments "cmd" '("foo" "bar" "bazzzzzz"))
+                    '(("foo" "bar") ("bazzzzzz"))))
+  (cl-assert (not (fboundp helper))))
+
 (let* ((a (make-symbol "tail")) (b (make-symbol "tail"))
        (body `((let ((,a 4) (,b 7))
                  (let ((,a ,b) (,b ,a))

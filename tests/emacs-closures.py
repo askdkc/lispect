@@ -99,6 +99,23 @@ with tempfile.TemporaryDirectory() as tmp:
           (error "Interactive argument code is not a lazy native function"))))"""
     actual = subprocess.check_output([*cmd, "--eval", load, "--eval", exercise], env=env, cwd=tmp)
     assert expected == actual, (expected, actual)
+    # A dump-only private helper is neither a global definition nor an
+    # on-demand library slot. Check operand evaluation and lexical scope.
+    helper = work / "inline.el"
+    helper.write_text("(defun lp-helper (a &optional b) (list a b))\n")
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n"
+                     "(defun lp-probe (a) (lp-helper (setq a (1+ a)) a))\n")
+    preload = [compiler, "eln-preload", forms, work / "preload.eln",
+               "--emacs=" + str(emacs), "--inline=" + str(helper)]
+    subprocess.run(preload, cwd=tmp, env=env, check=True)
+    probe = """(let ((lispect--loading (list -999)))
+      (load (expand-file-name "preload.eln") nil t t)
+      (garbage-collect)
+      (prin1 (list (lp-probe 10) (fboundp 'lp-helper) (cdr lispect--loading))))"""
+    assert subprocess.check_output([*cmd, "--eval", probe], env=env, cwd=tmp) == b"((11 11) nil nil)"
+    helper.write_text("(defun lp-helper (a b) (lp-helper b a))\n")
+    result = subprocess.run(preload, cwd=tmp, env=env, capture_output=True)
+    assert result.returncode > 0 and b"recursive preload inline" in result.stderr, result
     for bad in ['(internal-get-closed-var 0)',
                 '(internal-make-closure (arg) (x) nil (internal-get-closed-var 1))',
                 '(internal-make-closure nil (x) nil (internal-get-closed-var -1))',

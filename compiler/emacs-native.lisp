@@ -50,7 +50,8 @@
         (cond ((begins s "--emacs=")
                (require (and (not (found chosen)) (> (bytes s) 8)) "E_USAGE: expected one Emacs executable")
                (set-tag! chosen (slice s 8 (bytes s))))
-              ((or (begins s "--deps=") (= s "-O0")) (progn0))
+              ((or (begins s "--deps=") (= s "-O0")
+                   (and (= (arg 0) "eln-preload") (begins s "--inline="))) (progn0))
               (else (error (cat "E_USAGE: unknown ELN option " s)))) 0))
     (if (found chosen) (tag chosen) "emacs")))
 (defun en-preamble ((abi str)) str
@@ -93,7 +94,7 @@ V comp_unit;
 ; instructions, documentation, lambda roots, source-level function table.
 (defun en-context () node
   (let ((u (node "0")))
-    (fold (i 0 9) (k 0) (put u "") 0) (push! u (en-editor-imports)) u))
+    (fold (i 0 9) (k 0) (put u "") 0) (push! u (en-editor-imports)) (push! u (node "")) u))
 (defun en-text ((u node) (raw str)) str
   (let* ((pool (at u 0)) (id (decimal (size pool))))
     (put pool (dialect-literal raw)) id))
@@ -202,7 +203,7 @@ V comp_unit;
         (set-at! child 0 lines)))
     (put (at u 1) (en-function child ps))
     (en-start u (cat (en-register u "" (en-label child) ps idx) ";"))
-    (when (en-library-mode)
+    (when (en-captured-mode)
       (en-start u (cat4 "FN(2," (en-read u "lispect--collect-inner") ",d_reloc[" (cat (decimal idx) "]);"))))
     (cat3 "d_reloc[" (decimal idx) "]")))
 (defun en-interactive ((f node) (expr node)) str
@@ -437,7 +438,7 @@ static int lp_preloaded(V sym,V unit_file){
           ((= op "save-restriction") (em-line f "R(5,void(*)(void))();"))
           (unwind
             ; cconv emits an already-closed function for the cleanup.
-            (let ((cleanup (if (and (en-library-mode) (= (size x) 4) (= (get x 2) ":fun-body"))
+            (let ((cleanup (if (and (en-captured-mode) (= (size x) 4) (= (get x 2) ":fun-body"))
                                (em-expr f env (at x 3)) (en-thunk f env x 2 ""))))
               (em-line f (cat3 "R(11,void(*)(V))(" cleanup ");"))))
           ((= op "save-match-data")
@@ -486,12 +487,16 @@ static int lp_preloaded(V sym,V unit_file){
         ; Library capture has already classified special locals and
         ; ruled out special parameters in the byte compilation environment. A later
         ; defvar in an unrelated package must not change their scope.
-        (when (and (not (en-library-mode)) (> (size entry) 1))
+        (when (and (not (en-captured-mode)) (> (size entry) 1))
           (en-start u (cat4 "dynamic_slot[" (decimal i) "]=!!F1(941," (cat v ");"))))
         (when (found (lookup (at f 2) s))
           (put guards (cat3 "!FN(2,macrop," (cat v ")&&!FN(2,specialp,") (cat v ")"))))
-        (when (and (not (en-library-mode)) (found (lookup (at f 3) s))) (put guards (cat3 "!F1(941," v ")"))))))
+        (when (and (not (en-captured-mode)) (found (lookup (at f 3) s))) (put guards (cat3 "!F1(941," v ")"))))))
     (if (= (size guards) 0) "1" (join guards "&&"))))
+; Both dump and on-demand units have already passed scope analysis.
+; Only on-demand libraries defer their top-level defalias to load time.
+(defun en-captured-mode () bool
+  (or (= (arg 0) "eln-preload") (en-library-mode)))
 (defun en-library-mode () bool
   (or (= (arg 0) "eln-library") (= (arg 0) "eln-library-batch")))
 (defun en-install ((u node) (f node) (x node) (ps node)) str
@@ -544,9 +549,37 @@ static int lp_preloaded(V sym,V unit_file){
                       (cat3 "FN(2," (en-read u "error") (cat3 "," (en-string u "Lispect: runtime guard failed") ");"))
                       (en-host u (tag entry) true)) "}")))
           true)))))
+; A defsubst used by a preload may only exist in the compiler process.
+; Compile a private, closed entry so the caller evaluates its arguments
+; once, without importing the helper's library or binding its symbol.
+(defun en-preload-inlines ((u node)) unit
+  (fold (i 3 (argc)) (k 0)
+    (when (begins (arg i) "--inline=")
+      (each (em-forms (read-file (slice (arg i) 9 (bytes (arg i)))))
+        (lambda ((entry node)) unit
+          (let* ((x (at entry 0)) (name (get x 1))
+                 (start (if (and (> (size x) 4) (begins (get x 3) "\"")) 4 3)))
+            (require (and (= (head x) "defun") (group? (at x 2)) (> (size x) start)
+                          (not (found (lookup (at u 10) name)))) "invalid preload inline")
+            (let ((fn (two "(" (node "internal-make-closure") (at x 2))))
+              (put fn "nil") (put fn "nil")
+              (fold (j start (size x)) (n 0) (push! fn (at x j)) 0)
+              (push! (at u 10) (two name fn (node "0")))))))) 0)
+  (progn0))
+(defun en-preload-call ((f node) (env node) (x node) (entry node)) str
+  (let* ((saved (at f 12)) (args (node "")))
+    (require (= (pos (at entry 1)) 0) "recursive preload inline")
+    (move (at entry 1) 1)
+    (set-at! f 12 (node ""))
+    (put args (em-closure f env (at entry 0)))
+    (set-at! f 12 saved)
+    (move (at entry 1) 0)
+    (fold (i 1 (size x)) (k 0) (put args (em-expr f env (at x i))) 0)
+    (em-call f "funcall" args)))
 (defun en-unit ((s str) (strict bool) (stats node) (abi str) (dirs node)) str
   (let* ((u (en-context)) (forms (em-forms s)) (count (node "0")) (native (node "0"))
          (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs s)) (lex (em-lexical s)))
+    (when (= (arg 0) "eln-preload") (en-preload-inlines u))
     (en-start u (cat4 "V macrop=" (en-read u "macrop") ",specialp=" (cat (en-read u "special-form-p") ";")))
     (when (/= pairs "")
       (en-start u (cat4 "R(12,void(*)(V,V))(" (en-read u "read-symbol-shorthands") "," (cat (en-read u pairs) ");"))))
@@ -555,7 +588,7 @@ static int lp_preloaded(V sym,V unit_file){
              (extra (and (or (= op "defsubst") (= op "defmacro")) (>= (size x) 4)))
              (f (em-frame (tag count))))
         (em-advance count 1)
-        (when (en-library-mode) (require fun "library unit requires defun forms"))
+        (when (en-captured-mode) (require fun "library unit requires defun forms"))
         (when fun (em-advance defs 1))
         (if (and lex (or fun extra (em-directive? op)) (en-attempt u entry f strict))
           (em-advance (if fun native other) 1)
@@ -579,7 +612,7 @@ static int lp_preloaded(V sym,V unit_file){
     (fold (i (if (or report emit) 2 3) (argc)) (n 0)
       (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
     (let* ((abi (if report "" (en-abi-id (en-probe (en-target)))))
-           (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-library-mode)) stats abi dirs)))
+           (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-captured-mode)) stats abi dirs)))
       (if emit (write code)
         (progn (unless report (en-compile (arg 1) (arg 2) code
                                 (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3")))
@@ -588,8 +621,8 @@ static int lp_preloaded(V sym,V unit_file){
 ; Probe one target per bounded batch. Each call owns a fresh syntax tree,
 ; relocation pool and output buffer. No unit data survives the call.
 (defun en-batch-file ((abi str) (src str) (out str) (dir str)) unit
-  (let* ((stats (node "")) (code (en-unit (read-file src) (en-library-mode) stats abi (one "" (node dir)))))
-    (en-compile src out code (if (en-library-mode) "-O2" "-O0"))
+  (let* ((stats (node "")) (code (en-unit (read-file src) (en-captured-mode) stats abi (one "" (node dir)))))
+    (en-compile src out code (if (en-captured-mode) "-O2" "-O0"))
     (print (cat3 src "\t" (join stats "\t")))))
 (defun en-batch-files () unit
   (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))
@@ -718,10 +751,10 @@ static int lp_preloaded(V sym,V unit_file){
   (if (not (em-name? name)) (progn (em-reject f "binding") (progn0))
     (let* ((sym (em-ref f name)) (entry (lookup (at f 1) name))
            (flag (cond ((en-special f name) "1")
-                       ((en-library-mode) "0")
+                       ((en-captured-mode) "0")
                        (else (cat3 "dynamic_slot[" (decimal (+ (integer (get f 10)) (pos (at entry 0)))) "]"))))
            (local (em-slot f)))
-      (unless (or (en-special f name) (en-library-mode)) (put entry "dynamic"))
+      (unless (or (en-special f name) (en-captured-mode)) (put entry "dynamic"))
       (em-line f (cat4 "if(" flag "){R(12,void(*)(V,V))(" (cat4 sym "," value ");")))
       (em-line f (cat4 "++" counter ";" (cat local "=NIL;}else{")))
       (em-set f local (if (found (at f 6)) (em-two f "cons" value "NIL") value))
