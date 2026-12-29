@@ -480,7 +480,7 @@ BYTE_RANGES = {
     **dict.fromkeys(("memcmp", "bcmp", "memcpy", "memmove", "llvm.memcpy.p0.p0.i64",
                     "llvm.memmove.p0.p0.i64"), (2, 2)),
 }
-RELEASES = {"free", "xfree", "rpl_free"}
+RELEASES = {"free", "xfree", "rpl_free", "lisp_free", "realloc", "xrealloc", "xnrealloc", "xpalloc"}
 
 
 def verify_accesses(generated):
@@ -516,6 +516,10 @@ def verify_accesses(generated):
                     raise ValueError(f'invalid guarded byte count in {code}')
                 width = 'i64 ' + fields[index].rsplit(' ', 1)[-1]
             expected = [('ptr ' + re.sub(rf'^ptr {ATTR}', '', field), width) for field in fields[:n]]
+            if call[1] == 'xpalloc':
+                if len(fields) != 5:
+                    raise ValueError('invalid xpalloc call')
+                expected.append(('ptr ' + re.sub(rf'^ptr {ATTR}', '', fields[1]), 'i64 8'))
         # A copy may have only one tracked side. With two checks the
         # destination must come first, even if the pointers may alias.
         for guard in pending:
@@ -534,8 +538,38 @@ TAG_REVERSED = re.compile(rf'^  call void @__lispect_tag\(i64 ([0-7]), i64 ({REG
                           rf'(?=  {REG} = or disjoint i64 \1, \2(?:,|$))', re.M)
 
 
+GROW = re.compile(rf'^  {REG} = (?:tail |notail )?call .*?ptr @xpalloc\((.*)\)')
+CAPACITY = re.compile(r'^  %lp\.capacity\.\d+ = load i64, ptr (.*), align 1$')
+
+
+def without_capacities(generated):
+    """Each xpalloc result must snapshot its own count slot immediately."""
+    if '%lp.capacity.' not in generated and '@xpalloc(' not in generated:
+        return generated
+    lines = []
+    pending = None
+    for line in generated.splitlines(keepends=True):
+        match = CAPACITY.fullmatch(line.rstrip('\n'))
+        if pending is not None or match:
+            if not match or pending != match[1]:
+                raise ValueError('capacity snapshot does not match xpalloc')
+            pending = None
+            continue
+        call = GROW.match(line)
+        if call:
+            fields = list(args(call[1]))
+            if len(fields) != 5 or not fields[1].startswith('ptr '):
+                raise ValueError('invalid xpalloc count slot')
+            pending = re.sub(rf'^ptr {ATTR}', '', fields[1])
+        lines.append(line)
+    if pending is not None:
+        raise ValueError('missing xpalloc capacity')
+    return ''.join(lines)
+
+
 def without_spans(generated):
     verify_accesses(generated)
+    generated = without_capacities(generated)
     tags = 0
     if '@__lispect_tag' in generated:
         start = generated.find('\ndefine private void @__lispect_tag(')

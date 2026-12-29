@@ -123,6 +123,41 @@ release = "  call void @xfree(ptr %p)\n"
 done = "  ret ptr null\n"
 bounds = "memory access outside allocation"
 dead = "access outside allocation lifetime"
+# Emacs resizers signal on failure and transfer ownership on return.
+resize = "  %new = call ptr @xrealloc(ptr %p, i64 8)\n"
+array = "  %new = call ptr @xnrealloc(ptr %p, i64 2, i64 8)\n"
+grow = "  %new = call ptr @xpalloc(ptr %p, ptr %count, i64 1, i64 -1, i64 8)\n"
+count = "  %count = alloca i64, align 8\n"
+managed = "  %p = call ptr @lisp_malloc(i64 16, i1 false, i32 0)\n"
+unregister = "  call void @lisp_free(ptr %p)\n"
+memory(stack + resize + done, "free of stack allocation")
+memory(heap + offset + resize.replace("%p", "%q") + done, "free of interior address")
+memory(heap + resize + release + done, dead)
+memory(heap + array + offset + read + done, dead)
+memory(heap + count + grow + release + done, dead)
+memory(heap + grow.replace("%count", "%p") + done, "xpalloc count aliases owner")
+memory(heap + count.replace("i64", "i32") + grow + done, bounds)
+memory(heap + resize + offset.replace("%p", "%new") + store + done, bounds)
+memory(heap + array + offset.replace("%p", "%new") + store + done)
+memory("  %p = call ptr @xnmalloc(i64 3, i64 4)\n" + offset + store + done, bounds)
+memory(managed + unregister + done)
+memory(managed + unregister + offset + read + done, dead)
+memory(managed + release + done, "wrong allocator family")
+memory(managed + resize + done, "wrong allocator family")
+memory(heap + unregister + done, "wrong allocator family")
+# A null return from libc realloc preserves the old owner on failure.
+nullable = heap + resize.replace("@xrealloc", "@realloc") + """  %ok = icmp ne ptr %new, null
+  br i1 %ok, label %success, label %failure
+failure:
+  call void @free(ptr %p)
+  ret ptr null
+success:
+"""
+memory(nullable + "  ret ptr %new\n")
+memory(nullable + release + done, dead)
+memory(nullable.replace("ne ptr %new, null", "eq ptr null, %new")
+       .replace("%success, label %failure", "%failure, label %success") + offset + read + done, dead)
+print("Reallocation, array sizes, GC ownership and nullable failure paths passed")
 bits = "  %addr = ptrtoint ptr %p to i64\n"
 back = "  %q = inttoptr i64 %next to ptr\n"
 plus = bits + "  %next = add nuw i64 %addr, 8\n" + back
@@ -528,7 +563,23 @@ words = words.replace("  %p = select i1 %flag, ptr %small, ptr %large", """  %a 
   %b = ptrtoint ptr %large to i64
   %word = select i1 %flag, i64 %a, i64 %b
   %p = inttoptr i64 %word to ptr""")
-guarded += words
+guarded += words + """declare ptr @xpalloc(ptr, ptr, i64, i64, i64)
+declare ptr @xnrealloc(ptr, i64, i64)
+define void @grow(i64 %i, i64 %j, i64 %n, i64 %w) {
+entry:
+  %count = alloca i64, align 8
+  store i64 0, ptr %count, align 8
+  %p = call ptr @xpalloc(ptr null, ptr %count, i64 1, i64 -1, i64 4)
+  store i64 1000, ptr %count, align 8
+  %q = getelementptr i8, ptr %p, i64 %i
+  store volatile i8 1, ptr %q, align 1
+  %r = call ptr @xnrealloc(ptr %p, i64 %n, i64 %w)
+  %field = getelementptr i8, ptr %r, i64 %j
+  store volatile i8 2, ptr %field, align 1
+  call void @free(ptr %r)
+  ret void
+}
+"""
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     ir = root / "guards.ll"
@@ -536,7 +587,9 @@ with tempfile.TemporaryDirectory() as tmp:
     driver["translate"](str(compiler), ir)
     native = root / "guards.native.ll"
     code = native.read_text()
-    assert code.count("call void @__lispect_span(") == 15
+    assert code.count("call void @__lispect_span(") == 17
+    assert "call void @__lispect_span(ptr %p, ptr %q, i64 %lp.capacity.5, i64 4, i64 1)" in code
+    assert "call void @__lispect_span(ptr %r, ptr %field, i64 %n, i64 %w, i64 1)" in code
     assert "call void @__lispect_tag(i64 %b, i64 4)" in code
     assert "%b = add i64 %step, %a" in code
     reverse = code.replace("tag(i64 %b, i64 4)", "tag(i64 4, i64 %b)")
@@ -549,7 +602,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert code.count(" = phi i64 ") == 8
     assert code.count(" = select i1 %flag, i64 ") == 7
     assert "getelementptr inbounds" not in code
-    for changed in [code.replace("@__lispect_tag(i64 %b, i64 4)", "@__lispect_tag(i64 %a, i64 4)"),
+    for changed in [code.replace("  %lp.capacity.5 = load i64, ptr %count, align 1\n", ""),
+                    code.replace("load i64, ptr %count, align 1", "load i64, ptr %p, align 1"),
+                    code.replace("@__lispect_tag(i64 %b, i64 4)", "@__lispect_tag(i64 %a, i64 4)"),
                     code.replace("%overlap = and", "%overlap = or"),
                     code.replace("i64 1, i64 %bytes)", "i64 1, i64 1)", 1),
                     code.replace("ptr %b, ptr %right", "ptr %b, ptr %left", 1),
@@ -585,6 +640,12 @@ extern void reloaded(long, long, long), compare(long, long, long), reloaded_drop
 void *make_multibyte_string(void *p, long chars, long bytes) { return p; }
 void rpl_free(void *p) { free(p); }
 extern void walk(long, long, long);
+extern void grow(long, long, long, long);
+void *xpalloc(void *p, long *count, long inc, long limit, long width) {
+  *count = 3;
+  return realloc(p, *count * width);
+}
+void *xnrealloc(void *p, long n, long w) { return realloc(p, n * w); }
 extern void either_word(long, long, long, long), choice_word(long, long);
 extern void either(long, long, long, long), choice(long, long);
 extern void copy_bytes(long, long), heap_bytes(long, long), drop(long);
@@ -593,7 +654,7 @@ int main(int argc, char **argv) {
   signal(SIGTRAP, trapped);
   signal(SIGILL, trapped);
   switch (atoi(argv[1])) {
-  case 0: tagged(0); tagged(8); reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
+  case 0: grow(11, 7, 2, 4); tagged(0); tagged(8); reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
           null_drop(); assert(checked(0) == 42 && checked(7) == 42);
           copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0);
           either_word(0,0,3,0); either_word(1,7,13,1); choice_word(0,3); choice_word(1,15);
@@ -627,6 +688,9 @@ int main(int argc, char **argv) {
   case 26: either_word(0,7,0,1); break;
   case 27: choice_word(0,4); break;
   case 28: choice_word(1,16); break;
+  case 29: grow(12, 0, 2, 4); break;
+  case 30: grow(0, 8, 2, 4); break;
+  case 31: grow(-1, 0, 2, 4); break;
   }
   return 0;
 }
@@ -634,7 +698,7 @@ int main(int argc, char **argv) {
     for opt in ["-O0", "-O3"]:
         subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
                         native, "main.c", "-o", "probe"], cwd=root, check=True)
-        for case in range(29):
+        for case in range(32):
             result = subprocess.run([root / "probe", str(case)], cwd=root)
             assert result.returncode == (72 if case else 0), (opt, case, result)
 print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")

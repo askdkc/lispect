@@ -118,6 +118,7 @@ def audit(kit, work, reference=None):
     verify_guards = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))["without_spans"]
     inputs = {}
     guards = {}
+    snapshots = grown_accesses = 0
     tag_checks = joins = selected = guarded_joins = loop_guards = 0
     for group in ('core', 'gnu', 'helpers'):
         names = (kit / group / 'objects.txt').read_text().splitlines()
@@ -129,6 +130,10 @@ def audit(kit, work, reference=None):
             assert (build / group / name).stat().st_size
             ir = (build / group / Path(name).with_suffix('.native.ll')).read_bytes()
             verify_guards(ir.decode())
+            counts = len(re.findall(rb'^  %lp\.capacity\.\d+ = load i64, ptr ', ir, re.M))
+            assert counts == len(re.findall(rb'^  %.*? = .*?call .*?ptr @xpalloc\(', ir, re.M)), name
+            snapshots += counts
+            grown_accesses += len(re.findall(rb'call void @__lispect_span\(.*?i64 %lp\.capacity\.', ir))
             calls = ir.count(b'call void @__lispect_span(')
             tags = ir.count(b'call void @__lispect_tag(')
             tag_checks += tags
@@ -149,6 +154,8 @@ def audit(kit, work, reference=None):
     assert command.count("call void @__lispect_span(ptr %frame,") == 7
     audit_closure_edge(kit, build)
     assert all(guards.values()), guards
+    assert snapshots and grown_accesses, "No xpalloc capacity tracking"
+    print(f"Captured {snapshots} xpalloc counts, {grown_accesses} direct span checks")
     assert tag_checks, "No disjoint pointer tags checked"
     print(f"Checked {tag_checks} pointer tag operations")
     assert loop_guards, "No guarded loop-carried pointers"

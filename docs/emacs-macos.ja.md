@@ -167,7 +167,8 @@ tools/emacs-cross eln "$src" target/emacs31
 `cross core` と `cross all` は、今回の構成でリンクする Emacs の `src` 配下の C・Objective-C
 について、Clang がマクロとレイアウトを解決した後の関数本体を低水準の Lispect に変換します。
 Lispect コンパイラは分岐で受け渡す値の型と個数を検査し、LLVM IR を生成します。
-変換時には境界検査の追加とアドレス計算の `inbounds`・`nuw` 属性の除去を許容し、
+変換時には境界検査、タグ検査、`xpalloc` の要素数の読み取りとアドレス計算の
+`inbounds`・`nuw`・`nsw` 属性の除去を許容し、
 元の命令と分岐先を照合します。不一致や未対応の関数があればビルドを停止します。
 
 `target/emacs31/units` に、各モジュールの `.lisp`、処理した関数の一覧 `manifest.tsv`、
@@ -186,12 +187,24 @@ tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
 ### 低水準 Lispect のメモリ検査
 
 `lispect-unit` は関数ごとにスタック領域と、`malloc`、`xmalloc`、`xzalloc`、
-`calloc`、`xcalloc` の戻り値を追跡します。アドレスの加算、ポインタと整数の直接変換、
+`calloc`、`xcalloc`、`xnmalloc`、`lisp_malloc` と再確保関数の戻り値を追跡します。
+アドレスの加算、ポインタと整数の直接変換、
 分岐での値の合流をたどり、次の誤りを LLVM への出力前に検出します。
 
 * サイズと位置が判明した領域の範囲を越える読み書きとメモリコピー
 * スタックアドレスの返却、スタック領域や領域途中のアドレスの解放
 * 分岐やループを経由した二重解放、解放後やスタック領域の寿命外のアクセス
+
+`xrealloc`、`xnrealloc`、`xpalloc` が正常に戻ると、移動の有無にかかわらず
+古い所有権を終了します。`xpalloc` は要素数を書き戻す 8 バイトの領域も検査し、
+呼び出し直後に読み取った要素数と要素幅で、新しい領域へのアクセスを検査します。
+`lisp_malloc` で確保した GC 管理領域を `xfree` で解放する操作や、通常のヒープ領域を
+`lisp_free` に渡す操作も、確保元を追跡できる場合は拒否します。
+
+libc の `realloc` では失敗時に古い領域を保持するコードがあります。
+戻り値に `nonnull` が付く場合、または同じ基本ブロック内で戻り値と NULL の比較が
+直接分岐を決める場合に、成功した経路で古い所有権を終了します。それ以外の判定方法や
+サイズ 0 の再確保については、古い領域の寿命を完全には検査できません。
 
 分岐ごとに異なる領域を確保する場合、すべての入力の確保元とサイズを追跡できれば、
 ポインタと同じ `phi` または `select` の経路で先頭アドレス、要素数、要素サイズと
@@ -231,7 +244,7 @@ tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
 `make emacs-core` の後に `python3 tests/emacs-unit.py target/arm64/lispect-unit`
 で正常例と拒否例を確認できます。`tests/emacs-kit.py` は生成された各検査の対象アドレスと
 アクセス幅を読み書きの命令と照合します。31.1.90 の検証では 177 モジュールで
-最適化前の検査が 1,514 箇所から 1,558 箇所に増えました。LLVM は不要な検査を
+最適化前の範囲検査が 1,558 箇所から 2,063 箇所に増えました。LLVM は不要な検査を
 削除したり違反時の処理をまとめたりするので、この数は実行時の検査回数とは異なります。
 
 [マークスタック](../emacs/mark-abi.lisp)、[Lisp オブジェクト](../emacs/defun-abi.lisp)、

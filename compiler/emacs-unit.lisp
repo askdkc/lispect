@@ -264,7 +264,11 @@
                      "unit: memory access outside allocation")))
         (eu-event address block "use")))))
 (defun eu-free-call ((fn str)) bool
-  (or (= fn "@free") (= fn "@xfree") (= fn "@rpl_free")))
+  (or (= fn "@free") (= fn "@xfree") (= fn "@rpl_free") (= fn "@lisp_free")))
+(defun eu-resize ((fn str)) bool
+  (or (= fn "@xrealloc") (= fn "@xnrealloc") (= fn "@xpalloc") (= fn "@realloc")))
+(defun eu-array-alloc ((fn str)) bool
+  (or (= fn "@calloc") (= fn "@xcalloc") (= fn "@xnmalloc") (= fn "@xnrealloc")))
 ; Index in the invoke node of the byte count, not the character count.
 ; Signatures are those of the Darwin Emacs and gnulib translation units.
 (defun eu-byte-count ((fn str)) i64
@@ -293,12 +297,25 @@
                (if (< (pos extent) 0) (move extent (integer n))
                  (require (<= (integer n) (pos extent)) "unit: lifetime exceeds allocation"))))
            (eu-event a block (if (= fn "@llvm.lifetime.start.p0") "start" "end")))))
-      ((eu-free-call fn)
+      ((or (eu-free-call fn) (eu-resize fn))
+       (require (and (> (size x) 6) (= (head (at x 6)) "ptr")) "unit: invalid release arguments")
+       (when (= fn "@xpalloc")
+         (require (and (= (size x) 11) (= (head (at x 7)) "ptr")) "unit: invalid xpalloc arguments")
+         (let ((old (eu-address slots (at (at x 6) 2))) (count (eu-address slots (at (at x 7) 2))))
+           (require (or (not (found old)) (/= (tag old) (tag count))) "unit: xpalloc count aliases owner"))
+         (eu-access slots block (at (at x 7) 2) 8))
        (let ((a (eu-address slots (at (at x 6) 2))))
          (when (found a)
            (require (/= (tag (at a 0)) "stack") "unit: free of stack allocation")
            (require (or (= (get a 1) "?") (= (get a 1) "0")) "unit: free of interior address")
-           (eu-event a block "free"))))
+           (let ((kind (tag (at a 0))))
+             (require (and (/= kind "families") (= (= kind "managed") (= fn "@lisp_free")))
+                      "unit: wrong allocator family"))
+           ; Emacs x-resizers signal on failure. A nullable libc realloc
+           ; leaves the original allocation live on failure.
+           (eu-event a block (if (and (= fn "@realloc")
+                                      (not (repl-contains (eu-text (at x 2)) "nonnull ")))
+                                 "use" "free")))))
       ((> (eu-byte-count fn) 0)
        (require (and (> (size x) (eu-byte-count fn)) (= (head (at x 6)) "ptr")
                      (or (not (eu-two-ranges fn)) (= (head (at x 7)) "ptr")))
@@ -307,6 +324,25 @@
          (eu-access slots block (at (at x 6) 2) w)
          (when (eu-two-ranges fn) (eu-access slots block (at (at x 7) 2) w))))
       (else (progn0)))))
+; A direct null test of libc realloc selects which owner survives.
+; Attach the transition to the outgoing edge, never to the successor
+; itself: the successor may be reachable without this call.
+(defun eu-resize-edge ((slots node) (block i64) (b node) (id node) (x node)) unit
+  (let* ((term (at b (- (size b) 1))) (old (eu-address slots (at (at x 6) 2)))
+         (fresh (eu-address slots id)))
+    (when (and (= (head term) "branch") (found fresh)
+               (not (repl-contains (eu-text (at x 2)) "nonnull ")))
+      (fold (j 3 (- (size b) 1)) (k 0)
+        (let* ((s (at b j)) (c (if (= (head s) "bind") (at s 2) (missing))))
+          (when (and (= (head c) "compare") (= (get s 1) (get term 1))
+                     (= (get c 1) "icmp") (= (get c 3) "ptr")
+                     (or (and (= (get c 4) (tag id)) (and (= (get c 5) "\"") (= (get (at c 5) 0) "null")))
+                         (and (= (get c 5) (tag id)) (and (= (get c 4) "\"") (= (get (at c 4) 0) "null")))))
+            (let ((pred (eu-text (at c 2))))
+              (when (or (= pred "eq") (= pred "ne"))
+                (when (found old)
+                  (eu-event old block (cat "retire:" (head (at term (if (= pred "eq") 3 2))))))))) 0)))
+    (progn0)))
 ; Walk both possible lifetime states independently through joins and
 ; back edges. A later allocation or lifetime.start begins a new lifetime.
 (defun eu-lifetime ((graph node) (owner node)) unit
@@ -315,7 +351,7 @@
     (each events (lambda ((row node)) unit
       (each row (lambda ((event node)) unit
         (when (= (tag event) "start") (set-tag! initial "dead"))
-        (when (or (= (tag event) "end") (= (tag event) "free") (= (tag event) "start"))
+        (when (or (begins (tag event) "retire:") (= (tag event) "end") (= (tag event) "free") (= (tag event) "start"))
           (set-tag! needed "yes"))))))
     (when (found needed)
       (each graph (lambda ((edges node)) unit (push! visited (node ""))))
@@ -323,7 +359,7 @@
       (let ((cursor (node "0")))
         (while (< (pos cursor) (size work))
           (let* ((task (at work (pos cursor))) (i (pos task)) (seen (at visited i))
-                 (state (node (get task 0))))
+                 (state (node (get task 0))) (retire (node "")))
             (move cursor (+ (pos cursor) 1))
             (unless (found (lookup seen (tag state)))
               (put seen (tag state))
@@ -332,11 +368,12 @@
                   (cond ((= op "allocate") (set-tag! state (tag initial)))
                         ((= op "start") (set-tag! state "live"))
                         ((= op "end") (set-tag! state "dead"))
+                        ((begins op "retire:") (set-tag! retire (slice op 7 (bytes op))))
                         (else
                           (require (= (tag state) "live") "unit: access outside allocation lifetime")
                           (when (= op "free") (set-tag! state "dead")))))))
               (each (at graph i) (lambda ((dest node)) unit
-                (push! work (one (tag dest) state)))))))))))
+                (push! work (one (tag dest) (if (= (tag dest) (tag retire)) (node "dead") state))))))))))))
 (defun eu-successors ((f node) (term node) (joins node) (src str)) node
   (let ((op (head term)) (edges (node "")))
     (fold (j (cond ((= op "jump") 1) ((= op "case") 3)
@@ -356,12 +393,23 @@
     (cond ((= (head x) "stack")
            (let ((w (eu-width (eu-text (at x 1)))))
              (two "stack" (iv-num (if (= (size x) 3) w (eu-count w (eu-literal (at x 4))))) (node ""))))
-          ((or (= fn "@calloc") (= fn "@xcalloc"))
-           (let ((n (eu-literal (at (at x 6) 2))) (w (eu-literal (at (at x 7) 2))))
-             (two "heap" (iv-num (if (= w "?") -1 (eu-count (integer w) n))) (node ""))))
-          ((or (= fn "@malloc") (= fn "@xmalloc") (= fn "@xzalloc"))
-           (let ((n (eu-literal (at (at x 6) 2))))
-             (two "heap" (iv-num (if (= n "?") -1 (integer n))) (node ""))))
+          ((= fn "@xpalloc")
+           (require (and (= (size x) 11) (= (head (at x 7)) "ptr") (= (head (at x 10)) "i64"))
+                    "unit: invalid xpalloc arguments")
+           (two "heap" (iv-num -1) (node "")))
+          ((eu-array-alloc fn)
+           (let ((i (if (= fn "@xnrealloc") 7 6)))
+             (require (and (= (size x) (+ i 2)) (= (head (at x i)) "i64")
+                           (= (head (at x (+ i 1))) "i64")) "unit: invalid array allocation")
+             (let ((n (eu-literal (at (at x i) 2))) (w (eu-literal (at (at x (+ i 1)) 2))))
+               (two "heap" (iv-num (if (= w "?") -1 (eu-count (integer w) n))) (node "")))))
+          ((or (= fn "@malloc") (= fn "@xmalloc") (= fn "@xzalloc") (= fn "@lisp_malloc")
+               (= fn "@realloc") (= fn "@xrealloc"))
+           (let ((i (if (eu-resize fn) 7 6)))
+             (require (and (> (size x) i) (= (head (at x i)) "i64")) "unit: invalid byte allocation")
+             (let ((n (eu-literal (at (at x i) 2))))
+               (two (if (= fn "@lisp_malloc") "managed" "heap")
+                    (iv-num (if (= n "?") -1 (integer n))) (node "")))))
           (else (missing)))))
 ; Carry the allocation base, count and element size through the same
 ; edge as the pointer. A branch-local allocation need not dominate the
@@ -370,7 +418,7 @@
   (if (= (get (at a 0) 2) "merged") (cat "%lp.base." (tag a)) (eu-value f "ptr" a)))
 (defun eu-heap-flag ((a node)) str
   (let ((kind (tag (at a 0))))
-    (cond ((= kind "mixed") (cat "%lp.heap." (tag a)))
+    (cond ((or (= kind "mixed") (= kind "families")) (cat "%lp.heap." (tag a)))
           ((= kind "stack") "0") (else "1"))))
 (defun eu-shadow ((id str) (condition str) (inputs node) (rows node)
                   (part i64) (name str) (ty str)) str
@@ -394,7 +442,10 @@
         (if (not (found a)) (set-tag! known "")
           (let* ((owner (at a 0)) (dims (eu-dimensions f owner)))
             (unless (found kind) (set-tag! kind (tag owner)))
-            (unless (= (tag owner) (tag kind)) (set-tag! kind "mixed"))
+            (unless (= (tag owner) (tag kind))
+              (set-tag! kind (if (or (= (tag owner) "managed") (= (tag kind) "managed")
+                                     (= (tag owner) "families") (= (tag kind) "families"))
+                                 "families" "mixed")))
             (unless (found first)
               (set-tag! first (tag a)) (set-tag! offset (get a 1)) (push! common owner))
             (unless (= (tag a) (tag first)) (set-tag! same ""))
@@ -533,13 +584,13 @@
        (eu-spill-copy slots facts x))
       ((or (= fn "@llvm.lifetime.start.p0") (= fn "@llvm.lifetime.end.p0"))
        (eu-clobber facts (eu-address slots (at (at x 7) 2)) -1))
-      ((eu-free-call fn)
+      ((or (eu-free-call fn) (eu-resize fn))
        ; free cannot modify stack cells. Their payload may now be dead,
        ; so retain its owner to diagnose subsequent uses.
        (let ((keep (node "")))
          (each facts (lambda ((fact node)) unit
            (when (= (tag (at (at fact 0) 0)) "stack") (push! keep fact))))
-         keep))
+         (if (= fn "@xpalloc") (eu-clobber keep (eu-address slots (at (at x 7) 2)) 8) keep)))
       ; Unknown callees may change output arguments, including pointers
       ; to buffers which have just been resized.
       (else (node "")))))
@@ -603,7 +654,11 @@
                            (let ((w (eu-width (eu-ty (at x 3))))) (and (> w 0) (< w 8))))
                   (set-at! scalars (pos id) (node "yes")))
                 (cond ((found owner)
+                       (when (= (eu-callee x) "@xpalloc")
+                         (require (/= (head (at b j)) "try") "unit: exceptional xpalloc")
+                         (require (not (= (eu-text (at x 1)) "musttail ")) "unit: tail-only xpalloc"))
                        (push! owner x)
+                       (when (= (eu-callee (at owner 2)) "@xpalloc") (put owner (tag id)))
                        (push! owners (copy owner))
                        (set-at! slots (pos id) (two (tag id) owner (node "0"))))
                       ((and (= (head x) "binary") (= (eu-ty (at (eu-slot f id) 0)) "i64")
@@ -651,14 +706,17 @@
                    (eu-transfer slots block id (at x 4)))
                  (cond ((= (head x) "read")
                         (eu-access slots block (at x 2) (eu-width (eu-ty (at (eu-slot f id) 0)))))
-                       ((= (head x) "invoke") (eu-call-memory slots block x))
+                       ((= (head x) "invoke")
+                        (eu-call-memory slots block x)
+                        (when (= (eu-callee x) "@realloc") (eu-resize-edge slots block b id x)))
                        (else (progn0)))))
               ((= op "do") (eu-call-memory slots block (at s 1)))
               ((= op "write") (eu-access slots block (at s 4) (eu-width (eu-ty (at s 2)))))
               ((and (= op "return") (= (eu-ty (at f 2)) "ptr"))
                (let ((a (eu-address slots (at s 1))))
                  (when (found a)
-                   (require (= (tag (at a 0)) "heap") "unit: returning stack address")
+                   (require (or (= (tag (at a 0)) "heap") (= (tag (at a 0)) "managed"))
+                            "unit: returning stack address")
                    (eu-event a block "use"))))
               (else (progn0))) 0))
         (each (at graph block) (lambda ((edge node)) unit
@@ -744,11 +802,15 @@ entry:
                       ((= (head x) "stack")
                        (if (and (= (size x) 5) (= (get x 3) "i64"))
                          (eu-value f "i64" (at x 4)) ""))
+                      ((= fn "@xpalloc") (cat "%lp.capacity." (get owner 3)))
+                      ((eu-resize fn) (eu-size-arg f x 7))
                       (else (eu-size-arg f x 6))))
          (stride (cond ((= (tag x) "merged") (cat "%lp.stride." (get owner 4)))
                        ((>= (integer n) 0) "1")
                        ((= (head x) "stack") (decimal (eu-width (eu-text (at x 1)))))
-                       ((or (= fn "@calloc") (= fn "@xcalloc")) (eu-size-arg f x 7))
+                       ((= fn "@xpalloc") (eu-size-arg f x 10))
+                       ((= fn "@xnrealloc") (eu-size-arg f x 8))
+                       ((eu-array-alloc fn) (eu-size-arg f x 7))
                        (else "1"))))
     (if (or (= count "") (= stride "") (= stride "-1")) (missing) (one count (node stride)))))
 (defun eu-extent ((f node) (owner node)) str
@@ -787,10 +849,11 @@ entry:
              (eu-span f slots (at (at x 6) 2) width guards)
              (when (eu-two-ranges fn)
                (eu-span f slots (at (at x 7) 2) width guards))))
-          ((eu-free-call fn)
+          ((or (eu-free-call fn) (eu-resize fn))
            (let ((arg0 (at x 6)))
              (eu-span f slots (at arg0 2)
-               (if (repl-contains (eu-text (at arg0 1)) "nonnull ") "free" "drop") guards)))
+               (if (repl-contains (eu-text (at arg0 1)) "nonnull ") "free" "drop") guards))
+           (when (= fn "@xpalloc") (eu-span f slots (at (at x 7) 2) "8" guards)))
           (else (progn0)))
     guards))
 ; Keep host metadata indexed by original physical line, including
@@ -806,14 +869,21 @@ entry:
              (a (if (or (= (head s) "phi") (= (head x) "choose"))
                   (at slots (pos (at s 1))) (missing)))
              (shadow (and (found a) (= (tag a) (get s 1)) (= (get (at a 0) 2) "merged")))
+             (capacity (= (eu-callee x) "@xpalloc"))
              (guards (eu-guards f slots s)))
-        (when (or plain shadow (> (size guards) 0))
+        (when (or capacity plain shadow (> (size guards) 0))
           (while (< (pos index) (pos site))
             (let ((text (get out (pos index))))
               (move line (fold (j 0 (bytes text)) (n (+ 1 (pos line)))
                            (if (= (byte-at text j) 10) (+ 1 n) n))))
             (move index (+ 1 (pos index))))
-          (let ((old (get lines (pos line))))
+          (let* ((text (get lines (pos line)))
+                 ; Snapshot the updated count before the caller can reuse
+                 ; or overwrite its slot. The width is the final argument.
+                 (old (if capacity
+                        (cat4 text "\n  %lp.capacity." (get s 1)
+                          (cat3 " = load i64, ptr " (eu-value f "ptr" (at (at x 7) 2)) ", align 1"))
+                        text)))
             (cond
               (shadow (set-at! lines (pos line) (node (cat3 old "\n" (get (at a 0) 3)))))
               ((and plain binary (= (get x 1) "or"))
@@ -828,6 +898,7 @@ entry:
                 (require (begins old prefix) "unit: address annotation mismatch")
                 (set-at! lines (pos line)
                   (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x flags)))) (bytes old)))))))
+              ((= (size guards) 0) (set-at! lines (pos line) (node old)))
               (else (unless (found runtime) (set-tag! runtime "yes"))
                      (when (= (tag guards) "drop") (put runtime "drop"))
                      (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
