@@ -53,7 +53,7 @@
   (cl-assert (not (lispect-quoted-symbol-p (intern "1")))))
 
 ;; A local defvar must not make an unrelated parameter special throughout
-;; the function. Only the exact declarations for the following let qualify.
+;; the function. Record only the individual bindings in the declaration scope.
 (let* ((lispect--converted t)
        (lispect--specials nil)
        (original '((internal--with-suppressed-warnings '((lexical key))
@@ -61,7 +61,10 @@
        (other '((internal--with-suppressed-warnings '((lexical key))
                   (progn (defvar key) (let* ((value key)) value))))))
   (cl-assert (equal (lispect-normalize-body original '(key) nil)
-                    '((:lispect-dlet* ((key key)) key))))
+                    '((progn (progn (quote key) (let* ((key key :lispect-dynamic)) key))))))
   (cl-assert (null lispect--specials))
-  (cl-assert (equal (lispect-normalize-body other '(key) nil) other))
-  (cl-assert (not (lispect-expr-p (car other) nil))))
+  (cl-assert (equal (lispect-normalize-body other '(key) nil)
+                    '((progn (progn (quote key) (let* ((value key)) value))))))
+  (cl-assert (equal (lispect-normalize-body
+                     '((macroexp--funcall-if-compiled '(error "not run"))) nil nil)
+                    '(nil))))

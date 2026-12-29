@@ -43,6 +43,26 @@ Lispect 版をビルドして照合し、変換したソースを `target/source
 tools/lispect emacs install target/source31/rebuilt "$HOME/Applications/Lispect Emacs Test.app"
 ```
 
+## 未変換の関数だけを再検査する
+
+`remaining` は検証済みビルドの `build/definitions.tsv` から `bytecode` の行を拾い、
+対象ファイルだけを一時ディレクトリに複製します。既存のブートストラップ版 Emacs を使って
+変換記録を取り直し、現在の Lispect コンパイラで新しい候補を検査します。
+Emacs 本体のビルド、ELN のリンク、インストールは行いません。
+
+```sh
+work=target/source31/rebuilt
+tools/lispect emacs remaining "$work" 7
+cut -f3 "$work/build/remaining.tsv" | sort | uniq -c
+```
+
+結果の列は元のファイル、定義名、判定、検査モードまたは理由です。
+`candidate` は今回の検査を通過した候補、`pending` は未対応の入力や検査エラー、
+`unselected` は以前から変換記録があっても実行用の定義に選ばれなかったものです。
+`pending` の理由は最初に見つかったものです。
+一時的な変換記録は破棄し、配布済みのバイトコードや ELN を書き換えません。
+一括検査の `preflight` は、既に選択された実行用のソースを対象にします。
+
 ## 変換結果を先に検査してからコンパイルする
 
 `rebuild` はブートストラップに必要な本体とバイトコードを作った後、起動用と
@@ -288,14 +308,16 @@ Emacs の `eq` で `symbols-with-pos-enabled` の動的な設定を反映しま�
 位置を割り当て、別のシンボルと名前が一致しても混同しないようにします。
 単一バイト文字列は、印字して再読した値が単一バイトのまま一致する場合に変換します。
 `catch` は Emacs の `internal_catch` にネイティブ関数を渡して実行します。
-単一のエラーハンドラーを持つ `condition-case` と `unwind-protect` も、
-内部の式を変換できる場合に対象となります。
+`condition-case` は複数のエラー節と `:success` に対応します。エラー節は先頭が優先される
+順に登録し、選ばれた節の本体は、同じ `condition-case` のハンドラーをすべて外した後に
+実行します。節内で発生したエラーは外側の処理に渡ります。
+`unwind-protect` は後始末も変換できる場合に対象となります。
 
 字句束縛の関数内で `let`、`let*` が動的に束縛する変数は、元のコンパイル環境から
 判定して中間コードの `(declare (lispect-special ...))` に記録します。Lispect は
 その変数に対して Emacs の現在のスレッドで `specbind` を呼び、スコープを抜けると
-元の値を復元します。MH-E の `mh-dlet*` のように、警告抑制の内部で各変数を
-`defvar` した直後に同じ順で束縛する場合は、その束縛だけに動的スコープを適用します。
+元の値を復元します。関数内に `defvar` がある場合はバイトコンパイラの最適化後の式を
+参照し、宣言の作用域にある束縛だけに `:lispect-dynamic` を付けます。
 同名の関数引数は字句束縛を維持します。`tests/emacs-special.el` では、ダンプから復元した関数と
 ライブラリの関数を入れ子で呼び、GC、通常の復帰、例外、`throw` の各経路を確認します。
 
@@ -307,8 +329,10 @@ Emacs の `eq` で `symbols-with-pos-enabled` の動的な設定を反映しま�
 Emacs が用意したセルを共有します。`unwind-protect` では、すでに関数に変換された
 後始末を Emacs の巻き戻し処理に登録します。
 
-外側の変数を捕捉する場合、関数本体はネイティブコードで、引数を束ねる部分は
-Emacs の `apply-partially` に依存します。クロージャにはユニット番号と
+外側の変数を捕捉する場合、関数本体はネイティブコードで、通常の関数は
+Emacs の `apply-partially` で引数を束ねます。無名コマンドは引数指定が空または文字列なら
+対話指定を保持し、捕捉値がある場合は `cconv--interactive-helper` を使って
+通常呼び出しと対話呼び出しを区別します。クロージャにはユニット番号と
 エントリー名を持たせ、同一ビルドの子プロセスから関数を引き直せるようにします。
 起動時に復元するユニットには負の番号を割り当て、遅延読み込み用の番号と区別します。
 別ビルド間での保存形式の互換性は保証しません。`tests/emacs-closures.py` で

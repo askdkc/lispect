@@ -86,7 +86,7 @@
     (puthash fn key lispect--inner-keys)
     (puthash key fn lispect--inner-functions)))
 
-(defun lispect--call-inner (key &rest args)
+(defun lispect--resolve-inner (key)
   (let ((fn (gethash key lispect--inner-functions)))
     (unless fn
       ;; Dumped entries already exist at startup. A missing negative
@@ -96,9 +96,21 @@
       (lispect--fn (car key) 0)
       (setq fn (gethash key lispect--inner-functions)))
     (unless fn (error "Unknown Lispect closure %S" key))
-    (apply fn args)))
+    fn))
+
+(defun lispect--call-inner (key &rest args)
+  (apply (lispect--resolve-inner key) args))
 
 (defun lispect--partial (fn &rest captures)
   (let ((key (gethash fn lispect--inner-keys)))
     (unless key (error "Unregistered Lispect closure"))
-    (apply #'apply-partially #'lispect--call-inner key captures)))
+    (let ((spec (interactive-form fn)))
+      (if (not spec)
+          (apply #'apply-partially #'lispect--call-inner key captures)
+        ;; Forward the interactive call directly to the native body.
+        ;; An ordinary apply-partially wrapper loses that information.
+        (cconv--interactive-helper
+         (lambda (&rest args)
+           (apply (if (called-interactively-p 'any) #'funcall-interactively #'funcall)
+                  (lispect--resolve-inner key) (append captures args)))
+         (cadr spec))))))

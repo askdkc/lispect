@@ -4,10 +4,13 @@
 (load (expand-file-name "library-forms.el" (file-name-directory load-file-name)) nil t t)
 (defvar lispect--candidate nil)
 (defvar lispect--sites nil)
+(defvar lispect--optimized nil)
 (defvar lispect--macro-site nil)
 
 (defun lispect--capture-lambda (old name macro args body rest)
-  (let ((lispect--macro-site macro)
+  (let ((lispect--inline-names nil)
+        (lispect--optimized nil)
+        (lispect--macro-site macro)
         (lispect--normal-calls nil)
         (lispect--candidate
          (and lexical-binding (not rest)
@@ -15,6 +18,25 @@
               (consp body) (proper-list-p args)
               (list name args body))))
     (funcall old name macro args body rest)))
+
+(defun lispect--capture-inline (old form)
+  (let ((result (funcall old form)))
+    (when (and lispect--candidate (symbolp (car-safe form))
+               (byte-code-function-p (car-safe result)))
+      (let ((name (bare-symbol (car form))))
+        (push (cons (car result) name) lispect--inline-names)))
+    result))
+
+(defun lispect--capture-optimized (old form &rest args)
+  ;; Only the outer function has this exact body tail. In particular an
+  ;; interactive spec or an inner lambda must not replace its definition.
+  (let* ((body (nth 2 lispect--candidate))
+         (body (if (and (cdr body) (stringp (car body))) (cdr body) body))
+         (body (if (eq (car-safe (car body)) 'interactive) (cdr body) body))
+         (outer (and body (eq (car-safe form) 'progn) (eq (cdr form) body)))
+         (result (apply old form args)))
+    (when outer (setq lispect--optimized (list result)))
+    result))
 
 (defun lispect--capture-call (form)
   ;; Includes forward references and autoloads that the byte compiler
@@ -40,6 +62,7 @@
 
 (defun lispect--expanded-form (signature name args body)
   (let* ((env byte-compile-bound-variables)
+         (lispect--has-declaration nil)
          (original-args args)
          (lispect--converted t)
          (lispect--functions byte-compile-function-environment)
@@ -48,6 +71,11 @@
          (spec (when (eq (car-safe (car body)) 'interactive) (pop body)))
          (command (and spec (lispect-command-form signature spec env))))
     (let ((normalized (lispect-normalize-function args body env)))
+      ;; Source optimization can eliminate an enclosing let or substitute
+      ;; lexical aliases. Those changes affect the scope of local defvars.
+      (when (and lispect--has-declaration lispect--optimized)
+        (setq normalized (lispect-normalize-function
+                          args (byte-run-strip-symbol-positions lispect--optimized) env)))
       (setq body (cdr normalized)
             args (car normalized)))
     (when (and signature (or (lispect-name-p name)
@@ -106,6 +134,8 @@
     (with-temp-file (getenv "LISPECT_SITES")
       (dolist (row (nreverse lispect--sites)) (insert row)))))
 
+(advice-add 'byte-compile-inline-expand :around #'lispect--capture-inline)
+(advice-add 'byte-optimize-one-form :around #'lispect--capture-optimized)
 (advice-add 'byte-compile-normal-call :before #'lispect--capture-call)
 (advice-add 'byte-compile-file-form-defmumble :around #'lispect--capture-lambda)
 (advice-add 'byte-compile-output-file-form :around #'lispect--capture-output)

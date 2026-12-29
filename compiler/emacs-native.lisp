@@ -188,7 +188,8 @@ V comp_unit;
     (put out "}") (join out "\n")))
 (defun en-lambda ((child node) (ps node)) str
   (let* ((u (at child 9)) (idx (+ 2 (size (at u 4)))))
-    (put ps "") (put ps "nil") (put ps "")
+    (when (= (size ps) 2) (put ps ""))
+    (put ps "nil") (put ps "")
     (put (at u 4) (en-label child))
     ; The Emacs ABI uses MANY above eight positional slots, including
     ; hidden captures. Its dispatcher checks only the minimum in that
@@ -435,7 +436,7 @@ static int lp_preloaded(V sym,V unit_file){
            (let* ((tag-value (em-save f (em-expr f env (at x 1))))
                   (closure (en-thunk f env x 2 "")))
              (em-save f (cat4 "internal_catch(" tag-value ",lp_catch_body," (cat closure ")")))))
-          ((= op "condition-case") (en-handled f env x))
+          ((= op "condition-case") (if (en-captured-mode) (en-multiple f env x) (en-handled f env x)))
           (else
       (let ((tmp (= op "with-temp-buffer")) (current (= op "with-current-buffer"))
             (unwind (= op "unwind-protect")))
@@ -773,6 +774,47 @@ static int lp_preloaded(V sym,V unit_file){
     (em-save f (cat4 "internal_condition_case_n(" name ",2,(V[]){(V)v,(V)a},"
               (cat4 (em-ref f (iv-text condition)) "," name "_err)")))))
 
+; Nest the runtime catchers in reverse order so the first source clause
+; wins. The callback records the chosen clause and returns the signal.
+; Run the handler only after all sibling catchers have been popped.
+(defun en-multiple ((f node) (env node) (x node)) str
+  (let* ((name (cat4 "protected_" (get f 8) "_" (tag f)))
+         (dst (em-slot f)) (ctx (em-save f "(V)v")) (args (em-save f "(V)a"))
+         (which (em-save f "FIX(0)")) (index (node "0")) (success (node ""))
+         (labels (node "")))
+    (when (> (size x) 67) (em-reject f "condition-count"))
+    (fold (i 3 (size x)) (k 0)
+      (let* ((cl (at x i)) (key (at cl 0)))
+        (cond
+          ((or (not (group? cl)) (= (size cl) 0) (= (head cl) ":fastsuccess"))
+           (em-reject f "condition-clause") (progn0))
+          ((= (head cl) ":success")
+           (when (found success) (em-reject f "condition-success"))
+           (set-tag! success "yes")
+           (put labels "0"))
+          (else
+            (em-advance index 1)
+            (put labels (tag index))
+            (em-save f (em-ref f (iv-text (if (group? key) key (one "(" key)))))
+            (progn0)))) 0)
+    (if (found (at f 4)) "NIL"
+      (progn
+        (en-protected-code f env name x false)
+        (let ((out (at (at f 9) 1)))
+          (put out (cat3 "static V " name "_err(V err,I n,V*ctx){ctx[2]=FIX(n+1);return err;}"))
+          (put out (cat4 "static V " name "_try(I n,V*ctx){if(!n)return "
+                     (cat4 name "(0,ctx);return internal_condition_case_n(" name
+                        (cat3 "_try,n-1,ctx,ctx[n+2]," name "_err);}")))))
+        (em-set f dst (cat4 name "_try(" (tag index) (cat3 ",&" ctx ")")))
+        (em-line f (cat3 "switch(INT(" which ")){"))
+        (fold (i 3 (size x)) (k 0)
+          (let ((inner (copy env)))
+            (em-line f (cat3 "case " (get labels (- i 3)) ":{"))
+            (unless (= (get x 1) "nil") (em-bind f inner (get x 1) dst))
+            (em-set f dst (em-seq f inner (at x i) 1))
+            (em-line f "break;}")) 0)
+        (em-line f "}") dst))))
+
 ; Dynamic lets use specbind/unbind on the current Emacs thread. Each flag
 ; is determined when its definition loads, after preceding defvars. The
 ; constant pool remains the only owner of Lisp objects across calls.
@@ -805,12 +847,15 @@ static int lp_preloaded(V sym,V unit_file){
          (inner (copy env)) (pending (node ""))
          (count (em-save f "0")))
     (each (at x 1) (lambda ((p node)) unit
-      (when (and (group? p) (or (= (size p) 0) (> (size p) 2))) (em-reject f "let"))
-      (let* ((s (if (group? p) (head p) (tag p)))
-             (rhs (if (= (size p) 2) (em-expr f (if serial inner env) (at p 1)) "NIL")))
-        (if serial (en-local-bind f inner s rhs count dynamic)
-          (push! pending (one s (node rhs)))))))
-    (each pending (lambda ((p node)) unit (en-local-bind f inner (tag p) (get p 0) count dynamic)))
+      (let* ((scoped (and (en-captured-mode) (= (size p) 3) (= (get p 2) ":lispect-dynamic")))
+             (s (if (group? p) (head p) (tag p))))
+        (when (and (group? p) (or (= (size p) 0) (and (> (size p) 2) (not scoped))))
+          (em-reject f "let"))
+        (let ((rhs (if (>= (size p) 2) (em-expr f (if serial inner env) (at p 1)) "NIL")))
+          (if serial (en-local-bind f inner s rhs count (or dynamic scoped))
+            (push! pending (two s (node rhs) (node (if scoped "1" "0")))))))))
+    (each pending (lambda ((p node)) unit
+      (en-local-bind f inner (tag p) (get p 0) count (or dynamic (= (get p 1) "1")))))
     (let ((v (em-seq f inner x 2)))
       (em-line f (cat4 "if(" count ")UNBIND(" (cat count ");"))) v)))
 (defun en-ignore ((f node) (env node) (x node)) str

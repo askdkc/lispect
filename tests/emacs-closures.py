@@ -6,7 +6,10 @@ import sys
 import tempfile
 
 root = Path(__file__).resolve().parent.parent
-compiler, emacs = (Path(s).resolve() for s in sys.argv[1:])
+compiler, emacs = (Path(s).resolve() for s in sys.argv[1:3])
+# Test the development loader explicitly only when the dump predates it.
+assert sys.argv[3:] in ([], ['--source-loader'])
+runtime = ['-l', root / 'emacs/library-loader.el'] if sys.argv[3:] else []
 source = """;;; -*- lexical-binding: t; -*-
 (defun lp-factory (n)
   (list (lambda () n)
@@ -49,6 +52,47 @@ source = """;;; -*- lexical-binding: t; -*-
             (garbage-collect)
             (list lp-index (symbol-value 'lp-index) (symbol-value 'lp-next))))
         lp-index (boundp 'lp-index)))
+(defun lp-mixed (lp-key)
+  (list
+   (let ((_ nil))
+     (defvar lp-key)
+     (let ((lp-key (1+ lp-key)) (saved lp-key))
+       (list lp-key saved (symbol-value 'lp-key) (boundp 'saved))))
+   (let ((lp-key (+ lp-key 2))) (list lp-key (boundp 'lp-key)))
+   lp-key))
+(defun lp-init (value)
+  (defvar lp-cached (progn (setq value (1+ value)) value) "Captured value.")
+  (list value lp-cached))
+(defmacro lp-trap-form (expr)
+  (let ((err (make-symbol "err")))
+    `(condition-case ,err ,expr (error (list err (car ,err))))))
+(defun lp-trap (err)
+  (lp-trap-form (let ((_ nil))
+                  (defvar lp-local)
+                  (let* ((lp-local err) (x (symbol-value 'lp-local)))
+                    (garbage-collect)
+                    (if x (error "test") 99)))))
+(defun lp-clauses (kind)
+  (let ((counter 0))
+    (condition-case info
+        (progn
+          (setq counter (1+ counter))
+          (cond ((eq kind 'match) (signal 'wrong-type-argument '(integerp bad)))
+                ((eq kind 'other) (error "other"))
+                ((eq kind 'handler-error) (signal 'file-error '("file")))
+                ((eq kind 'exit) (throw 'lp-exit 7))
+                (t 42)))
+      ((wrong-type-argument args-out-of-range)
+       (garbage-collect) (list 'first counter (car info)))
+      (file-error (error "should escape"))
+      (:success (if (eq kind 'success-error) (error "success") (list info counter)))
+      (error (list 'fallback counter (car info))))))
+(defun lp-commands (x)
+  (list (lambda (y) (interactive "p") (list (+ x y) (called-interactively-p 'any)))
+        (lambda () (interactive) x)
+        (lambda (y) (interactive "p") (1+ y))))
+(defun lp-grid! (item@cell)
+  (let ((.count 2)) (list .count item@cell 5x5-test-value 2C-test-value 1.25e-3)))
 (defun lp-wide (a b c d e f g h)
   (lambda (i &optional j) (list a b c d e f g h i j)))
 (defun lp-shared (x)
@@ -86,6 +130,17 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
     (let ((current-prefix-arg 17) (command-history nil))
       (prin1 (list result cleaned (funcall nested) (lp-constants)
                    (let ((print-gensym t)) (prin1-to-string (macroexpand-1 '(lp-define-rest))))
+                   (mapcar (lambda (fn)
+                             (list (commandp fn) (interactive-form fn) (call-interactively fn)))
+                           (lp-commands 6))
+                   (funcall (car (lp-commands 19)) 8)
+                   (lp-clauses 'match) (lp-clauses 'other) (lp-clauses 'ok)
+                   (catch 'lp-exit (lp-clauses 'exit))
+                   (condition-case e (lp-clauses 'handler-error) (error (cdr e)))
+                   (condition-case e (lp-clauses 'success-error) (error (cdr e)))
+                   (progn (set '5x5-test-value 29) (set '2C-test-value 7) (lp-grid! 4))
+                   (lp-mixed 5) (lp-init 8) (lp-init 21) (lp-trap 'outer)
+                   (lp-trap nil) (boundp 'lp-local)
                    (lp-scoped 13) (lp-tagged 'outer) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
                    (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
                    (lp-computed 2) lp-invocations
@@ -103,11 +158,12 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
-        'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', 'lp-bytes', 'lp-scoped', 'lp-wide', 'lp-shared']
+        'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', 'lp-bytes', 'lp-scoped',
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-grid!', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
-    assert ":lispect-dlet*" in forms.read_text()
+    assert ":lispect-dynamic" in forms.read_text()
     assert ":lispect-catch-tag" in forms.read_text() and "#:done" not in forms.read_text()
     target = work / "converted.eln"
     compile_cmd = [compiler, "eln-library", forms, target, "--emacs=" + str(emacs)]
@@ -118,10 +174,10 @@ with tempfile.TemporaryDirectory() as tmp:
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged lp-bytes lp-scoped lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-grid! lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
-            (defalias sym (if (memq sym '(lp-define-rest lp-tag-body)) (cons 'macro fn) fn))))))
+            (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))
     """
     # A noncapturing lambda can be returned directly as a native subr.
     load = "(progn " + load + '(unless (subr-native-elisp-p (lp-plain)) (error "Not native")))'
@@ -130,7 +186,8 @@ with tempfile.TemporaryDirectory() as tmp:
       (let ((argfn (cadr (cadr (interactive-form 'lp-computed)))))
         (unless (and (subr-native-elisp-p argfn) (zerop lp-invocations))
           (error "Interactive argument code is not a lazy native function"))))"""
-    actual = subprocess.check_output([*cmd, "--eval", load, "--eval", exercise], env=env, cwd=tmp)
+    actual = subprocess.check_output([*cmd, *runtime, "--eval", load, "--eval", exercise],
+                                     env=env, cwd=tmp)
     assert expected == actual, (expected, actual)
     # A dump-only private helper is neither a global definition nor an
     # on-demand library slot. Check operand evaluation and lexical scope.

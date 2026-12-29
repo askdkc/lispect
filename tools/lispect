@@ -13,6 +13,10 @@ if [ "${1-}" != emacs ]; then
     fi
     exec "$root/target/arm64/lispect" "$@"
 fi
+if [ "${2-}" = remaining ]; then
+    shift 2
+    exec python3 "$root/tools/emacs-remaining.py" "$@"
+fi
 if [ "${2-}" = preflight ]; then
     shift 2
     exec python3 "$root/tools/emacs-plan.py" "$@"
@@ -34,7 +38,7 @@ if [ "${2-}" = cross ]; then
     exec "$root/tools/emacs-cross" "$@"
 fi
 if [ "$#" -ne 2 ] || [ "$2" != build ]; then
-    echo 'Usage: lispect emacs build | lispect emacs export WORK KIT [JOBS] | lispect emacs rebuild KIT OUT [JOBS] | lispect emacs preflight WORK [JOBS] | lispect emacs retry WORK [JOBS] | lispect emacs rebuild-units UNITS OUT [JOBS] | lispect emacs install WORK DEST.app | lispect emacs cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS] | lispect emacs cross install EMACS_SOURCE WORK DEST.app [JOBS]' >&2
+    echo 'Usage: lispect emacs build | lispect emacs export WORK KIT [JOBS] | lispect emacs rebuild KIT OUT [JOBS] | lispect emacs remaining WORK [JOBS] | lispect emacs preflight WORK [JOBS] | lispect emacs retry WORK [JOBS] | lispect emacs rebuild-units UNITS OUT [JOBS] | lispect emacs install WORK DEST.app | lispect emacs cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS] | lispect emacs cross install EMACS_SOURCE WORK DEST.app [JOBS]' >&2
     exit 2
 fi
 if [ ! -f src/emacs.c ] || [ ! -d nextstep ]; then
