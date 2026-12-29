@@ -6,7 +6,10 @@ executable with `-Q --batch` and
 reads its native compilation ABI hash. It checks the Emacs version, target
 triple, fixnum limit, native compilation availability, normalized build flags
 and a SHA-256 digest of the ordered primitive names and arities.
-Installation prefixes can differ. Local builds returned `329cd220`,
+The Emacs 31.1.90 D-Bus build registers six more primitives between
+`thread-yield` and `kqueue-valid-p`. Lispect recognizes both complete tables
+and adjusts only the slots following that insertion. Unknown tables still
+fail the ABI check. Installation prefixes can differ. Local builds returned `329cd220`,
 `3a589975` and `50322fb1`. Each needs its own compilation unit.
 
 ```sh

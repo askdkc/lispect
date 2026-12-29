@@ -171,6 +171,15 @@ tools/lispect emacs cross all "$EMACS_SOURCE" target/emacs31 6
 tools/emacs-cross eln "$EMACS_SOURCE" target/emacs31
 ```
 
+v0.13.1 以前の配布版で D-Bus 対応の Emacs をビルドし、`test-emacs-compat` が
+`E_ABI` で停止した場合は、修正を含む main から ELN 生成を再開できます。
+既定の作業先を使った場合は、元の Emacs ソースディレクトリで実行してください。
+
+```sh
+git clone --depth 1 https://github.com/askdkc/lispect.git ../lispect-main &&
+  ../lispect-main/tools/lispect emacs cross eln
+```
+
 `eln/manifest.tsv` には各ファイルの直接コンパイル件数と Emacs 側で評価する件数が残ります。
 テスト用の入力も含むため、生成した ELN 群はアプリに一括で読み込みません。
 本体の未移植部分には C と Objective-C が残ります。動的ライブラリの読み込みと端末パラメーター処理は

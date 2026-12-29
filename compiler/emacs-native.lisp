@@ -29,7 +29,9 @@
   (let ((base "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include "))
     (or (= options (cat base "LDFLAGS=-L/opt/homebrew/lib"))
         (= options (cat base "'LDFLAGS=-L/opt/homebrew/lib -L/opt/homebrew/lib/gcc/current'")))))
-(defun en-abi-id ((profile str)) str
+; The tag is the loader's ABI ID. The child is the slot adjustment for
+; primitives following thread-yield. Match the entire ordered table first.
+(defun en-abi-profile ((profile str)) node
   (let* ((rows (read-all profile)) (row (if (= (size rows) 1) (at rows 0) (missing))))
     (require (and (group? row) (= (size row) 7)
                   (fold (i 0 7) (ok true)
@@ -39,14 +41,19 @@
                   (or (= (get (at row 1) 0) "aarch64-apple-darwin27.2.0")
                       (= (get (at row 1) 0) "aarch64-apple-darwin27.3.0"))
                   (= (get row 2) "2305843009213693951") (= (get row 3) "t")
-                  (= (get (at row 5) 0) "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
                   (en-build-options (get (at row 6) 0)))
-             "E_ABI: unsupported Emacs version, layout or primitive table")
-    (let ((id (get (at row 4) 0)))
+             "E_ABI: unsupported Emacs version, layout or build options")
+    (let ((id (get (at row 4) 0)) (digest (get (at row 5) 0)))
       (require (and (= (bytes id) 8)
                     (fold (i 0 8) (ok true) (let ((c (byte-at id i)))
                       (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
-               "E_ABI: invalid Emacs ABI ID") id)))
+               "E_ABI: invalid Emacs ABI ID")
+      (cond ((= digest "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
+             (one id (node "0")))
+            ((= digest "583881cd00283be718ef23d90b749ead5f527021c80e387637a346bbcccdaa45")
+             (one id (node "6")))
+            (else (fail (cat "E_ABI: unsupported Emacs primitive table " digest)))))))
+(defun en-abi-id ((profile str)) str (tag (en-abi-profile profile)))
 (defun en-target () str
   (let ((chosen (node "")))
     (fold (i (if (or (= (arg 0) "abi") (= (arg 0) "emit-eln"))
@@ -59,8 +66,10 @@
                    (and (= (arg 0) "eln-preload") (begins s "--inline="))) (progn0))
               (else (error (cat "E_USAGE: unknown ELN option " s)))) 0))
     (if (found chosen) (tag chosen) "emacs")))
-(defun en-preamble ((abi str)) str
-  (cat (en-blob "freloc_hash" (dialect-literal abi))
+(defun en-preamble ((abi node)) str
+  ; 15 runtime helpers and 38 entries through thread-yield precede D-Bus.
+  (cat3 (en-blob "freloc_hash" (dialect-literal (tag abi)))
+    (cat3 "#define LP_SLOT(i) ((i) < 53 ? (i) : (i) + " (get abi 0) ")\n")
     (cat (en-blob "text_optim_qly" "((native-comp-speed . 2) (native-comp-debug . 0) (lispect . t))")
     "#include <stdint.h>
 #include <stddef.h>
@@ -70,7 +79,7 @@ typedef __int128 Wide;
 void *current_thread_reloc, *f_symbols_with_pos_enabled_reloc;
 void **freloc_link_table;
 V comp_unit;
-#define R(i,t) ((t)freloc_link_table[i])
+#define R(i,t) ((t)freloc_link_table[LP_SLOT(i)])
 #define F0(i) R(i,V(*)(void))()
 #define F1(i,a) R(i,V(*)(V))(a)
 #define F2(i,a,b) R(i,V(*)(V,V))(a,b)
@@ -107,7 +116,7 @@ V comp_unit;
   (cat3 "READ(" (en-text u raw) ")"))
 (defun en-string ((u node) (s str)) str (en-read u (dialect-literal s)))
 (defun en-start ((u node) (line-text str)) unit (put (at u 2) line-text))
-(defun en-finish ((u node) (abi str)) str
+(defun en-finish ((u node) (abi node)) str
   (let* ((pool (at u 0)) (n (pos u)) (lambdas (size (at u 4))) (out (node ""))
          (slots (node "")) (reserved (node "")))
     (fold (i 0 n) (k 0) (put slots "nil") 0)
@@ -628,7 +637,7 @@ static int lp_preloaded(V sym,V unit_file){
     (move (at entry 1) 0)
     (fold (i 1 (size x)) (k 0) (put args (em-expr f env (at x i))) 0)
     (em-call f "funcall" args)))
-(defun en-unit ((s str) (strict bool) (stats node) (abi str) (dirs node)) str
+(defun en-unit ((s str) (strict bool) (stats node) (abi node) (dirs node)) str
   (let* ((u (en-context)) (forms (em-forms s)) (count (node "0")) (native (node "0"))
          (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs s)) (lex (em-lexical s)))
     (when (= (arg 0) "eln-preload")
@@ -676,7 +685,7 @@ static int lp_preloaded(V sym,V unit_file){
            "usage: check-library|check-preload FILE.el [--inline=FILE]")
   (let ((stats (node "")) (deps (node "")))
     (when (= (argc) 3) (put deps (arg 2)))
-    (en-unit (read-file (arg 1)) true stats "" deps)
+    (en-unit (read-file (arg 1)) true stats (node "") deps)
     (require (and (> (pos (at stats 0)) 0) (= (get stats 3) "0") (= (get stats 4) "0"))
              "E_ELN: incomplete captured unit")
     (print (cat "checked\t" (get stats 0)))))
@@ -687,7 +696,7 @@ static int lp_preloaded(V sym,V unit_file){
          (dirs (node "")) (stats (node "")))
     (fold (i (if (or report emit) 2 3) (argc)) (n 0)
       (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
-    (let* ((abi (if report "" (en-abi-id (en-probe (en-target)))))
+    (let* ((abi (if report (node "") (en-abi-profile (en-probe (en-target)))))
            (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-captured-mode)) stats abi dirs)))
       (if emit (write code)
         (progn (unless report (en-compile (arg 1) (arg 2) code
@@ -696,14 +705,14 @@ static int lp_preloaded(V sym,V unit_file){
 
 ; Probe one target per bounded batch. Each call owns a fresh syntax tree,
 ; relocation pool and output buffer. No unit data survives the call.
-(defun en-batch-file ((abi str) (src str) (out str) (dir str)) unit
+(defun en-batch-file ((abi node) (src str) (out str) (dir str)) unit
   (let* ((stats (node "")) (code (en-unit (read-file src) (en-captured-mode) stats abi (one "" (node dir)))))
     (en-compile src out code (if (en-captured-mode) "-O2" "-O0"))
     (print (cat3 src "\t" (join stats "\t")))))
 (defun en-batch-files () unit
   (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))
            "usage: eln-batch EMACS (FILE.el OUT.eln DEPDIR)... (1-32 units)")
-  (let ((abi (en-abi-id (en-probe (arg 1)))))
+  (let ((abi (en-abi-profile (en-probe (arg 1)))))
     (fold (i 0 (/ (- (argc) 2) 3)) (n 0)
       (let ((j (+ 2 (* i 3))))
         (en-batch-file abi (arg j) (arg (+ j 1)) (arg (+ j 2))) 0))
