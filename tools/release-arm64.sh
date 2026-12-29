@@ -26,7 +26,7 @@ cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
 cp tools/lispect-mlx tools/lispect-suite "$dir/tools/"
 # The signed CLI dispatches to tools/lispect next to it. Compile the Emacs
 # tools on demand with that CLI, without bootstrapping from a checkout.
-cp install.sh "$dir/install.sh"
+sh tools/package-installer.sh "$dir/install.sh"
 mkdir -p "$dir/bootstrap" "$dir/bench/emacs/core" "$dir/emacs"
 { echo 'LISPECT_PREBUILT := lispect'; cat Makefile; } > "$dir/Makefile"
 cp bootstrap/native.lisp "$dir/bootstrap/"

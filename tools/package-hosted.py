@@ -44,7 +44,7 @@ def stage(folder, compiler):
         shutil.copy2('target/linux-vm/runner', folder / RUNNER)
         (folder / 'bin').mkdir()
         shutil.copy2('tools/linux-launcher.sh', folder / 'bin/lispect')
-        shutil.copy2('install.sh', folder / 'install.sh')
+        subprocess.run(['sh', 'tools/package-installer.sh', folder / 'install.sh'], check=True)
     shutil.copy2('docs/binaries.md', folder / 'README.md')
 
 

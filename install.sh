@@ -63,20 +63,18 @@ main() {
         *) echo 'Lispect requires Apple silicon macOS or x86-64 Linux.' >&2; exit 1 ;;
     esac
 
-    # Only use adjacent files when invoked from an extracted archive.
-    # A piped installer must never trust the current working directory.
-    if [[ -n ${BASH_SOURCE[0]:-} ]]; then
-        src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-        if [[ -x "$src/lispect" ]]; then
-            if [[ $platform == macos-arm64 && -x "$src/tools/lispect" ]]; then
-                codesign --verify --strict "$src/lispect"
-            elif [[ $platform != linux-x86_64 || ! -x "$src/bin/lispect" ]]; then
-                echo "Wrong package for $platform." >&2
-                exit 1
-            fi
-            install_package "$src" "$platform"
-            return
+    # Only the copy generated for an archive has an offline entry point.
+    # Never infer the package location from bash's stdin or the caller's cwd.
+    if [[ $1 == offline ]]; then
+        src=$(cd -- "$(dirname -- "$0")" && pwd -P)
+        if [[ $platform == macos-arm64 && -x "$src/tools/lispect" ]]; then
+            codesign --verify --strict "$src/lispect"
+        elif [[ $platform != linux-x86_64 || ! -x "$src/bin/lispect" ]]; then
+            echo "Wrong package for $platform." >&2
+            exit 1
         fi
+        install_package "$src" "$platform"
+        return
     fi
 
     url=$(fetch -o /dev/null -w '%{url_effective}' "$repo/releases/latest")
@@ -105,4 +103,4 @@ main() {
     install_package "$src" "$platform"
 }
 
-main
+main online
