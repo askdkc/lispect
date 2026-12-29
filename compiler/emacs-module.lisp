@@ -396,8 +396,8 @@
             (< (size x) (if converted 5 3))
             (not (or (group? (at x 1)) (= (get x 1) "nil")))
             (> (size env) 128)) (em-reject f "closure")
-      (em-lambda-body f env x (if converted 4 2)))))
-(defun em-lambda-body ((f node) (env node) (x node) (start i64)) str
+      (em-lambda-body f env x (if converted 4 2) false))))
+(defun em-lambda-body ((f node) (env node) (x node) (start i64) (literal bool)) str
   (let* ((id (cat4 (get f 8) "_" (en-position f) "_l")) (child (em-frame id))
          (inner (node "")) (actuals (node "")))
     (fold (i 1 5) (j 0) (set-at! child i (at f i)) 0)
@@ -429,7 +429,10 @@
         (set-at! ps 3 (at x 3)))
       (em-line child (cat3 "return " v ";"))
       (unless (en-mode f) (put (at f 7) (em-emit-fn child id)))
-      (let ((fn (if (en-mode f) (em-save f (en-lambda child ps))
+      (let ((fn (if (en-mode f)
+                  (if literal
+                    (progn (em-advance (at f 14) 1) (en-lambda child ps))
+                    (em-save f (en-lambda child ps)))
                   (em-value f (cat4 "e->make_function(e," (get ps 0) ","
                        (cat4 (get ps 1) ",f" id ",NULL,k)"))))))
         (if (= (size env) 0) fn
@@ -502,6 +505,8 @@
       ((em-frame-full f) (em-reject f "frame-size"))
       ((not (group? x)) (em-atom f env (tag x)))
       ((= n 0) "NIL")
+      ((and (en-mode f) (en-captured-mode) (= op ":lispect-function-pair"))
+       (en-function-pair f x))
       ((and (en-mode f) (en-captured-mode) (= op ":lispect-catch-tag"))
        ; Older staged units have just the slot, without the source name.
        (if (and (or (= n 2) (and (= n 3) (begins (get x 2) "\"")))

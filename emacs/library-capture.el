@@ -33,6 +33,15 @@
               (list name args body))))
     (funcall old name macro args body rest)))
 
+(defun lispect--capture-constant-lambda (old fun &optional reserved)
+  ;; eval-when-compile can place a compiled lambda in a quoted cons.
+  ;; Retain the source only while its exact compiled object is reachable.
+  (let ((fn (funcall old fun reserved)))
+    (when (and lexical-binding (not reserved) (byte-code-function-p fn)
+               (integerp (aref fn 0)) (eq (car-safe fun) 'lambda))
+      (puthash fn fun lispect--constant-lambdas))
+    fn))
+
 (defun lispect--capture-inline (old form)
   (let ((result (funcall old form)))
     (when (and lispect--candidate (symbolp (car-safe form))
@@ -190,6 +199,7 @@
     (with-temp-file (getenv "LISPECT_SITES")
       (dolist (row (nreverse lispect--sites)) (insert row)))))
 
+(advice-add 'byte-compile-lambda :around #'lispect--capture-constant-lambda)
 (advice-add 'byte-compile-inline-expand :around #'lispect--capture-inline)
 (advice-add 'byte-optimize-one-form :around #'lispect--capture-optimized)
 (advice-add 'byte-compile-normal-call :before #'lispect--capture-call)

@@ -131,6 +131,10 @@ source = """;;; -*- lexical-binding: t; -*-
     (list 12-hours L₁ (funcall saved) \\;-pos (symbol-value 'lp-\\#$)
           (cond ((zerop v) (funcall (lambda () (+ 1 L₁))))
                 (t (funcall (lambda () (+ 2 a′₂))))))))
+(defun lp-pair ()
+  (eval-when-compile
+    (cons (lambda (x) (aref x 0))
+          (lambda (v x) (aset x 0 v)))))
 (defun lp-ten (a b c d e f g h i &optional j)
   (setq lp-invocations (1+ lp-invocations))
   (list a b c d e f g h i j))
@@ -191,6 +195,10 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                    (lp-scoped 13) (lp-tagged 'outer) (lp-escaped (list nil)) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
                    (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
                    (lp-reuse 0) (lp-reuse 7) (symbol-value 'lp-\\#$)
+                   (let ((pair (lp-pair)) (x (vector 2)))
+                     (list (funcall (car pair) x) (funcall (cdr pair) 18 x)
+                           (progn (garbage-collect) (funcall (car pair) x))
+                           (eq pair (lp-pair))))
                    (func-arity 'lp-ten) (func-arity (symbol-function 'lp-ten))
                    (lp-ten 1 2 3 4 5 6 7 8 9)
                    (apply #'lp-ten (number-sequence 1 10))
@@ -216,11 +224,12 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
-        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-reuse', 'lp-ten', 'lp-wide', 'lp-shared']
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-reuse', 'lp-pair', 'lp-ten', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
     assert ":lispect-dynamic" in forms.read_text()
+    assert ":lispect-function-pair" in forms.read_text()
     assert ":lispect-catch-tag" in forms.read_text() and "#:done" not in forms.read_text()
     target = work / "converted.eln"
     compile_cmd = [compiler, "eln-library", forms, target, "--emacs=" + str(emacs)]
@@ -231,7 +240,7 @@ with tempfile.TemporaryDirectory() as tmp:
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-reuse lp-ten lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-reuse lp-pair lp-ten lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))
@@ -240,6 +249,8 @@ with tempfile.TemporaryDirectory() as tmp:
     load = "(progn " + load + '(unless (subr-native-elisp-p (lp-plain)) (error "Not native")))'
 
     load = """(progn """ + load + """
+      (unless (and (subr-native-elisp-p (car (lp-pair))) (subr-native-elisp-p (cdr (lp-pair))))
+        (error "Expected native getter and setter"))
       (let ((argfn (cadr (cadr (interactive-form 'lp-computed)))))
         (unless (and (subr-native-elisp-p argfn) (zerop lp-invocations))
           (error "Interactive argument code is not a lazy native function"))))"""
@@ -270,6 +281,11 @@ with tempfile.TemporaryDirectory() as tmp:
         forms.write_text(f";;; -*- lexical-binding: t; -*-\n(defun bad (x) {bad})\n")
         result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
         assert result.returncode > 0 and b"closure-index" in result.stderr, result
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun bad (x) "
+                     "(:lispect-function-pair 0 (function car) "
+                     "(internal-make-closure nil (x) nil (internal-get-closed-var 0))))\n")
+    result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
+    assert result.returncode > 0 and b"literal-accessor" in result.stderr, result
     # A symbol beginning with a negative integer must not be silently
     # returned as literal data just because it also contains an 'e'.
     forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun bad () -1example)\n")

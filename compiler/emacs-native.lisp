@@ -499,13 +499,36 @@ static int lp_preloaded(V sym,V unit_file){
 ; read-only, escaped data, never the instruction stream.
 (defun en-host ((u node) (raw str) (lex bool)) str
   (cat4 "F2(956," (en-read u raw) "," (if lex "TRUE);" "NIL);")))
+; Literal accessors can only be named functions or closed native
+; lambdas. Their relocations exist before the shared cons is constructed.
+(defun en-accessor ((f node) (x node)) str
+  (cond
+    ((and (iv-arity x "function" 1) (em-name? (get x 1)))
+     (en-read (at f 9) (get x 1)))
+    ((and (= (head x) "internal-make-closure") (>= (size x) 5)
+          (or (group? (at x 1)) (= (get x 1) "nil")) (= (get x 2) "nil")
+          (or (= (get x 3) "nil") (begins (get x 3) "\"")))
+     (em-lambda-body f (node "") x 4 true))
+    (else (em-reject f "literal-accessor"))))
+(defun en-function-pair ((f node) (x node)) str
+  (if (not (and (= (size x) 4) (integer? (get x 1)) (>= (pos (at x 1)) 0)))
+      (em-reject f "literal-pair")
+    (let* ((key (cat "#:lispect-pair-" (iv-text x))) (ref (em-ref f key))
+           (entry (lookup (at f 1) key)))
+      (when (= (size entry) 1)
+        (let* ((getter (en-accessor f (at x 2))) (setter (en-accessor f (at x 3))))
+          (put entry (cat4 "F2(1126," getter "," (cat setter ")")))))
+      ref)))
 (defun en-guard ((u node) (f node) (base i64)) str
   (let ((guards (node "")))
     (each (at f 1) (lambda ((entry node)) unit
       (let* ((s (tag entry)) (i (+ base (pos (at entry 0)))) (v (cat3 "POOL[" (decimal i) "]")))
-        (let ((value (if (and (en-captured-mode) (begins s "#:lispect-catch-") (> (size entry) 1))
-                         (cat4 "FN(2," (en-read u "make-symbol") "," (cat (en-read u (get entry 1)) ")"))
-                       (en-read u s))))
+        (let ((value (cond
+                       ((and (en-captured-mode) (begins s "#:lispect-catch-") (> (size entry) 1))
+                        (cat4 "FN(2," (en-read u "make-symbol") "," (cat (en-read u (get entry 1)) ")")))
+                       ((and (en-captured-mode) (begins s "#:lispect-pair-") (> (size entry) 1))
+                        (get entry 1))
+                       (else (en-read u s)))))
           (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat value ");"))))
         ; Library capture has already classified special locals and
         ; ruled out special parameters in the byte compilation environment. A later

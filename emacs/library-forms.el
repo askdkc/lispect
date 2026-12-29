@@ -29,6 +29,8 @@
 (defvar lispect--inline-names nil)
 (defvar lispect--catch-tags nil)
 (defvar lispect--closed-count 0)
+(defvar lispect--constant-lambdas (make-hash-table :test #'eq :weakness 'key))
+(defvar lispect--function-pairs nil)
 
 (defun lispect--getter-p (name)
   ;; A defsubst such as gv-deref may exist only during bootstrap.
@@ -136,6 +138,27 @@
       `(internal-make-closure (x) nil nil
          (and (integerp x) (>= x ,(aref limits 0)) (<= x ,(aref limits 1))))))))
 
+(defun lispect--function-pair (pair)
+  ;; A quoted getter/setter pair must be shared by all invocations.
+  ;; Never guess the source of a byte-code function from its name.
+  (let ((seen (assq pair lispect--function-pairs)))
+    (if seen (or (cdr seen) (throw 'lispect--collision nil))
+      (let* ((getter (car pair)) (setter (cdr pair))
+             (read-fn (gethash getter lispect--constant-lambdas))
+             (write-fn (gethash setter lispect--constant-lambdas)))
+        (when (and write-fn (or read-fn (and getter (lispect-name-p getter))))
+          (let ((entry (cons pair nil)) (id lispect--local-id))
+            (setq lispect--local-id (1+ id))
+            (push entry lispect--function-pairs)
+            (setcdr entry
+                    (list :lispect-function-pair id
+                          (if read-fn
+                              (lispect--normalize
+                               (list 'function (byte-run-strip-symbol-positions read-fn)) nil)
+                            (list 'function getter))
+                          (lispect--normalize
+                           (list 'function (byte-run-strip-symbol-positions write-fn)) nil)))))))))
+
 (defun lispect--normalize (x bindings)
   (cond
    ((symbolp x)
@@ -147,6 +170,9 @@
    ((and lispect--converted (eq (car-safe x) 'quote) (length= x 2)
          (assq (cadr x) lispect--catch-tags))
     (cdr (assq (cadr x) lispect--catch-tags)))
+   ((and lispect--converted (eq (car-safe x) 'quote) (length= x 2)
+         (consp (cadr x)) (byte-code-function-p (cdadr x)))
+    (or (lispect--function-pair (cadr x)) x))
    ((or (not (consp x)) (eq (car x) 'quote) (not (proper-list-p x))) x)
    ((and lispect--converted (byte-code-function-p (car x))
          (assq (car x) lispect--inline-names))
@@ -250,7 +276,7 @@
           (mapcar (lambda (x) (lispect--normalize x bindings)) body))))
 
 (defun lispect-normalize-function (args body env)
-  (let ((lispect--local-id 0) (lispect--declared nil) (lispect--catch-tags nil) (lispect--reserved (append args env)))
+  (let ((lispect--local-id 0) (lispect--function-pairs nil) (lispect--declared nil) (lispect--catch-tags nil) (lispect--reserved (append args env)))
     (or (catch 'lispect--collision
           (lispect--normalize-function args body nil))
         (cons args body))))
@@ -386,6 +412,14 @@
         (and (= 2 (length x)) (proper-list-p fn) (cddr fn)
              (lispect-arguments-p (cadr fn) env)
              (seq-every-p check (cddr fn)))))
+     ((eq (car x) :lispect-function-pair)
+      (and lispect--converted (length= x 4) (natnump (cadr x))
+           (seq-every-p
+            (lambda (part)
+              (and (or (and (eq (car-safe part) 'function) (lispect-name-p (cadr part)))
+                       (and (eq (car-safe part) 'internal-make-closure) (null (nth 2 part))))
+                   (funcall check part)))
+            (cddr x))))
      ((eq (car x) :lispect-catch-tag)
       (and lispect--converted (length= x 3) (natnump (cadr x))
            (stringp (nth 2 x)) (lispect-literal-p (nth 2 x))))
