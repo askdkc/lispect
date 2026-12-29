@@ -26,6 +26,7 @@ def audit(kit, work, reference=None):
             assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
     inputs = {}
     guards = {}
+    joins = selected = guarded_joins = 0
     for group in ('core', 'gnu', 'helpers'):
         names = (kit / group / 'objects.txt').read_text().splitlines()
         assert names and len(set(names)) == len(names)
@@ -38,8 +39,14 @@ def audit(kit, work, reference=None):
             calls = ir.count(b'call void @__lispect_span(')
             assert ir.count(b'define private void @__lispect_span(') == int(calls > 0)
             guards[group] += calls
+            joins += len(re.findall(rb'^  %lp\.base\.\d+ = phi ptr ', ir, re.M))
+            selected += len(re.findall(rb'^  %lp\.base\.\d+ = select i1 ', ir, re.M))
+            guarded_joins += ir.count(b'call void @__lispect_span(ptr %lp.base.')
         inputs[group] = set(names)
     assert all(guards.values()), guards
+    assert joins and selected and guarded_joins, (joins, selected, guarded_joins)
+    print(f"Allocation tracking across {joins} phi and {selected} select instructions, "
+          f"{guarded_joins} span checks on merged addresses")
     # On arm64 llvm.ubsantrap(18) lowers to BRK 0x5512. LLVM can prove
     # checks redundant and merge failure blocks, so counts can differ.
     traps = len(re.findall(rb'\bbrk\s+#0x5512\b', run('otool', '-tvV', exe)))

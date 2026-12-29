@@ -391,13 +391,52 @@ def canonical(line):
     return text
 
 
+# Validate the four companion values against the original control flow
+# before removing them for the instruction-by-instruction comparison.
+SHADOW = re.compile(r'  %lp\.(base|count|stride|heap)\.(\d+) = (.*)')
+
+
+def without_joins(generated):
+    if '  %lp.base.' not in generated:
+        return generated.splitlines()
+    lines = iter(generated.splitlines())
+    clean = []
+    for line in lines:
+        shadow = SHADOW.fullmatch(line)
+        if not shadow:
+            clean.append(line)
+            continue
+        if not clean or shadow[1] != 'base':
+            raise ValueError('unexpected allocation companion')
+        source = clean[-1]
+        selector = re.fullmatch(rf'  {REG} = select i1 ({REG}), ptr .+', source)
+        labels = re.findall(rf', ({REG}) \]', source)
+        if not selector and (' = phi ptr ' not in source or not labels):
+            raise ValueError('allocation companion without pointer join')
+        for field in ('base', 'count', 'stride', 'heap'):
+            item = shadow if field == 'base' else SHADOW.fullmatch(next(lines, ''))
+            if not item or item[1] != field or item[2] != shadow[2]:
+                raise ValueError('incomplete allocation companions')
+            ty = 'ptr' if field == 'base' else 'i64'
+            val = REG if field == 'base' else rf'(?:{REG}|-?\d+)'
+            if selector:
+                prefix = re.escape(f'select i1 {selector[1]}, ')
+                pattern = rf'{prefix}{ty} {val}, {ty} {val}'
+            else:
+                edges = ', '.join(rf'\[ {val}, {re.escape(label)} \]' for label in labels)
+                pattern = f'phi {ty} {edges}'
+            if not re.fullmatch(pattern, item[3]):
+                raise ValueError('allocation companion control flow mismatch')
+    return clean
+
+
 def checked_body(original, generated):
     # The only permitted differences are presentation and the order of
     # incoming phi edges. Reattach host metadata to its exact instruction.
     before = [line for line in original.splitlines() if line.strip()]
     if not LABEL.fullmatch(before[0]):
         before.insert(0, '0:')
-    after = generated.splitlines()
+    after = without_joins(generated)
     if len(before) != len(after):
         raise ValueError('instruction count changed')
     for a, b in zip(before, after):
@@ -412,11 +451,23 @@ def checked_body(original, generated):
 # Pin the entire private helper emitted by eu-runtime. Validate the
 # instrumentation separately from the round trip of original instructions.
 SPAN_HASH = '771fba91230f25eb19bd0a80b3dfa7b0580c77eeed82cc4f7069f91e327e5da4'
+DROP_HASH = '4768b32594dccc2d454d06f7a8c38eace7e2b365cd150e7d125ffea5360f1bcc'
+DROP_CALL = re.compile(rf'^  call void @__lispect_drop\(ptr {REG}, ptr {REG}, i64 (?:{REG}|1)\)\n', re.M)
 SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
                        rf'(?:, i64 (?:{REG}|-?\d+)){{3}}\)\n', re.M)
 
 
 def without_spans(generated):
+    if '@__lispect_drop' in generated:
+        start = generated.find('\ndefine private void @__lispect_drop(')
+        end = generated.find('\n}\n', start) + 3
+        if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != DROP_HASH:
+            raise ValueError('unexpected deallocation helper')
+        generated, drops = DROP_CALL.subn('', generated[:start] + generated[end:])
+        if not drops or '@__lispect_drop' in generated or '@__lispect_span' not in generated:
+            raise ValueError('malformed deallocation check')
+    else:
+        drops = 0
     if '@__lispect_span' not in generated:
         return generated
     start = generated.find('\ndeclare void @llvm.ubsantrap(i8 immarg)\n')
@@ -424,7 +475,7 @@ def without_spans(generated):
     if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != SPAN_HASH:
         raise ValueError('unexpected bounds helper')
     clean, count = SPAN_CALL.subn('', generated[:start] + generated[end:])
-    if not count or '@__lispect_span' in clean:
+    if not (count or drops) or '@__lispect_span' in clean:
         raise ValueError('malformed bounds call')
     return clean
 

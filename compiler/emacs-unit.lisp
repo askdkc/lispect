@@ -212,10 +212,6 @@
       ((and (= op "cast") (or (= (get x 1) "ptrtoint") (= (get x 1) "inttoptr")))
        (eu-address slots (at x 4)))
       ((= op "freeze") (eu-address slots (at x 1)))
-      ((= op "choose")
-       (let ((a (eu-address slots (at x 3))) (b (eu-address slots (at x 4))))
-         (if (and (found a) (= (tag a) (tag b)))
-           (if (= (get a 1) (get b 1)) a (two (tag a) (at a 0) (node "?"))) (missing))))
       (else (missing)))))
 (defun eu-event ((address node) (block i64) (action str)) unit
   (let* ((events (at (at address 0) 1)) (key (decimal block))
@@ -251,7 +247,7 @@
       ((or (= fn "@xfree") (= fn "@free"))
        (let ((a (eu-address slots (at (at x 6) 2))))
          (when (found a)
-           (require (= (tag (at a 0)) "heap") "unit: free of stack allocation")
+           (require (/= (tag (at a 0)) "stack") "unit: free of stack allocation")
            (require (or (= (get a 1) "?") (= (get a 1) "0")) "unit: free of interior address")
            (eu-event a block "free"))))
       ((or (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.") (begins fn "@llvm.memset."))
@@ -289,16 +285,19 @@
                           (when (= op "free") (set-tag! state "dead")))))))
               (each (at graph i) (lambda ((dest node)) unit
                 (push! work (one (tag dest) state)))))))))))
-(defun eu-successors ((f node) (term node) (joins node)) node
+(defun eu-successors ((f node) (term node) (joins node) (src str)) node
   (let ((op (head term)) (edges (node "")))
     (fold (j (cond ((= op "jump") 1) ((= op "case") 3)
                    ((or (= op "try") (= op "branch") (= op "dispatch")) 2)
                    (else (size term))) (size term)) (k 0)
       (let* ((item (at term j)) (edge (if (and (= op "case") (> j 3)) (at item 1) item))
              (dest (head edge)) (params (at (at f (+ 5 (integer dest))) 2)))
-        (put edges dest)
-        (fold (i 0 (size params)) (n 0)
-          (push! (at joins (pos (at params i))) (at edge (+ i 1))) 0) 0))
+        (let ((transfer (node dest)))
+          (fold (i 0 (size params)) (n 0)
+            (let ((id (at params i)) (v (at edge (+ i 1))))
+              (push! (at joins (pos id)) (one src v))
+              (push! transfer (two "" id v)) 0))
+          (push! edges transfer)) 0))
     edges))
 (defun eu-allocation ((x node)) node
   (let ((fn (eu-callee x)))
@@ -312,18 +311,71 @@
            (let ((n (eu-literal (at (at x 6) 2))))
              (two "heap" (iv-num (if (= n "?") -1 (integer n))) (node ""))))
           (else (missing)))))
-; A block parameter keeps its owner only when all incoming values agree.
-(defun eu-join ((slots node) (values node)) node
-  (fold (i 1 (size values)) (a (eu-address slots (at values 0)))
-    (let ((b (eu-address slots (at values i))))
-      (if (and (found a) (= (tag a) (tag b)))
-        (if (= (get a 1) (get b 1)) a (two (tag a) (at a 0) (node "?"))) (missing)))))
+; Carry the allocation base, count and element size through the same
+; edge as the pointer. A branch-local allocation need not dominate the
+; join, so none of its operands may be read in the successor directly.
+(defun eu-base ((f node) (a node)) str
+  (if (= (get (at a 0) 2) "merged") (cat "%lp.base." (tag a)) (eu-value f "ptr" a)))
+(defun eu-heap-flag ((a node)) str
+  (let ((kind (tag (at a 0))))
+    (cond ((= kind "mixed") (cat "%lp.heap." (tag a)))
+          ((= kind "stack") "0") (else "1"))))
+(defun eu-shadow ((id str) (condition str) (inputs node) (rows node)
+                  (part i64) (name str) (ty str)) str
+  (let ((fields (node "")))
+    (fold (j 0 (size rows)) (n 0)
+      (let ((v (get (at rows j) part)))
+        (put fields (if (= condition "")
+          (cat4 "[ " v ", %" (cat (tag (at inputs j)) " ]"))
+          (cat3 ty " " v))) 0))
+    (cat4 "  %lp." name (cat3 "." id " = ")
+      (cat (if (= condition "") (cat3 "phi " ty " ") (cat3 "select i1 " condition ", "))
+           (join fields ", ")))))
+(defun eu-combine ((f node) (slots node) (id node) (inputs node) (condition str)) node
+  (let ((rows (node "")) (kind (node "")) (first (node "")) (same (node "yes"))
+        (offset (node "")) (common (node "")) (known (node "yes")))
+    (each inputs (lambda ((item node)) unit
+      (let ((a (eu-address slots (at item 0))))
+        (if (not (found a)) (set-tag! known "")
+          (let* ((owner (at a 0)) (dims (eu-dimensions f owner)))
+            (unless (found kind) (set-tag! kind (tag owner)))
+            (unless (= (tag owner) (tag kind)) (set-tag! kind "mixed"))
+            (unless (found first)
+              (set-tag! first (tag a)) (set-tag! offset (get a 1)) (push! common owner))
+            (unless (= (tag a) (tag first)) (set-tag! same ""))
+            (unless (= (get a 1) (tag offset)) (set-tag! offset "?"))
+            (when (found dims)
+              (let ((row (add (two "" (node (eu-base f a)) (node (tag dims))) (at dims 0))))
+                (put row (eu-heap-flag a))
+                (push! rows row))))))))
+    (cond
+      ((not (found known)) (missing))
+      ((found same) (two (tag first) (at common 0) offset))
+      ((or (/= (size rows) (size inputs)) (/= (eu-ty (at (eu-slot f id) 0)) "ptr")) (missing))
+      (else
+        (let ((owner (two (tag kind) (node "-1") (node ""))) (defs (node "")))
+          (put defs (eu-shadow (tag id) condition inputs rows 0 "base" "ptr"))
+          (put defs (eu-shadow (tag id) condition inputs rows 1 "count" "i64"))
+          (put defs (eu-shadow (tag id) condition inputs rows 2 "stride" "i64"))
+          (put defs (eu-shadow (tag id) condition inputs rows 3 "heap" "i64"))
+          (put owner "merged") (put owner (join defs "\n")) (put owner (tag id))
+          (two (tag id) owner (node "?")))))))
+(defun eu-choice ((f node) (slots node) (id node) (x node)) node
+  (if (or (/= (eu-ty (at x 1)) "i1") (= (get x 2) "\"")) (missing)
+    (eu-combine f slots id (two "" (one "" (at x 3)) (one "" (at x 4)))
+                (eu-value f "i1" (at x 2)))))
+; Check the source lifetime before forwarding a pointer. Phi operands
+; live on the incoming edges, where branch-local allocations are valid.
+(defun eu-transfer ((slots node) (block i64) (id node) (v node)) unit
+  (let ((a (at slots (pos id))))
+    (when (and (= (tag a) (tag id)) (= (get (at a 0) 2) "merged"))
+      (eu-event (eu-address slots v) block "use"))))
 (defun eu-memory ((f node)) node
   (let ((slots (node "")) (owners (node "")) (joins (node "")) (graph (node "")) (pending (node "")))
     (each (at f 4) (lambda ((s node)) unit (push! slots (missing)) (push! joins (node ""))))
     (fold (i 5 (size f)) (k 0)
       (let* ((b (at f i)) (term (at b (- (size b) 1))))
-        (push! graph (eu-successors f term joins))
+        (push! graph (eu-successors f term joins (eu-text (at b 1))))
         (fold (j 3 (size b)) (n 0)
           (let* ((raw (at b j)) (s (if (= (head raw) "try") (at raw 1) raw)))
             (when (= (head s) "bind")
@@ -340,17 +392,22 @@
           (set-tag! changed "")
           (fold (i 0 (size joins)) (n 0)
             (when (and (> (size (at joins i)) 0) (not (found (at slots i))))
-              (let ((a (eu-join slots (at joins i))))
+              (let ((a (eu-combine f slots (iv-num i) (at joins i) "")))
                 (when (found a) (set-at! slots i a) (set-tag! changed "yes")))) 0)
           (each pending (lambda ((s node)) unit
             (let ((id (pos (at s 1))))
               (unless (found (at slots id))
-                (let ((derived (eu-derive slots (at s 2))))
+                (let ((derived (if (= (head (at s 2)) "choose")
+                                   (eu-choice f slots (at s 1) (at s 2))
+                                   (eu-derive slots (at s 2)))))
                   (when (found derived)
                     (set-at! slots id derived)
                     (set-tag! changed "yes"))))))))))
     (fold (i 5 (size f)) (k 0)
       (let ((b (at f i)) (block (- i 5)))
+        (each (at b 2) (lambda ((id node)) unit
+          (let ((a (at slots (pos id))))
+            (when (= (tag a) (tag id)) (eu-event a block "allocate")))))
         (fold (j 3 (size b)) (n 0)
           (let* ((raw (at b j)) (s (if (= (head raw) "try") (at raw 1) raw)) (op (head s)))
             (cond
@@ -358,6 +415,9 @@
                (let ((x (at s 2)) (id (at s 1)))
                  (let ((a (at slots (pos id))))
                    (when (= (tag a) (tag id)) (eu-event a block "allocate")))
+                 (when (= (head x) "choose")
+                   (eu-transfer slots block id (at x 3))
+                   (eu-transfer slots block id (at x 4)))
                  (cond ((= (head x) "read")
                         (eu-access slots block (at x 2) (eu-width (eu-ty (at (eu-slot f id) 0)))))
                        ((= (head x) "invoke") (eu-call-memory slots block x))
@@ -367,10 +427,18 @@
               ((and (= op "return") (= (eu-ty (at f 2)) "ptr"))
                (let ((a (eu-address slots (at s 1))))
                  (when (found a)
-                   (require (/= (tag (at a 0)) "stack") "unit: returning stack address")
+                   (require (= (tag (at a 0)) "heap") "unit: returning stack address")
                    (eu-event a block "use"))))
-              (else (progn0))) 0)) 0))
-    (each owners (lambda ((owner node)) unit (eu-lifetime graph owner))) slots))
+              (else (progn0))) 0))
+        (each (at graph block) (lambda ((edge node)) unit
+          (each edge (lambda ((arg0 node)) unit
+            (eu-transfer slots block (at arg0 0) (at arg0 1)))))) 0))
+    (each owners (lambda ((owner node)) unit (eu-lifetime graph owner)))
+    (fold (i 0 (size slots)) (k 0)
+      (let ((a (at slots i)))
+        (when (and (found a) (= (pos a) i) (= (get (at a 0) 2) "merged"))
+          (eu-lifetime graph (at a 0))) 0))
+    slots))
 
 ; Guards use the actual accessed address. Do not assert inbounds/nuw
 ; on derived addresses before the guard: an out-of-range GEP would
@@ -407,34 +475,56 @@ done:
   ret void
 }
 ")
+; free(NULL) is a no-op. Only nonnull deallocation requires a live
+; heap base. Reuse the span check with a zero width for null.
+(defun eu-nullable-drop () str
+  "
+define private void @__lispect_drop(ptr %base, ptr %address, i64 %heap) alwaysinline nounwind {
+entry:
+  %nonnull = icmp ne ptr %address, null
+  %width = zext i1 %nonnull to i64
+  call void @__lispect_span(ptr %base, ptr %address, i64 %heap, i64 1, i64 %width)
+  ret void
+}
+")
 (defun eu-size-arg ((f node) (x node) (i i64)) str
   (let ((a (at x i)))
     (if (= (head a) "i64") (eu-value f "i64" (at a 2)) "")))
-(defun eu-extent ((f node) (owner node)) str
+(defun eu-dimensions ((f node) (owner node)) node
   (let* ((n (get owner 0)) (x (at owner 2)) (fn (eu-callee x))
-         (count (cond ((>= (integer n) 0) n)
+         (count (cond ((= (tag x) "merged") (cat "%lp.count." (get owner 4)))
+                      ((>= (integer n) 0) n)
                       ((= (head x) "stack")
                        (if (and (= (size x) 5) (= (get x 3) "i64"))
                          (eu-value f "i64" (at x 4)) ""))
                       (else (eu-size-arg f x 6))))
-         (stride (cond ((>= (integer n) 0) "1")
+         (stride (cond ((= (tag x) "merged") (cat "%lp.stride." (get owner 4)))
+                       ((>= (integer n) 0) "1")
                        ((= (head x) "stack") (decimal (eu-width (eu-text (at x 1)))))
                        ((or (= fn "@calloc") (= fn "@xcalloc")) (eu-size-arg f x 7))
                        (else "1"))))
-    (if (or (= count "") (= stride "") (= stride "-1")) "" (cat3 count ", i64 " stride))))
+    (if (or (= count "") (= stride "") (= stride "-1")) (missing) (one count (node stride)))))
+(defun eu-extent ((f node) (owner node)) str
+  (let ((dims (eu-dimensions f owner)))
+    (if (found dims) (cat3 (tag dims) ", i64 " (get dims 0)) "")))
 (defun eu-span ((f node) (slots node) (p node) (width str) (guards node)) unit
   (let ((a (eu-address slots p)))
     (when (and (found a) (/= width "") (/= width "0"))
-      (let* ((owner (at a 0)) (release (= width "free"))
-             (size (if release "1, i64 1" (eu-extent f owner))))
+      (let* ((owner (at a 0)) (release (or (= width "free") (= width "drop")))
+             (size (if release (cat (eu-heap-flag a) ", i64 1") (eu-extent f owner))))
         (when (and (/= size "")
                    (or (= (get a 1) "?")
                        (and (not release)
                             (or (< (pos (at owner 0)) 0) (not (dialect-digits? width))
                                 (begins width "-") (> (bytes width) 16)))))
-          (put guards (cat4 "  call void @__lispect_span(ptr " (eu-value f "ptr" a) ", ptr "
+          (if (= width "drop")
+            (progn
+              (set-tag! guards "drop")
+              (put guards (cat4 "  call void @__lispect_drop(ptr " (eu-base f a) ", ptr "
+                           (cat4 (eu-value f "ptr" p) ", i64 " (eu-heap-flag a) ")"))))
+            (put guards (cat4 "  call void @__lispect_span(ptr " (eu-base f a) ", ptr "
                        (cat4 (eu-value f "ptr" p) ", i64 " size
-                             (cat3 ", i64 " (if release "1" width) ")")))))))))
+                             (cat3 ", i64 " (if release "1" width) ")"))))))))))
 (defun eu-guards ((f node) (slots node) (s node)) node
   (let* ((guards (node "")) (op (head s))
          (x (if (= op "bind") (at s 2) (if (= op "do") (at s 1) (missing))))
@@ -452,7 +542,9 @@ done:
              (unless (= fn "@llvm.memset.p0.i64")
                (eu-span f slots (at (at x 7) 2) width guards))))
           ((or (= fn "@free") (= fn "@xfree"))
-           (eu-span f slots (at (at x 6) 2) "free" guards))
+           (let ((arg0 (at x 6)))
+             (eu-span f slots (at arg0 2)
+               (if (repl-contains (eu-text (at arg0 1)) "nonnull ") "free" "drop") guards)))
           (else (progn0)))
     guards))
 ; Keep host metadata indexed by original physical line, including
@@ -463,20 +555,26 @@ done:
       (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
              (plain (and (= (head x) "offset") (/= (eu-text (at x 1)) "")
                          (found (at slots (pos (at s 1))))))
+             (a (if (or (= (head s) "phi") (= (head x) "choose"))
+                  (at slots (pos (at s 1))) (missing)))
+             (shadow (and (found a) (= (tag a) (get s 1)) (= (get (at a 0) 2) "merged")))
              (guards (eu-guards f slots s)))
-        (when (or plain (> (size guards) 0))
+        (when (or plain shadow (> (size guards) 0))
           (while (< (pos index) (pos site))
             (let ((text (get out (pos index))))
               (move line (fold (j 0 (bytes text)) (n (+ 1 (pos line)))
                            (if (= (byte-at text j) 10) (+ 1 n) n))))
             (move index (+ 1 (pos index))))
           (let ((old (get lines (pos line))))
-            (if plain
+            (cond
+              (shadow (set-at! lines (pos line) (node (cat3 old "\n" (get (at a 0) 3)))))
+              (plain
               (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1)) " = getelementptr ")))
                 (require (begins old prefix) "unit: address annotation mismatch")
                 (set-at! lines (pos line)
-                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x 1)))) (bytes old))))))
-              (progn (set-tag! runtime "yes")
+                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x 1)))) (bytes old)))))))
+              (else (set-tag! runtime "yes")
+                     (when (= (tag guards) "drop") (put runtime "drop"))
                      (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
 
 (defun eu-compile ((f node) (runtime node)) unit
@@ -497,6 +595,7 @@ done:
         (fold (j 0 (size row)) (z 0)
           (let ((slot (eu-define f next (at (at b 2) j))) (values (at row j)))
             (require (> (size values) 0) "unit: block parameter without incoming values")
+            (push! sites (one (decimal (size out)) (two "(" (node "phi") (at (at b 2) j))))
             (put out (cat4 "  " (eu-text (at slot 1)) " = phi "
                            (cat3 (eu-type (eu-ty (at slot 0))) " " (join values ", ")))) 0))
         (fold (j 3 (- (size b) 1)) (z 0)
@@ -537,6 +636,8 @@ done:
             (if (and (found runtime) (= i (- (size forms) 1)))
               (progn
                 (require (begins text "}") "unit: missing function trailer")
-                (write "}") (write (eu-runtime)) (write (slice text 1 (bytes text))))
+                (write "}") (write (eu-runtime))
+                (when (> (size runtime) 0) (write (eu-nullable-drop)))
+                (write (slice text 1 (bytes text))))
               (write text))))
         (eu-compile f runtime)) 0)))
