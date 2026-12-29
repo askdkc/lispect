@@ -7,6 +7,23 @@ import tempfile
 
 driver = runpy.run_path("tools/emacs-unit.py")
 compiler = Path(sys.argv[1]).resolve()
+# Exercise the same native leaves consumed by the source and kit builds.
+with tempfile.TemporaryDirectory() as tmp:
+    for leaf, old, new, reason in [
+            ("mark", '(branch 5 (2) (1))', '(branch 2 (2) (1))', "unit:"),
+            ("defun", '(read "" 2 8)', '(read "" 0 8)', "unit:"),
+            ("sort", '[224 x i64]', '[223 x i64]', "memory access outside allocation")]:
+        src = Path("emacs") / (leaf + "-abi.lisp")
+        ir = subprocess.check_output([compiler, src], text=True)
+        driver["without_spans"](ir)
+        text = src.read_text()
+        assert old in text
+        bad = Path(tmp) / src.name
+        bad.write_text(text.replace(old, new, 1))
+        result = subprocess.run([compiler, bad], text=True, capture_output=True)
+        assert result.returncode > 0 and reason in result.stderr, (leaf, result.stderr)
+print("Mark, object and sort ABI type and frame checks passed")
+
 fixture = """source_filename = "count.c"
 define i64 @sum(ptr %a, i64 %n) {
 entry:

@@ -139,12 +139,14 @@ def port_objects(kit, work):
         ir = work / (obj + ".ll")
         with ir.open("xb") as dest:
             run(tool, op, "-", input=data, stdout=dest)
-            dest.write((ROOT / "compiler" / f"emacs-{backend}.ll").read_bytes())
-            if backend == "defun":
-                dispatch = subprocess.check_output(
-                    [BIN / "lispect-unit", ROOT / "emacs/closure-abi.lisp"])
-                IMPORT["without_spans"](dispatch.decode())
-                dest.write(dispatch)
+            # Lower all leaves together so the module has one bounds runtime.
+            leaves = [backend] + (["closure"] if backend == "defun" else [])
+            source = work / (obj + "-abi.lisp")
+            source.write_bytes(b"\n".join(
+                (ROOT / "emacs" / (leaf + "-abi.lisp")).read_bytes() for leaf in leaves))
+            abi = subprocess.check_output([BIN / "lispect-unit", source])
+            IMPORT["without_spans"](abi.decode())
+            dest.write(abi)
         run("clang", "-arch", "arm64", "-O3", "-Wno-override-module", "-Xclang",
             "-llvm-verify-each", "-x", "ir", "-c", ir, "-o", work / (obj + ".o"))
 

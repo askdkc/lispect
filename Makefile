@@ -534,18 +534,19 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" emacs-base - > "$(CORE_GEN)/emacs.s"
 	"$(CORE_TOOL)" defuns "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/primitives.lisp"
 	cat emacs/primitives.lisp "$(CORE_GEN)/primitives.lisp" | "$(CORE_TOOL)" defun-ir - > "$(CORE_GEN)/primitives.ll"
-	cat compiler/emacs-defun.ll >> "$(CORE_GEN)/primitives.ll"
+	"$(ARM_OUT)/lispect-unit" emacs/defun-abi.lisp >> "$(CORE_GEN)/primitives.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/primitives.ll" -o "$(CORE_GEN)/primitives.o"
 	"$(CORE_TOOL)" sort-ir emacs/timsort.lisp > "$(CORE_GEN)/sort.ll"
-	cat compiler/emacs-sort.ll >> "$(CORE_GEN)/sort.ll"
+	"$(ARM_OUT)/lispect-unit" emacs/sort-abi.lisp >> "$(CORE_GEN)/sort.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/sort.ll" -o "$(CORE_GEN)/sort.o"
 	"$(CORE_TOOL)" mark-ir - > "$(CORE_GEN)/lispect-mark.ll"
 	"$(CORE_TOOL)" heap-ir "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/alloc-host.c"
-	cp compiler/emacs-mark.ll tools/emacs-flow.py "$(CORE_GEN)/"
+	"$(ARM_OUT)/lispect-unit" emacs/mark-abi.lisp > "$(CORE_GEN)/emacs-mark.ll"
+	cp tools/emacs-flow.py "$(CORE_GEN)/"
 	cp tools/emacs-alloc.mk "$(CORE_GEN)/lispect-alloc.mk"
 	cp tools/emacs-units.mk "$(CORE_GEN)/lispect-units.mk"
 	cp tools/emacs-unit.py $(ARM_OUT)/lispect-unit "$(CORE_GEN)/"
-	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" compiler/emacs-mark.ll > "$(CORE_GEN)/mark-check.ll"
+	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" "$(CORE_GEN)/emacs-mark.ll" > "$(CORE_GEN)/mark-check.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-check.ll" -o "$(CORE_GEN)/mark-check.o"
 	as -arch arm64 -o "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/emacs.s"
 	@export tool="$(CORE_TOOL)" src="$(EMACS_SOURCE)/src" gen="$(CORE_GEN)"; \
@@ -572,6 +573,9 @@ verify-emacs-heap: prepare-emacs-core
 
 sanitize-emacs-core: test-emacs-core
 	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
+	sed -E '/^define /s/\{$$/sanitize_address {/' "$(CORE_GEN)/mark-check.ll" > "$(CORE_GEN)/mark-san.ll"
+	clang -arch arm64 -O1 -fsanitize=address -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-san.ll" -o "$(CORE_GEN)/mark-san.o"
+	nm -u "$(CORE_GEN)/mark-san.o" | grep -q asan_report_load
 	sed -E '/^define /s/\{$$/sanitize_address {/' "$(CORE_GEN)/sort.ll" > "$(CORE_GEN)/sort-san.ll"
 	clang -arch arm64 -O1 -fsanitize=address -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/sort-san.ll" -o "$(CORE_GEN)/sort-san.o"
 	nm -u "$(CORE_GEN)/sort-san.o" | grep -q asan_report_load
@@ -580,9 +584,9 @@ sanitize-emacs-core: test-emacs-core
 	nm -u "$(CORE_GEN)/primitives-san.o" | grep -q asan_report_store
 	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all bench/emacs/core/primitives-check.c "$(CORE_GEN)/primitives-san.o" -o "$(CORE_GEN)/primitives-san"
 	"$(CORE_GEN)/primitives-san"
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/heap-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-san.o" -o "$(CORE_GEN)/heap-san"
 	"$(CORE_GEN)/heap-san"
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" "$(CORE_GEN)/sort-san.o" -o "$(CORE_GEN)/registry-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-san.o" "$(CORE_GEN)/sort-san.o" -o "$(CORE_GEN)/registry-san"
 	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check

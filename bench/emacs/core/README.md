@@ -61,7 +61,7 @@ source tree is unchanged.
 The candidate removes upstream `sort.o` from the link. Its `tim_sort`
 entry point comes from `lispect-sort.o`, compiled from the
 [Lispect stable sort](../../../emacs/timsort.lisp) and its
-[Darwin bindings](../../../compiler/emacs-sort.ll). The
+[Darwin bindings](../../../emacs/sort-abi.lisp). The
 [sort frontend](../../../compiler/emacs-sort.lisp) checks the closed
 interface before emitting LLVM. The only values that can be written into
 the input sequence and key array are Lisp objects. An index cannot serve
@@ -104,7 +104,7 @@ closed set of operations and emits a separate LLVM module. The link
 uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
 that the host objects import those definitions and the app exports them.
 
-The [layout operations](../../../compiler/emacs-defun.ll) check tags
+The [layout operations](../../../emacs/defun-abi.lisp) check tags
 before field accesses. Pseudovector codes are extracted from the pinned
 `lisp.h`. Static assertions in the generated `data.c` check the expected
 ABI. The host remains responsible for object validity, the current
@@ -295,7 +295,7 @@ build. No dispatch functions are linked. The separate `generated/alloc.c`
 is the C expansion used only for the small standalone test fixtures.
 
 The [mark compiler](../../../compiler/emacs-llvm.lisp) emits LLVM IR from
-the checked Lispect mark stack. [ABI primitives](../../../compiler/emacs-mark.ll)
+the checked Lispect mark stack. [ABI primitives](../../../emacs/mark-abi.lisp)
 expose the host operations and eight Emacs entry points. The build uses
 Apple Clang 21 with named LLVM registers, disabled frontend optimization
 and no lifetime markers before stitching. The subsequent optimization

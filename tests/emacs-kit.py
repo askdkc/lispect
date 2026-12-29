@@ -136,6 +136,9 @@ def audit(kit, work, reference=None):
             selected += len(re.findall(rb'^  %lp\.base\.\d+ = select i1 ', ir, re.M))
             guarded_joins += ir.count(b'call void @__lispect_span(ptr %lp.base.')
         inputs[group] = set(names)
+    sort_ir = (build / 'core/lispect-sort.ll').read_text()
+    verify_guards(sort_ir)
+    assert "call void @__lispect_span(ptr %local, ptr %local, i64 2048, i64 1, i64 %bytes)" in sort_ir
     dispatch = (build / 'core/lispect-primitives.ll').read_text()
     verify_guards(dispatch)
     ordinary, command = dispatch.split("define internal { ptr, i64 } @lp_try_command(", 1)
