@@ -353,29 +353,31 @@ make bootstrap
 python3 bench/native/run.py
 ```
 
-### Earlier releases compared with other languages
+### Checksum of 100 million integers in Lispect, SBCL and Python
 
-The [checksum benchmark](bench/bench.py) mixes 100 million integers and
-prints their sum. Every implementation returned `214747980183327845`.
-We ran the comparison twice, changing only how Lispect compiled the loop.
-The single-threaded build used direct ARM64 in the first run and Clang
-in the second. The four-thread build used Clang in both runs.
+The [checksum benchmark](bench/bench.py) applies the same bitwise operations to
+100 million integers and prints the sum. Every implementation returned
+`214747980183327845` on every run.
 
-| Implementation | Threads | Run 1 · default | Run 2 · `--c` |
-| --- | ---: | ---: | ---: |
-| Lispect 0.9.0 | 1 | 811.146 ms | 16.500 ms |
-| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 43.224 ms | 41.089 ms |
-| Python (CPython 3.9.6) | 1 | 7,475.764 ms | 7,055.964 ms |
-| Lispect 0.9.0 `--jobs 4` | Up to 4 | 6.871 ms | 7.548 ms |
+| Implementation | Threads | Median elapsed time |
+| --- | ---: | ---: |
+| Lispect 0.13.3 (direct ARM64) | 1 | 7.347 ms |
+| Lispect 0.13.3 `--c` (Clang) | 1 | 14.219 ms |
+| Lispect 0.13.3 `--jobs 4` (Clang) | Up to 4 | 6.074 ms |
+| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 42.178 ms |
+| Python (CPython 3.9.6) | 1 | 6,946.834 ms |
 
-These are historical 0.9.0 results. In the current source build,
-[direct ARM64 generation](docs/arm64.md#numeric-optimization-in-the-direct-encoder)
-vectorizes this loop with NEON. Use `--arm64-reference` for a comparison
-with the original encoder.
+We built Lispect from source (`1a6a0dd`) on an Apple M6 running macOS 27.3.1
+with Apple Clang 21.0.0. After one warmup per implementation, we rotated
+the execution order over seven trials. Each trial used a fresh process.
+Times include startup and output but exclude compilation and proof.
 
-Apple M6, macOS 27.2.1, Apple Clang 21. Each median covers seven fresh
-processes after one warmup, including startup and output. Compilation and
-proof time are excluded.
+With SBCL on your PATH, run these commands from the repository root to repeat the comparison.
+
+```sh
+make bootstrap
+python3 bench/bench.py --iterations 100000000 --runs 7 --script-iterations 0 --compare-c
+```
 
 ### Native compiler rebuild
 

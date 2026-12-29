@@ -79,6 +79,8 @@ def main():
     parser.add_argument("--jobs", type=int, default=4,
                         help="worker limit for a second, parallel native build")
     parser.add_argument("--compiler", type=Path, default=LISPECT)
+    parser.add_argument("--compare-c", action="store_true",
+                        help="also measure a single-threaded Lispect build via Clang")
     args = parser.parse_args()
     if not 0 < args.iterations < 2**29 or not 0 <= args.script_iterations < 2**29:
         parser.error("iterations must be in 1..536870911 or 0 to skip scripts")
@@ -102,6 +104,10 @@ def main():
                        check=True)
         python = [sys.executable, "-S", HERE / "mix.py"]
         builds = {NATIVE: [binary], f"Lispect --jobs {args.jobs}": [parallel]}
+        if args.compare_c:
+            via_c = directory / "mix-c"
+            subprocess.run([compiler, "build", "--verified", "--c", SOURCE, "-o", via_c], check=True)
+            builds["Lispect --c"] = [via_c]
         commands = {**builds, platform.python_implementation(): python}
         sbcl = shutil.which("sbcl")
         if sbcl:
