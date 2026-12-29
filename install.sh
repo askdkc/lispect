@@ -2,30 +2,49 @@
 # Keep the invocation last so a truncated curl response cannot start the install.
 set -euo pipefail
 
-install_linux() {
-    local src=$1 bin="$HOME/.local/bin" releases="$HOME/.local/share/lispect/releases"
-    local dest profile line='export PATH="$HOME/.local/bin:$PATH"'
+install_package() {
+    local src=$1 platform=$2 bin="$HOME/.local/bin" releases="$HOME/.local/share/lispect/releases"
+    local dest backup launcher profile line='export PATH="$HOME/.local/bin:$PATH"'
     mkdir -p "$bin" "$releases"
-    if [[ -e "$bin/lispect" && ! -L "$bin/lispect" ]]; then
-        echo "Move $bin/lispect aside before installing." >&2
+    if [[ -e "$bin/lispect" && ! -L "$bin/lispect" && ! -f "$bin/lispect" ]]; then
+        echo "Cannot replace $bin/lispect: expected a file or symlink." >&2
         exit 1
     fi
-    dest=$(mktemp -d "$releases/linux-x86_64.XXXXXXXX")
-    (cd "$src" && cp -R lispect bin compiler examples LICENSE README.md rosetta "$dest/")
-    "$dest/bin/lispect" --version
-    ln -s "$dest/bin/lispect" "$dest/command"
-    mv -Tf "$dest/command" "$bin/lispect"
-    if ! command -v clang >/dev/null; then
-        echo 'Install Clang to use eval, build and run (Debian/Ubuntu: sudo apt install clang).' >&2
+    dest=$(mktemp -d "$releases/$platform.XXXXXXXX")
+    if [[ $platform == macos-arm64 ]]; then
+        (cd "$src" && cp -R lispect LICENSE README.md Makefile bench bootstrap compiler docs emacs skills tests tools "$dest/")
+        launcher=tools/lispect
+    else
+        (cd "$src" && cp -R lispect bin compiler examples LICENSE README.md rosetta "$dest/")
+        launcher=bin/lispect
     fi
-    case ${SHELL:-} in
-        */zsh) profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
-        */bash) profile="$HOME/.bashrc" ;;
-        *) profile="$HOME/.profile" ;;
-    esac
+    "$dest/$launcher" --version
+    ln -s "$dest/$launcher" "$dest/command"
+
+    # Keep the current command in place until the replacement is ready.
+    if [[ -f "$bin/lispect" && ! -L "$bin/lispect" ]]; then
+        backup=$(mktemp -d "$bin/lispect-backup.XXXXXXXX")
+        cp -p "$bin/lispect" "$backup/lispect"
+        echo "Previous executable saved to $backup/lispect"
+    fi
+    if [[ $platform == macos-arm64 ]]; then
+        mv -fh "$dest/command" "$bin/lispect"
+        profile="${ZDOTDIR:-$HOME}/.zshrc"
+    else
+        mv -Tf "$dest/command" "$bin/lispect"
+        if ! command -v clang >/dev/null; then
+            echo 'Install Clang to use eval, build and run (Debian/Ubuntu: sudo apt install clang).' >&2
+        fi
+        case ${SHELL:-} in
+            */zsh) profile="${ZDOTDIR:-$HOME}/.zshrc" ;;
+            */bash) profile="$HOME/.bashrc" ;;
+            *) profile="$HOME/.profile" ;;
+        esac
+    fi
     if ! grep -Fqx "$line" "$profile" 2>/dev/null; then
         printf '\n%s\n' "$line" >> "$profile"
     fi
+    echo "Installed $bin/lispect. Open a new terminal to use lispect."
 }
 
 fetch() {
@@ -35,18 +54,27 @@ fetch() {
 main() {
     local repo=https://github.com/askdkc/lispect platform tag name archive url expected actual src
     case "$(uname -s)-$(uname -m)" in
-        Darwin-arm64) platform=macos-arm64 ;;
+        Darwin-arm64)
+            platform=macos-arm64
+            # Use Apple tar for libarchive metadata and BSD mv for -h.
+            PATH="/usr/bin:/bin:/usr/sbin:/sbin:$PATH"
+            ;;
         Linux-x86_64) platform=linux-x86_64 ;;
         *) echo 'Lispect requires Apple silicon macOS or x86-64 Linux.' >&2; exit 1 ;;
     esac
 
-    # In the Linux tarball, ./install.sh also works offline. Never trust the
-    # current directory when the installer is piped to bash.
-    if [[ $platform == linux-* && -n ${BASH_SOURCE[0]:-} ]]; then
+    # Only use adjacent files when invoked from an extracted archive.
+    # A piped installer must never trust the current working directory.
+    if [[ -n ${BASH_SOURCE[0]:-} ]]; then
         src=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
-        if [[ -x "$src/bin/lispect" && -x "$src/lispect" ]]; then
-            install_linux "$src"
-            echo 'Open a new terminal to use lispect.'
+        if [[ -x "$src/lispect" ]]; then
+            if [[ $platform == macos-arm64 && -x "$src/tools/lispect" ]]; then
+                codesign --verify --strict "$src/lispect"
+            elif [[ $platform != linux-x86_64 || ! -x "$src/bin/lispect" ]]; then
+                echo "Wrong package for $platform." >&2
+                exit 1
+            fi
+            install_package "$src" "$platform"
             return
         fi
     fi
@@ -73,11 +101,8 @@ main() {
     src="$tmp/$name"
     if [[ $platform == macos-arm64 ]]; then
         codesign --verify --strict -R='anchor apple generic and identifier "jp.co.clickeys.lispect" and certificate leaf[subject.OU] = "A5ADGHS2V7" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$src/lispect"
-        "$src/install.sh"
-    else
-        install_linux "$src"
     fi
-    echo 'Open a new terminal to use lispect.'
+    install_package "$src" "$platform"
 }
 
 main

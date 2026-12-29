@@ -26,7 +26,7 @@ cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
 cp tools/lispect-mlx tools/lispect-suite "$dir/tools/"
 # The signed CLI dispatches to tools/lispect next to it. Compile the Emacs
 # tools on demand with that CLI, without bootstrapping from a checkout.
-cp tools/install-macos.sh "$dir/install.sh"
+cp install.sh "$dir/install.sh"
 mkdir -p "$dir/bootstrap" "$dir/bench/emacs/core" "$dir/emacs"
 { echo 'LISPECT_PREBUILT := lispect'; cat Makefile; } > "$dir/Makefile"
 cp bootstrap/native.lisp "$dir/bootstrap/"
@@ -66,7 +66,11 @@ case "${1-}" in
 esac
 (
     cd "$tmp"
-    COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
+    if [ "$(uname -s)" = Darwin ]; then
+        COPYFILE_DISABLE=1 /usr/bin/tar --no-xattrs --no-mac-metadata -czf "$name.tar.gz" "$name"
+    else
+        tar -czf "$name.tar.gz" "$name"
+    fi
     mkdir verify
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
@@ -85,8 +89,11 @@ esac
         (
             export HOME="$tmp/home"
             unset ZDOTDIR LISPECT_RUNTIME_DIR
+            mkdir -p "$HOME/.local/bin"
+            echo previous > "$HOME/.local/bin/lispect"
             ./install.sh
             ./install.sh
+            test "$(cat "$HOME"/.local/bin/lispect-backup.*/lispect)" = previous
             test "$(grep -c 'local/bin' "$HOME/.zshrc")" = 1
             # A fresh zsh must find the installed command without a manual PATH edit.
             PATH=/usr/bin:/bin:/usr/sbin:/sbin ZDOTDIR="$HOME" /bin/zsh -ic \
