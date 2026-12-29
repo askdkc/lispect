@@ -178,6 +178,7 @@ def audit(kit, work, reference=None):
                   cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',
                   cwd=tmp, text=True).strip())
+        subprocess.run([sys.executable, ROOT / 'tests/emacs-sites.py', exe], cwd=tmp, check=True)
         subprocess.run([sys.executable, ROOT / 'tests/emacs-closures.py',
                         ROOT / 'target/arm64/lispect-emacs', exe], cwd=tmp, check=True)
         subprocess.run([sys.executable, ROOT / 'tests/emacs-bootstrap.py', work,

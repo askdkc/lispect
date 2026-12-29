@@ -226,8 +226,9 @@ def extract(build, source, destination):
         run(BIN / "lispect", "run", picker, build, stdout=out)
 
 
-def capture_sites(build):
+def capture_sites(build, *, providers=None, provider_tree=None):
     grouped = {}
+    copies = []
     for batch in sorted((build / "sites").glob("*.tsv")):
         for line in batch.read_text().split("\n"):
             if not line:
@@ -236,7 +237,30 @@ def capture_sites(build):
             path = Path(name)
             if path.is_absolute() or ".." in path.parts or path.suffix != ".el":
                 raise ValueError(f"invalid library path {name}")
-            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, signature, form))
+            record = (int(start), int(size), digest, sym, signature, form)
+            if form.startswith("@copy "):
+                copies.append((name, record))
+            else:
+                grouped.setdefault(name, []).append(record)
+    # Resolve only direct copies after every parallel batch has finished.
+    # A partial audit can use providers from the original bootstrap tree.
+    resolved = []
+    for name, record in copies:
+        _, digest, source = record[-1].split(" ", 2)
+        if source in grouped:
+            rows = grouped[source]
+            tree = build / "lisp"
+        else:
+            rows = (providers or {}).get(source, [])
+            tree = provider_tree
+        matches = [row for row in rows if row[2] == digest and row[3:5] == record[3:5]]
+        if source == name or len(matches) != 1 or tree is None:
+            raise ValueError(f"Missing or ambiguous provider for {name} {record[3]} from {source}")
+        raw = (tree / (source + "c")).read_bytes()
+        form = verified_site(raw, source, matches[0])
+        resolved.append((name, (*record[:-1], form)))
+    for name, record in resolved:
+        grouped.setdefault(name, []).append(record)
     return grouped
 
 

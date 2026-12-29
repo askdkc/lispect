@@ -45,7 +45,7 @@ tools/lispect emacs install target/source31/rebuilt "$HOME/Applications/Lispect 
 
 ## 未変換の関数だけを再検査する
 
-`remaining` は検証済みビルドの `build/definitions.tsv` から `bytecode` の行を拾い、
+`remaining` は検証済みビルドの `build/definitions.tsv` から `bytecode` と `macro` の行を拾い、
 対象ファイルだけを一時ディレクトリに複製します。既存のブートストラップ版 Emacs を使って
 変換記録を取り直し、現在の Lispect コンパイラで新しい候補を検査します。
 Emacs 本体のビルド、ELN のリンク、インストールは行いません。
@@ -60,6 +60,10 @@ cut -f3 "$work/build/remaining.tsv" | sort | uniq -c
 `candidate` は今回の検査を通過した候補、`pending` は未対応の入力や検査エラー、
 `unselected` は以前から変換記録があっても実行用の定義に選ばれなかったものです。
 `pending` の理由は最初に見つかったものです。
+自動生成された `loaddefs.el` 類では、ファイルの初期化と autoload を元の位置に残し、
+個々の関数とマクロだけを検査します。通常のファイルの `no-native-compile` 指定は維持します。
+CC Mode がコンパイル時にコピーした関数は、元の関数オブジェクト、命令列、定数、文書、
+引数情報を照合し、元の定義の SHA-256 が変換記録と一致する場合にだけ再利用します。
 一時的な変換記録は破棄し、配布済みのバイトコードや ELN を書き換えません。
 一括検査の `preflight` は、既に選択された実行用のソースを対象にします。
 

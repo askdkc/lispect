@@ -16,7 +16,7 @@ def remaining(build, jobs):
     wanted = []
     for line in (build / 'definitions.tsv').read_text().splitlines():
         kind, name, symbol = line.split('\t')
-        if kind != 'bytecode':
+        if kind not in ('bytecode', 'macro'):
             continue
         if Path(name).is_absolute() or '..' in Path(name).parts or not name.endswith('.el'):
             raise ValueError(f"Invalid library path {name}")
@@ -33,14 +33,14 @@ def remaining(build, jobs):
         sites.mkdir()
         (work / 'home').mkdir()
         env.update(HOME=str(work / 'home'), EMACSLOADPATH=str(build / 'lisp'),
-                   LISPECT_TREE=str(work))
+                   LISPECT_TREE=str(work / "lisp"))
 
         def capture(i):
             # Recreate only the affected files. Never replace the bytes,
             # offsets or capture records used by the installed bundle.
             paths = []
             for name in files[i:i+6]:
-                path = work / name
+                path = work / "lisp" / name
                 path.parent.mkdir(exist_ok=True, parents=True)
                 shutil.copy2(build / 'lisp' / name, path)
                 paths.append(path)
@@ -60,7 +60,7 @@ def remaining(build, jobs):
             for line in path.read_text().splitlines():
                 name, symbol, reason = line.split('\t', 2)
                 reasons[name, symbol] = reason
-        current = KIT['capture_sites'](work)
+        current = KIT['capture_sites'](work, providers=previous, provider_tree=build / 'lisp')
         by_name = defaultdict(list)
         for name, records in current.items():
             for record in records:
@@ -80,8 +80,8 @@ def remaining(build, jobs):
 
         def inspect(item):
             name, records = item
-            raw = (work / (name + 'c')).read_bytes()
-            src = work / (name + '.check')
+            raw = (work / 'lisp' / (name + 'c')).read_bytes()
+            src = work / 'lisp' / (name + '.check')
             forms = [KIT['verified_site'](raw, name, row) for row in records]
             src.write_text(";;; -*- lexical-binding: t; -*-\n" + '\n'.join(forms) + '\n')
             if name in preloaded:
@@ -102,7 +102,7 @@ def remaining(build, jobs):
                 status.update(results)
         KIT['PLAN']['save'](output, ''.join(
             '\t'.join((*key, *status[key])) + '\n' for key in wanted))
-        print(f"{len(files)} files, {len(wanted)} bytecode sites: "
+        print(f"{len(files)} files, {len(wanted)} bytecode function and macro sites: "
               f"{dict(Counter(status[key][0] for key in wanted))}")
         print(output)
 
