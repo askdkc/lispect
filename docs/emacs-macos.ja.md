@@ -72,9 +72,47 @@ tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
 低水準の形式は ABI 宣言、外部呼び出し、生ポインタ操作を保持します。信頼できる入力だけを
 使ってください。元のソースに対する所有権や寿命の検証、外部ライブラリの移植は含みません。
 
+## C ソースを使わずにアプリを再構築する
+
+最初に `cross core` または `cross all` を実行した環境で、ビルドに使った作業ディレクトリを
+`export` に渡します。出力先には新しいディレクトリを指定します。
+
+```sh
+tools/lispect emacs export target/emacs31 target/kit31 6
+```
+
+この段階で同梱の gnulib と補助ツールを変換し、ダンプ作成用のパスを相対化します。
+`target/kit31` には本体 83 モジュール、gnulib 86 モジュール、補助ツール用 8 モジュールの
+低水準 Lispect、移植済みの処理に使う Lispect ソース、Elisp ソース、画像、文書データなどが入ります。
+元の実行ファイル、オブジェクト、ダンプ、ELN、Elisp バイトコードは含みません。
+
+次の手順では Emacs の元のチェックアウトは不要です。信頼できるキット、同じ版の Lispect
+リポジトリ、Apple の開発ツールと対応する Homebrew ライブラリを用意してください。
+`kit.json` にはエクスポートした環境のリンク設定が入るため、別の環境で使うときは
+ライブラリのパスとバージョンを確認してください。キットの配布時には元のライセンスと
+ソース提供条件も確認してください。
+
+```sh
+make emacs-core emacs-module
+tools/lispect emacs rebuild target/kit31 target/rebuilt31 6
+python3 tests/emacs-kit.py target/kit31 target/rebuilt31
+tools/lispect emacs install target/rebuilt31 "$HOME/Applications/Lispect Emacs 31.app"
+```
+
+`rebuild` は Lispect の各ソースをコンパイルし、補助プログラムと `temacs` をリンクします。
+生成した `temacs` と Elisp ソースから初期ダンプを作り、Emacs のバイトコンパイラで
+1,640 ファイルを再生成します。さらに `subr.el` のリスト操作 28 関数を Lispect で直接
+コンパイルし、配布用ダンプから同梱の ELN を参照させます。これらは `-Q` でも有効です。
+起動時に有効になる編集コマンド 9 個は別の ELN に入ります。
+
+`eln/manifest.tsv` はキットの実行用 Elisp ツリーを対象とし、上流のテスト用ファイルは
+含みません。NUL を含む生成済み Unicode 表は `UNIDATA` として記録し、元のデータをアプリに残します。
+混在モードの ELN は検証用として作業ディレクトリに置きます。全 Elisp のネイティブ化や
+外部ライブラリの排除は完了していません。
+
 ## アプリをインストールする
 
-`cross all` が成功したら、同じ作業ディレクトリと新しいインストール先を指定します。
+`cross all` または `rebuild` が成功したら、同じ作業ディレクトリと新しいインストール先を指定します。
 
 ```sh
 tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"

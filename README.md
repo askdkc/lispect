@@ -125,7 +125,22 @@ tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.
 Choose a fresh work directory and destination. The app loads nine
 strictly compiled editor commands on ordinary startup. The full ELN
 tree, including test resources, stays in the work directory. The port
-still requires the host C and Objective-C toolchain.
+still requires the host C and Objective-C toolchain for initial import.
+
+To rebuild without an Emacs C checkout, export a source kit once on
+the configured build machine. Use a matching Lispect checkout and
+the same Darwin toolchain and libraries for the rebuild.
+
+```sh
+tools/lispect emacs export target/emacs31 target/kit31
+tools/lispect emacs rebuild target/kit31 target/rebuilt31
+python3 tests/emacs-kit.py target/kit31 target/rebuilt31
+```
+
+The rebuild compiles the core, gnulib and helper programs, bootstraps
+Emacs Lisp from source, then creates a new portable dump. It retains
+external libraries and the host byte compiler. Only the 28 list selectors
+and nine editor commands are installed as strict Lispect ELNs.
 
 ## Compile Common Lisp and Emacs Lisp scripts
 

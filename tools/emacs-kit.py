@@ -1,0 +1,318 @@
+"""Export configured Lispect inputs and rebuild a Darwin Emacs without a C checkout."""
+from concurrent.futures import ThreadPoolExecutor
+import argparse
+import gzip
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+BIN = ROOT / "target/arm64"
+IMPORT = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
+REBUILD = runpy.run_path(str(ROOT / "tools/emacs-rebuild.py"))
+PROGRAMS = {
+    "emacsclient": "bin", "etags": "bin", "ebrowse": "bin",
+    "movemail": "libexec", "hexl": "libexec",
+    "make-fingerprint": None, "make-docfile": None,
+}
+PORTS = ["lispect-port.o", "lispect-posix.o", "lispect-sort.o", "lispect-primitives.o"]
+FORMAT = "lispect-emacs-arm64-1"
+
+
+def run(*cmd, **opts):
+    subprocess.run(cmd, check=True, **opts)
+
+
+def configured(directory, expression):
+    # Ask the configured makefile for its platform-specific settings
+    # without running any of its compilation recipes.
+    recipe = 'lp-export:\n\t@echo ' + expression + '\n'
+    return shlex.split(subprocess.check_output(
+        ['make', '-sf', 'Makefile', '-f', '-', 'lp-export', 'DEPFLAGS='],
+        text=True, input=recipe, cwd=directory))
+
+
+def write_names(dest, names):
+    (dest / "objects.txt").write_text("".join(n + "\n" for n in names))
+    REBUILD["objects"](dest)
+
+
+def export(work, kit, jobs):
+    tree = work / "src"
+    source = tree / "src"
+    resources = work / "Lispect.app/Contents"
+    core = kit / "core"
+    names = REBUILD['objects'](work / "units")
+    if configured(source, "$(ALLOBJS)") != names + PORTS:
+        raise ValueError("unexpected link inputs")
+    if work in kit.parents or kit in work.parents:
+        raise ValueError("use separate build and kit directories")
+    kit.mkdir(parents=True, exist_ok=False)
+    core.mkdir()
+    write_names(core, names)
+    relocating = {"comp.o", "callproc.o", "lread.o"}
+    for name in names:
+        if name not in relocating:
+            shutil.copy2(work / "units" / Path(name).with_suffix(".lisp"), core)
+    for name in ("primitives", "posix", "core"):
+        shutil.copy2(work / "generated" / (name + ".lisp"), kit)
+    shell = kit / "Contents"
+    lisp = resources / "Resources/lisp"
+    bytecode = sorted(str(p.relative_to(lisp).with_suffix(".el")) for p in lisp.rglob("*.elc"))
+    (kit / "bytecode.txt").write_text("".join(name + "\n" for name in bytecode))
+    shutil.copytree(resources / "Resources", shell / "Resources",
+                    ignore=shutil.ignore_patterns("*.elc", "*.eln", "*.pdmp"))
+    for name in ("Info.plist", "PkgInfo", "MacOS/libexec/rcs2log"):
+        (shell / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(resources / name, shell / name)
+
+    lib = tree / "lib"
+    helpers = tree / "lib-src"
+    members = configured(lib, "$(libgnu_a_OBJECTS)")
+    # ar stores each member under its basename, including malloc/*.o.
+    groups = [
+        (lib, "gnu", members, configured(lib, "$(CPPFLAGS) $(ALL_CFLAGS)")),
+        (helpers, "helpers", [n + ".o" for n in [*PROGRAMS, "pop"]],
+         configured(helpers, "$(CPP_CFLAGS)")),
+        (source, "core", sorted(relocating), configured(source, "$(CPPFLAGS) $(ALL_CFLAGS)")),
+    ]
+    with tempfile.TemporaryDirectory(dir=kit) as tmp:
+        temp = Path(tmp)
+        # The dump loader ignores EMACSLOADPATH. Resolve the staging lisp
+        # directory relative to the dump process instead of the old tree.
+        header = (source / "epaths.h").read_text()
+        header, count = re.subn(r'^#define PATH_DUMPLOADSEARCH ".*"$',
+                                '#define PATH_DUMPLOADSEARCH "../lisp"', header, flags=re.M)
+        if count != 1:
+            raise ValueError("unknown dump load path")
+        (temp / "epaths.h").write_text(header)
+        tasks = []
+        for directory, group, objects, flags in groups:
+            if group != "core":
+                (kit / group).mkdir()
+                write_names(kit / group, [Path(n).name for n in objects])
+            for obj in objects:
+                tasks.append((directory, group, Path(obj).with_suffix(".c"), flags))
+
+        def convert(task):
+            directory, group, path, flags = task
+            ir = temp / (path.stem + ".ll")
+            extra = ["-I" + tmp] if group == "core" else []
+            run("clang", "-std=gnu23", *extra, *flags, "-g0", "-S", "-emit-llvm",
+                "-fno-discard-value-names", path, "-o", ir, cwd=directory)
+            if group == "core" and str(tree / "lisp") in ir.read_text():
+                raise ValueError(f"unrelocated load path in {path}")
+            IMPORT["translate"](str(BIN / "lispect-unit"), ir)
+            for suffix in (".lisp", ".tsv"):
+                ir.with_suffix(suffix).rename(kit / group / (path.stem + suffix))
+        with ThreadPoolExecutor(max_workers=jobs) as pool:
+            list(pool.map(convert, tasks))
+
+    flags = configured(source, "$(TEMACS_LDFLAGS) $(LDFLAGS) $(LIBES)")
+    (kit / "kit.json").write_text(json.dumps({"format": FORMAT, "link": flags}, indent=2) + "\n")
+    print(f"Exported {len(names)} core and {len(members)} library units plus {len(PROGRAMS)+1} helper units")
+
+
+def port_objects(kit, work):
+    tool = BIN / "lispect-core"
+    for name, op, out in [("core", "assembly", "core"), ("posix", "posix-assembly", "lispect-posix"),
+                          (None, "emacs-base", "lispect-port")]:
+        asm = work / (out + ".s")
+        with asm.open("xb") as dest:
+            run(tool, op, kit / (name + ".lisp") if name else "-", stdout=dest)
+        run("as", "-arch", "arm64", "-o", work / (out + ".o"), asm)
+    for op, data, backend, obj in [
+            ("sort-ir", (ROOT / "emacs/timsort.lisp").read_bytes(), "sort", "lispect-sort"),
+            ("defun-ir", (ROOT / "emacs/primitives.lisp").read_bytes() + b"\n" +
+             (kit / "primitives.lisp").read_bytes(), "defun", "lispect-primitives")]:
+        ir = work / (obj + ".ll")
+        with ir.open("xb") as dest:
+            run(tool, op, "-", input=data, stdout=dest)
+            dest.write((ROOT / "compiler" / f"emacs-{backend}.ll").read_bytes())
+        run("clang", "-arch", "arm64", "-O3", "-Wno-override-module", "-Xclang",
+            "-llvm-verify-each", "-x", "ir", "-c", ir, "-o", work / (obj + ".o"))
+
+
+def link(kit, dest, flags):
+    build = dest / "build"
+    core = build / "core"
+    port_objects(kit, core)
+    archive = build / 'libgnu.a'
+    run('ar', 'rcs', archive, *REBUILD['objects'](kit / 'gnu'), cwd=build / 'gnu')
+    for prog, subdir in PROGRAMS.items():
+        folder = dest / "Lispect.app/Contents/MacOS" / subdir if subdir else build
+        folder.mkdir(parents=True, exist_ok=True)
+        objs = [prog + '.o'] + (['pop.o'] if prog == 'movemail' else [])
+        run('clang', '-arch', 'arm64', *objs, archive, '-o', folder / prog, cwd=build / 'helpers')
+    run("clang", "-arch", "arm64", "-O2", "-o", "temacs", "core.o",
+        *REBUILD["objects"](kit / "core"), *PORTS, archive, *flags,
+        "-Wl,-map,../link.map", cwd=core)
+    run(build / 'make-fingerprint', 'temacs', cwd=core)
+    run('codesign', '--force', '--sign', '-', 'temacs', cwd=core)
+
+
+def byte_compile(kit, dest, jobs, env):
+    build = dest / "build"
+    lisp = build / "lisp"
+    boot = build / "core/bootstrap-emacs"
+    shutil.copy2(build / "core/temacs", boot)
+    with (build / "bootstrap.log").open("wb") as log:
+        run("./temacs", "-batch", "-l", "loadup", "--temacs=pbootstrap",
+            "--bin-dest", str(boot.parent) + "/", "--eln-dest", str(build) + "/",
+            cwd=boot.parent, stdout=log, stderr=subprocess.STDOUT, env=env)
+    files = (kit / "bytecode.txt").read_text().splitlines()
+    for name in files:
+        path = Path(name)
+        if (path.is_absolute() or '..' in path.parts or path.suffix != ".el"
+                or not (lisp / path).is_file()):
+            raise ValueError(f"invalid byte compiler input: {name}")
+    first = [f"emacs-lisp/{n}.el" for n in ("macroexp", "cconv", "byte-opt", "bytecomp")]
+    rest = [name for name in files if name not in first]
+    logs = build / "byte-compile"
+    logs.mkdir()
+    # Match the bootstrap dependency order. Use clean processes for
+    # batches so that file-local changes do not leak across the tree.
+    def batch(task):
+        index, names = task
+        logfile = logs / f"{index:04}.log"
+        with logfile.open("wb") as log:
+            run(boot, "-Q", "--batch", "--eval",
+                "(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 org--inhibit-version-check t)",
+                "-f", "batch-byte-compile", *(lisp / n for n in names), cwd=lisp,
+                stdout=log, stderr=subprocess.STDOUT,
+                env=dict(env, EMACSLOADPATH=str(lisp)))
+    for index, name in enumerate(first):
+        batch((index, [name]))
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        list(pool.map(batch, enumerate((rest[i:i+10] for i in range(0, len(rest), 10)), len(first))))
+    for name in files:
+        path = Path(name).with_suffix(".elc")
+        shutil.copy2(lisp / path, dest / "Lispect.app/Contents/Resources/lisp" / path)
+    print(f"Bootstrapped {len(files)} Elisp bytecode files", flush=True)
+
+
+def extract(build, source, destination):
+    picker = build / (destination.stem + "-pick.lisp")
+    module = (BIN / "emacs-module.lisp").read_text().splitlines(keepends=True)
+    picker.write_text("".join(module[:-1]) + (ROOT / source).read_text())
+    with destination.open("xb") as out:
+        run(BIN / "lispect", "run", picker, build, stdout=out)
+
+
+def preload(build, frameworks, env):
+    # Loading a real native unit during pdump also lets Emacs relocate
+    # the system ELN directory against the installed binary at startup.
+    boot = build / "core/bootstrap-emacs"
+    version = subprocess.check_output([boot, "-Q", "--batch", "--eval",
+                                       "(princ comp-native-version-dir)"], text=True,
+                                      env=dict(env, EMACSLOADPATH=str(build / "lisp"))).strip()
+    if not re.fullmatch(r"[0-9_]+-[0-9a-f]+", version):
+        raise ValueError(f"unexpected native version {version!r}")
+    rel = Path("native-lisp", version, "preloaded", "lispect-lists.eln")
+    source = build / "lists.el"
+    extract(build, "emacs/preload.lisp", source)
+    (build / rel).parent.mkdir(parents=True)
+    run(BIN / "lispect-emacs", "eln-strict", source, build / rel,
+        "--emacs=" + str(boot), env=dict(env, EMACSLOADPATH=str(build / "lisp")))
+    with (build / "lisp/site-load.el").open("x") as out:
+        out.write(f'(load (expand-file-name "../{rel}") nil nil t)\n')
+    (frameworks / rel).parent.mkdir(parents=True)
+    shutil.copy2(build / rel, frameworks / rel)
+    return frameworks / rel
+
+
+def dump(kit, dest, jobs):
+    build = dest / 'build'
+    app = dest / "Lispect.app"
+    contents = app / "Contents"
+    bin_dir = contents / "MacOS"
+    frameworks = contents / "Frameworks"
+    frameworks.mkdir(exist_ok=True)
+    (build / "etc").symlink_to(contents / "Resources/etc")
+    # During dump the compression handler cannot yet be autoloaded.
+    # Expand sources in an isolated tree, keeping bytecode newer.
+    staging = build / "lisp"
+    shutil.copytree(contents / "Resources/lisp", staging,
+                    ignore=shutil.ignore_patterns("*.el.gz"))
+    lib = contents / "Resources/lisp"
+    for source in lib.rglob("*.el.gz"):
+        plain = staging / source.relative_to(lib).with_suffix("")
+        with gzip.open(source, "rb") as inp, plain.open("xb") as out:
+            shutil.copyfileobj(inp, out)
+        os.utime(plain, (0, 0))
+    (build / "native-lisp").mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("EMACS")}
+    home = build / "home"
+    home.mkdir()
+    env.update(LC_ALL="C", HOME=str(home), EMACSDATA=str(build / "etc"),
+               EMACSDOC=str(build / "etc"), EMACSPATH=str(build / "core"))
+    byte_compile(kit, dest, jobs, env)
+    unit = preload(build, frameworks, env)
+    shutil.copy2(build / "core/temacs", build / "core/emacs")
+    with (build / "dump.log").open("wb") as log:
+        run("./temacs", "-batch", "-l", "loadup", "--temacs=pdump",
+            "--bin-dest", str(bin_dir) + "/", "--eln-dest", str(frameworks) + "/",
+            cwd=build / "core", stdout=log, stderr=subprocess.STDOUT, env=env)
+    # This hook is for loadup only and is not part of the Elisp tree.
+    (build / "lisp/site-load.el").unlink()
+    shutil.copy2(build / "core/temacs", bin_dir / "Emacs")
+    shutil.copy2(build / "core/emacs.pdmp", bin_dir / "libexec/Emacs.pdmp")
+    run("codesign", "--force", "--deep", "--sign", "-", app)
+    run("codesign", "--verify", "--deep", "--strict", app)
+    run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", unit)
+
+
+def rebuild(kit, dest, jobs):
+    config = json.loads((kit / 'kit.json').read_text())
+    if config["format"] != FORMAT:
+        raise ValueError("incompatible Emacs kit")
+    for path in kit.rglob("*"):
+        if path.is_symlink() or path.suffix in {".c", ".m", ".o", ".a", ".ll", ".pdmp", ".elc", ".eln"}:
+            raise ValueError(f"unexpected build input: {path}")
+    if kit in dest.parents:
+        raise ValueError("use a separate destination")
+    dest.mkdir(parents=True, exist_ok=False)
+    shutil.copytree(kit / "Contents", dest / "Lispect.app/Contents")
+    for group in ("core", "gnu", "helpers"):
+        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs)
+    link(kit, dest, config["link"])
+    dump(kit, dest, jobs)
+    exe = dest / "Lispect.app/Contents/MacOS/Emacs"
+    editor = dest / "editor"
+    editor.mkdir()
+    # Extract commands again from the rebuilt tree so the ELN reflects
+    # the sources in the kit, including any local edits.
+    extract(dest / "build", "bench/emacs/editor.lisp", editor / "commands.el")
+    run(BIN / "lispect-emacs", "eln-strict", editor / "commands.el", editor / "commands.eln",
+        "--emacs=" + str(exe))
+    run(exe, "-Q", "--batch", "-l", ROOT / "tests/emacs-editor.el",
+        env=dict(os.environ, LISPECT_EDITOR_ELN=str(editor / "commands.eln")))
+    # Keep mixed ELNs separate from the load path. Only the two strict
+    # units have been checked for startup and interactive installation.
+    run(sys.executable, ROOT / "tools/emacs-tree.py", BIN / "lispect-emacs",
+        exe, dest / "build/lisp", dest / "eln", str(jobs), "1")
+    print(f"Rebuilt {exe}")
+
+
+if __name__ == '__main__':
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("mode", choices=["export", "rebuild"])
+    cli.add_argument("source", type=Path)
+    cli.add_argument("destination", type=Path)
+    cli.add_argument("jobs", nargs="?", default=6, type=int)
+    a = cli.parse_args()
+    if not 1 <= a.jobs <= 64:
+        cli.error("jobs must be 1..64")
+    required = ["lispect-unit"]
+    if a.mode == "rebuild":
+        required.extend(["lispect", "lispect-core", "lispect-emacs", "emacs-module.lisp"])
+    if not all((BIN / name).is_file() for name in required):
+        cli.error("build the Lispect tools first with make emacs-core emacs-module")
+    (export if a.mode == 'export' else rebuild)(a.source.resolve(), a.destination.resolve(), a.jobs)

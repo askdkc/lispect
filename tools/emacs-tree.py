@@ -191,6 +191,12 @@ def main(tool, target, root, out, jobs, incremental):
             if f.read(4) == b";ELC":
                 rows.append("BYTECODE\t./" + str(path))
                 continue
+            # The configured tree also contains generated Unicode data
+            # with literal NUL bytes. Keep these as Emacs data resources.
+            if (path.name.startswith("uni-") and b"unidata-gen-file" in f.read(256)
+                    and b"\0" in path.read_bytes()):
+                rows.append("UNIDATA\t./" + str(path))
+                continue
         dest = artifact(out, path, checked)
         entry = old.get(str(path))
         if (isinstance(entry, list) and len(entry) == 3 and entry[0] == key and valid_row(path, entry[2])

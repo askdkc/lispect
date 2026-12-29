@@ -1,0 +1,85 @@
+"""Audit a rebuilt Darwin Emacs against a source kit, with no upstream checkout."""
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def run(*args, **kw):
+    return subprocess.check_output(args, **kw)
+
+
+def audit(kit, work):
+    build = work / 'build'
+    contents = work / 'Lispect.app/Contents'
+    exe = contents / 'MacOS/Emacs'
+    # Refuse both conventional binary extensions and renamed Mach-O files.
+    for f in kit.rglob('*'):
+        assert not f.is_symlink(), f
+        if not f.is_file():
+            continue
+        assert f.suffix not in {'.c', '.m', '.o', '.a', '.ll', '.elc', '.eln', '.pdmp', '.dylib'}, f
+        with f.open('rb') as inp:
+            assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
+    inputs = {}
+    for group in ('core', 'gnu', 'helpers'):
+        names = (kit / group / 'objects.txt').read_text().splitlines()
+        assert names and len(set(names)) == len(names)
+        assert names == (build / group / 'objects.txt').read_text().splitlines()
+        for name in names:
+            assert (kit / group / Path(name).with_suffix('.lisp')).is_file()
+            assert (build / group / name).stat().st_size
+        inputs[group] = set(names)
+    archive = run('ar', '-t', build / 'libgnu.a', text=True).splitlines()
+    assert {f for f in archive if f.endswith('.o')} == inputs['gnu']
+    link = (build / 'link.map').read_text()
+    linked = set(re.findall(r'^\[ *\d+\] (\S+\.o)$', link, re.M))
+    expected = inputs['core'] | {'core.o', 'lispect-port.o', 'lispect-primitives.o',
+                                 'lispect-posix.o', 'lispect-sort.o'}
+    assert linked == expected, linked ^ expected
+    assert str(build / 'libgnu.a') + '(fingerprint.o)' in link
+    sources = set((kit / 'bytecode.txt').read_text().splitlines())
+    bytecode = contents / 'Resources/lisp'
+    assert sources == {str(p.relative_to(bytecode).with_suffix('.el')) for p in bytecode.rglob('*.elc')}
+    assert 'Dump complete' in (build / 'bootstrap.log').read_text()
+    assert 'Dump complete' in (build / 'dump.log').read_text()
+    assert (build / 'core/emacs.pdmp').read_bytes() == (contents / 'MacOS/libexec/Emacs.pdmp').read_bytes()
+    manifest = (work / "eln/manifest.tsv").read_text().splitlines()
+    seen = set()
+    for row in manifest:
+        fields = row.split("\t")
+        if fields[0] == "UNIDATA":
+            name = fields[1]
+            assert b"\x00" in (build / "lisp" / name).read_bytes()
+        else:
+            name = fields[0]
+            assert len(fields) == 7 and (work / "eln" / Path(name).with_suffix(".eln")).is_file()
+        seen.add(Path(name))
+    assert seen == {f.relative_to(build / 'lisp') for f in (build / 'lisp').rglob("*.el")}
+    print(f"Rebuilt {sum(map(len, inputs.values()))} native modules and {len(sources)} bytecode files")
+    run('codesign', '--verify', '--deep', '--strict', work / 'Lispect.app')
+    unit, = (contents / 'Frameworks/native-lisp').glob('*/preloaded/lispect-lists.eln')
+    with tempfile.TemporaryDirectory() as tmp:
+        run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', unit, cwd=tmp)
+        run(exe, '-Q', '--batch', '--eval',
+            "(unless (and (cdr (assq 'dumped-with-pdumper (pdumper-stats))) "
+            "(native-comp-available-p)) (error \"No dump or native support\"))", cwd=tmp)
+        for name in ('emacsclient', 'ebrowse', 'etags'):
+            assert b'31.1.90' in run(contents / 'MacOS/bin' / name, '--version', cwd=tmp)
+        hexl = contents / 'MacOS/libexec/hexl'
+        sample = bytes(range(256))
+        assert sample == run(hexl, '-de', input=run(hexl, input=sample, cwd=tmp), cwd=tmp)
+        # Only synthetic local files are offered to the mailbox utility.
+        source, dest = Path(tmp, 'source'), Path(tmp, 'copy')
+        source.write_bytes(b'From test\nSubject: export test\n\nbody\n')
+        original = source.read_bytes()
+        run(contents / 'MacOS/libexec/movemail', source, dest, cwd=tmp)
+        assert dest.read_bytes() == original
+    print("Dump, Lispect preloads, helper executables and signature passed")
+
+
+if __name__ == '__main__':
+    audit(*(Path(s).resolve() for s in sys.argv[1:]))
