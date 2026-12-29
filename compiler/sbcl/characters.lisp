@@ -17,7 +17,7 @@
   (let* ((slot (logand code 255)) (cache (at s 33)) (old (at cache slot)))
     (if (and (found old) (<= (pos (at old 0)) code) (>= (pos (at old 1)) code)) old
       (let ((v (sp-range s code 0 (pos (at s 29)))))
-        (when (found v) (set-at! cache slot v)) v))))
+        (when (found v) (set-at! cache slot (share v))) v))))
 (defun sp-ucd ((s node) (v node)) node
   (let ((n (sp-char-code s v)))
     (if (ci-ok s) (sp-char-range s (pos n)) (missing))))
@@ -42,7 +42,12 @@
 ; of a case pair for ordering, including when comparing with punctuation.
 (defun sp-equal-char-code ((s node) (n i64)) i64
   (if (< n 128) (if (and (>= n 65) (<= n 90)) (+ n 32) n)
-    (let ((info (sp-code-case s n))) (if (ci-null info) n (pos (at info 0))))))
+    (let ((info (sp-code-case s n)))
+      (if (not (ci-null info)) (pos (at info 0))
+        ; Titlecase letters map to both members without being either one.
+        (let ((r (sp-char-range s n)))
+          (if (and (found r) (/= (get r 3) "0") (/= (get r 4) "0"))
+            (+ n (pos (at r 4))) n))))))
 (defun sp-order-code ((s node) (v node) (fold-case bool)) i64
   (let ((n (pos (dl-char-code v)))) (if fold-case (sp-equal-char-code s n) n)))
 ; TWO-ARG-CHAR-EQUAL-INLINE uses the base-char XOR test before looking
@@ -51,10 +56,7 @@
   (cond ((= a b) true)
         ((< a 128) (and (< b 128) (= (logxor a b) 32) (> (+ a b) 161) (< (+ a b) 213)))
         ((< b 128) false)
-        (else (let ((pair (sp-code-case s a)))
-          (and (not (ci-null pair))
-               (or (= (pos (at pair 0)) b) (= (pos (at pair 1)) b)
-                   (= (pos (at pair 0)) (sp-equal-char-code s b))))))))
+        (else (= (sp-equal-char-code s a) (sp-equal-char-code s b)))))
 (defun sp-char ((s node) (v node) (idx node)) node
   (cond ((sh-buffer? v) (cf-index s (at v 1) idx))
         ((/= (tag v) "text") (ci-wrong s "char" v "string"))

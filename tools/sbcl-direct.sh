@@ -15,7 +15,7 @@ test -x "$image"
 test -x "$lispect"
 gen=$(mktemp "${TMPDIR:-/tmp}/lispect-direct.XXXXXXXX")
 trap 'rm -f "$gen" "$gen.out"' EXIT
-awk '/^\(defun /{keep=($2 ~ /^(read-one|read-string|read-el-code|read-el-vector|read-many|read-all|skip|peek|delimiter|unescape|fail|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|progn0|add|missing|found|lookup|each|head|group\?|repl-escape|repl-text|repl-source|dialect-upper)$/)} keep' compiler/lispect.lisp > "$gen"
+awk '/^\(defun /{keep=($2 ~ /^(read-one|read-at|string-end|read-string|read-el-code|read-el-vector|read-many|read-all|skip|peek|delimiter|unescape|fail|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|progn0|add|missing|found|lookup|lookup-before|each|head|group\?|repl-escape|repl-text|repl-source|dialect-upper)$/)} keep' compiler/lispect.lisp > "$gen"
 awk '/^\(defun /{keep=($2=="cc-find" || $2=="sc-source-defun")}keep' compiler/emacs-core.lisp compiler/sbcl/convert.lisp >> "$gen"
 if test "$prefix" = tls-plan; then
     cat compiler/sbcl/arm64-tls-plan.lisp >> "$gen"

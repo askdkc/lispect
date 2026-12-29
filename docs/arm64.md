@@ -1,4 +1,4 @@
-# Lispect 0.10 for Apple silicon
+# Lispect 0.11 for Apple silicon
 
 The native compiler targets macOS 13 or later on arm64. To rebuild, place
 the executable and `compiler/lispect.lisp` in one directory as in the macOS
@@ -55,8 +55,7 @@ provides managed frames, tracing collection and the service vector.
 The [optimizer](../compiler/arm64-opt.lisp) runs in the Lispect compiler.
 Use `--arm64` for the optimized native build and `--arm64-reference` for
 the original encoder. Neither requires Clang. To disable just the grid
-projection, use `--arm64 --no-interval`. Rebuild from source to use these
-changes. They postdate the 0.10.0 release.
+projection, use `--arm64 --no-interval`.
 
 * **Registers and roots.** For a numeric `fold`, construct a graph of pure
   operations, share repeated values and schedule invariants first. The

@@ -18,8 +18,6 @@ GPU を使う処理には [Metal](docs/metal.md) と [MLX](docs/mlx.md) を利�
 
 ## 最新のソースからビルドする
 
-ARM64 の新しい最適化と Common Lisp・Emacs Lisp 対応を試すには、ソースからビルドしてください。
-下で紹介する[配布版 v0.10.0](https://github.com/askdkc/lispect/releases/tag/v0.10.0)には、これらの変更は含まれていません。
 macOS 13 以降の Apple シリコン搭載 Mac に Apple Command Line Tools をインストールし、
 リポジトリのルートで次のコマンドを実行します。
 
@@ -151,15 +149,15 @@ Emacs 内で動かす場合は、実験的な[モジュール用コンパイラ]
 [SBCL・Emacs・型付き Lispect との比較](bench/dialects/README.md)では、
 二乗和、再帰、リスト処理を計測しています。
 
-## 配布版 v0.10.0 を使ってみる
+## 配布版 v0.11.0 を使ってみる
 
 配布バイナリは macOS 13 以降の Apple シリコン搭載 Mac で動きます。
 ダウンロードして、式を一つ実行してみましょう。
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.10.0/lispect-0.10.0-macos-arm64.tar.gz
-tar -xzf lispect-0.10.0-macos-arm64.tar.gz
-cd lispect-0.10.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.11.0/lispect-0.11.0-macos-arm64.tar.gz
+tar -xzf lispect-0.11.0-macos-arm64.tar.gz
+cd lispect-0.11.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -217,13 +215,13 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 `./lispect repl` で式を試せます。対話モードでは型を推論できるので、
 `(defun square (x) (* x x))` と定義して `(square 6)` を入力すると `36` が返ります。
-終了するには `:quit` を入力します。配布版 v0.10.0 のソースファイルでは引数と戻り値の型を明記します。
+終了するには `:quit` を入力します。
 
 ## Apple シリコンで MLX を使う（オプション）
 
 Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
 JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
-v0.10.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
+v0.11.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
 [画像処理のテスト](tests/vision.lisp)が含まれています。
 
 テストのビルドには Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、

@@ -37,7 +37,7 @@
   (let ((b (ci-find t key))) (if (found b) (at b 0) (missing))))
 (defun ci-put ((t node) (key str) (v node)) node
   (let* ((xs (ci-bucket t key)) (b (lookup xs key)))
-    (if (found b) (set-at! b 0 v) (push! xs (one key v))) v))
+    (if (found b) (set-at! b 0 (share v)) (push! xs (one key (share v)))) v))
 (defun ci-key ((v node)) str (if (= (tag v) "sym") (get v 1) (tag v)))
 (defun ci-name ((v node)) str
   (cond ((= (tag v) "sym") (get v 0)) ((= (tag v) "text") (lower (get v 0)))

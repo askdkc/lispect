@@ -1,4 +1,13 @@
 (defun test-repl () unit
+  (t-section "reader boundaries, stacked prefixes and shadowed names")
+  (let* ((gap (fold (i 0 15) (s " ") (cat s s)))
+         (input (cat4 gap "(A; comment\n''(B,C) \"left\\n" gap "right\\\"\" \"\")"))
+         (forms (read-all input)))
+    (t-equal (repl-text forms) (repl-text (source input)))
+    (t-equal (get (at (at forms 0) 2) 0) (cat3 "left\n" gap "right\"")))
+  (let ((bindings (read-all "x y x")))
+    (assert (same-node? (lookup bindings "x") (at bindings 2)))
+    (assert (not (found (lookup bindings "z")))))
   (t-section "full names within colliding declaration and validation buckets")
   (let ((s "(defun key10 (x) (+ x 1))\n(defun key98 (x) (* x 2))\n"))
     (t-equal (t-cli "run -" (cat s "(print (key98 (key10 20)))")) "42\n")

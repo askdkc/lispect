@@ -11,5 +11,8 @@
   (assert (not (sp-two-char-equal s 91 123)))
   (assert (not (sp-two-char-equal s 931 962)))
   (assert (sp-two-char-equal s 453 454))
+  (assert (sp-two-char-equal s 454 453))
+  (assert (sp-two-char-equal s 452 453))
+  (assert (not (sp-two-char-equal s 962 931)))
   (assert (not (sp-compare-codes "-lessp" (two "codes" (iv-num (sp-equal-char-code s 65))
                                                        (iv-num (sp-equal-char-code s 91))) false))))

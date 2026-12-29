@@ -18,9 +18,7 @@ and can use [Metal](docs/metal.md) and [MLX](docs/mlx.md) for GPU workloads.
 
 ## Build the current compiler
 
-The new ARM64 optimizations and Lisp dialect frontends are available from
-source. The [v0.10.0 download](https://github.com/askdkc/lispect/releases/tag/v0.10.0)
-below predates them. On an Apple silicon Mac with macOS 13 or later and
+On an Apple silicon Mac with macOS 13 or later and
 Apple Command Line Tools, run these commands from the repository root.
 
 ```sh
@@ -170,15 +168,15 @@ that fit signed 64-bit arithmetic can use the typed Lispect backend
 directly. Calls that may need larger integers keep the dynamic helpers.
 See the [comparison with SBCL, Emacs and typed Lispect](bench/dialects/README.md).
 
-## Quick start with v0.10.0
+## Quick start with v0.11.0
 
 The native release requires an Apple silicon Mac running macOS 13 or later.
 Download the binary and evaluate an expression.
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.10.0/lispect-0.10.0-macos-arm64.tar.gz
-tar -xzf lispect-0.10.0-macos-arm64.tar.gz
-cd lispect-0.10.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.11.0/lispect-0.11.0-macos-arm64.tar.gz
+tar -xzf lispect-0.11.0-macos-arm64.tar.gz
+cd lispect-0.11.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -236,12 +234,12 @@ A verified build now fails. Restore `(else x)` to pass again.
 
 Run `./lispect repl` to try expressions. The REPL can infer types for
 `(defun square (x) (* x x))`. Enter `(square 6)` to get `36`, then `:quit`
-to exit. The v0.10.0 release requires explicit signatures in files.
+to exit.
 
 ## Optional MLX support on Apple silicon
 
 Lispect can run tensor operations with MLX, load SafeTensors weights,
-crop and resize JPEG images, and read JSON. The v0.10.0 archive includes
+crop and resize JPEG images, and read JSON. The v0.11.0 archive includes
 the MLX build driver, runtime headers and [vision test](tests/vision.lisp).
 
 To build the example, install Clang, Z3, MLX (including its headers,

@@ -21,47 +21,62 @@
 (defun escaped ((b i64)) str
   (cond ((= b 110) "\n") ((= b 116) "\t") ((= b 114) "\r")
         ((= b 92) "\\") ((= b 34) "\"") (else (reject "string escape") "")))
+(defun text-end ((s str) (i i64)) i64
+  (if (>= i (bytes s)) i
+    (let ((b (byte-at s i)))
+      (if (or (= b 34) (= b 92)) i (text-end s (+ i 1))))))
 (defun read-text ((s str) (p node)) node
   (let* ((parts (node "")))
     (tick p)
     (while (not (= (current s p) 34))
       (demand (>= (current s p) 0) "unclosed text")
       (if (= (current s p) 92)
-        (progn (tick p) (push! parts (node (escaped (current s p)))))
-        (push! parts (node (slice s (number p) (+ (number p) 1)))))
-      (tick p))
+        (progn (tick p) (push! parts (node (escaped (current s p)))) (tick p))
+        (let* ((start (number p)) (end (text-end s (+ start 1))))
+          (push! parts (node (slice s start end)))
+          (set-tag! p (decimal end)))))
     (tick p) (pair "\"" (node (join parts "")))))
+; Keep the offset unboxed until the next delimiter.
+(defun word-end ((s str) (i i64)) i64
+  (if (>= i (bytes s)) i
+    (let ((ch (byte-at s i)))
+      (if (or (<= ch 32) (= ch 40) (= ch 41) (= ch 59) (= ch 34)
+              (= ch 39) (= ch 44) (= ch 96))
+        i (word-end s (+ i 1))))))
+(defun space-end ((s str) (i i64)) i64
+  (if (and (< i (bytes s)) (<= (byte-at s i) 32)) (space-end s (+ i 1)) i))
 (defun parse-list ((s str) (p node) (outer bool)) node
   (let* ((result-list (node "(")))
     (while (and (>= (current s p) 0) (not (= (current s p) 41)))
       (let* ((b (current s p)) (begin (number p)))
-        (cond ((<= b 32) (tick p))
+        (cond ((<= b 32) (set-tag! p (decimal (space-end s (+ begin 1)))))
               ((= b 59)
                (while (and (>= (current s p) 0) (not (= (current s p) 10))) (tick p)))
               ((= b 40) (tick p) (push! result-list (parse-list s p false)))
               ((= b 34) (push! result-list (read-text s p)))
               ((or (= b 39) (= b 44) (= b 96))
                (tick p)
+               (set-tag! result-list "prefix")
                (push! result-list (node (cond ((= b 39) "'") ((= b 44) ",") (else "@backquote")))))
               (else
-                (while (let* ((ch (current s p)))
-                  (and (> ch 32) (not (= ch 40)) (not (= ch 41)) (not (= ch 59)) (not (= ch 34)) (not (= ch 39)) (not (= ch 44)) (not (= ch 96))))
-                  (tick p))
+                (set-tag! p (decimal (word-end s (+ begin 1))))
                 (let* ((word (slice s begin (number p))))
                   (demand (not (= (byte-at word 0) 64)) "reserved name")
                   (push! result-list (node (lower word))))))))
     (if outer (demand (= (current s p) -1) "unexpected closing parenthesis")
       (progn (demand (= (current s p) 41) "unclosed form") (tick p)))
-    (let* ((out (node "(")) (prefixes (node "0")))
-      (fold (i 0 (size result-list)) (n 0)
-        (let* ((v (at result-list i)) (key (tag v)))
-          (if (or (= key "'") (= key ",") (= key "@backquote"))
-            (push! prefixes (node (cond ((= key "'") "quote") ((= key ",") "unquote") (else "quasiquote"))))
-            (progn
-              (push! out (fold (j 0 (pending-prefixes prefixes)) (item v)
-                (include-one (pair "(" (at prefixes (- (size prefixes) (+ j 1)))) item)))
-              (set-tag! prefixes (decimal (size prefixes))))) 0))
-      (demand (= (pending-prefixes prefixes) 0) "dangling prefix") out)))
+    (if (= (tag result-list) "prefix") (expand-prefixes result-list) result-list)))
+(defun expand-prefixes ((result-list node)) node
+  (let* ((out (node "(")) (prefixes (node "0")))
+    (fold (i 0 (size result-list)) (n 0)
+      (let* ((v (at result-list i)) (key (tag v)))
+        (if (or (= key "'") (= key ",") (= key "@backquote"))
+          (push! prefixes (node (cond ((= key "'") "quote") ((= key ",") "unquote") (else "quasiquote"))))
+          (progn
+            (push! out (fold (j 0 (pending-prefixes prefixes)) (item v)
+              (include-one (pair "(" (at prefixes (- (size prefixes) (+ j 1)))) item)))
+            (set-tag! prefixes (decimal (size prefixes))))) 0))
+    (demand (= (pending-prefixes prefixes) 0) "dangling prefix") out))
 (defun pending-prefixes ((xs node)) i64
   (- (size xs) (number xs)))
 (defun source ((s str)) node
@@ -252,7 +267,7 @@
       (surround "(fn (" (render-types (at x 1) false) (surround ") " (type-of (at x 2)) ")")))
     (tag x)))
 (defun typed ((v node) (expected str)) unit
-  (demand (= (ty v) expected) (surround "expected " expected (cat " at " (tag v)))))
+  (unless (= (ty v) expected) (reject (surround "expected " expected (cat " at " (tag v))))))
 
 ; A judgement consumes a prefix of target code. Its conclusion gives a
 ; typed location, with all previously live bindings unchanged.
@@ -280,8 +295,8 @@
 (defun consume ((k node) (instruction str)) unit
   (let* ((expected (if (> (size k) 3) (word-line instruction) instruction)))
   (let* ((code (at k 1)) (seen (part code (number code))))
-    (demand (= expected seen)
-      (cat (cat (tag code) " in body, expected ") (surround expected " got " seen)))
+    (unless (= expected seen)
+      (reject (cat (cat (tag code) " in body, expected ") (surround expected " got " seen))))
     (tick code))))
 (defun assign ((k node) (v node) (rhs str)) unit
   (consume k (surround (tag v) "=" (cat rhs ";"))))
@@ -429,7 +444,7 @@
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
 (defun derive-call ((k node) (x node) (tail node) (explicit bool)) node
   (let* ((binding (find-signature (book k) (part x 0))))
-    (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
+    (unless (> (size binding) 0) (reject (cat "unknown call " (part x 0))))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
            (arity (if prim (- (size sig) 3) (size (at sig 2))))
            (ret (if prim (part sig 2) (type-of (at sig 3)))) (args (node "")))
@@ -658,7 +673,7 @@
            (derive k "i64" (if (= (integer key) -9223372036854775808) "num(INT64_MIN)"
                               (surround "num(" (decimal (integer key)) ")"))))
           (else (let* ((binding (find-last (env k) key)))
-                  (demand (> (size binding) 0) (cat "unbound " key)) (at binding 0))))))
+                  (unless (> (size binding) 0) (reject (cat "unbound " key))) (at binding 0))))))
 
 ; All functions are checked under their signatures, including all recursive
 ; call sites. The entry derivation checks the top-level effect and unit return.

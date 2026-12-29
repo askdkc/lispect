@@ -14,7 +14,7 @@ done
 cp tests/cl-image/rename-and-delete.cl "$work/replace.cl"
 cp tests/cl-image/genesis-bigvec.cl "$work/check.cl"
 cp tests/cl-image/genesis-intern.cl "$work/intern-check.cl"
-awk '/^\(defun /{keep=($2 ~ /^(read-one|read-string|read-el-code|read-el-vector|read-many|skip|peek|delimiter|unescape|fail|scan|move|iv-num|cat3|pos|require|one|two|get|put|progn0|add|missing|found|lookup|each|head|group\?)$/)} keep' compiler/lispect.lisp > "$work/fields.lisp"
+awk '/^\(defun /{keep=($2 ~ /^(read-one|read-at|string-end|read-string|read-el-code|read-el-vector|read-many|skip|peek|delimiter|unescape|fail|scan|move|iv-num|cat3|pos|require|one|two|get|put|progn0|add|missing|found|lookup|lookup-before|each|head|group\?)$/)} keep' compiler/lispect.lisp > "$work/fields.lisp"
 awk '/^\(defun /{keep=($2=="cc-find")}keep' compiler/emacs-core.lisp >> "$work/fields.lisp"
 cat tests/sbcl-genesis-fields.lisp >> "$work/fields.lisp"
 "$lispect" run "$work/fields.lisp" "$tree/src/code/package.lisp" > "$work/slots.sexp"

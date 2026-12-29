@@ -1028,7 +1028,7 @@ sbcl-arm64-order:
 sbcl-arm64-receipts:
 	@set -eu; test -n "$(SBCL_ARM64_LOGS)"; \
 	work=$$(mktemp -d "$(abspath $(SBCL_WORK))/receipts.XXXXXXXX"); \
-	awk '/^\(defun /{keep=($$2 ~ /^(read-all|read-one|read-string|read-el-code|read-el-vector|read-many|fail|delimiter|unescape|skip|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|peek|progn0|add|missing|found|lookup|each|split-lines|demand|reject)$$/)} keep' $(SOURCE) > "$$work/receipts.lisp"; \
+	awk '/^\(defun /{keep=($$2 ~ /^(read-all|read-one|read-at|string-end|read-string|read-el-code|read-el-vector|read-many|fail|delimiter|unescape|skip|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|peek|progn0|add|missing|found|lookup|lookup-before|each|split-lines|demand|reject)$$/)} keep' $(SOURCE) > "$$work/receipts.lisp"; \
 	cat compiler/sbcl/arm64-receipts.lisp >> "$$work/receipts.lisp"; \
 	"$(ARM_OUT)/lispect" run "$$work/receipts.lisp" "$(SBCL_WORK)/arm64-stems.lisp-expr" $(SBCL_ARM64_LOGS) > "$$work/results.tsv"; \
 	mv "$$work/results.tsv" "$(SBCL_WORK)/arm64-receipts.tsv"
@@ -1278,7 +1278,7 @@ test-sbcl-cross-char test-sbcl-char-order: test-sbcl-%:
 	@set -eu; test -x "$(ARM_OUT)/lispect"; \
 	probe=$$(mktemp "$(ARM_OUT)/character.XXXXXXXX"); \
 	trap 'rm -f "$$probe"' EXIT; \
-	awk '/^\(defun / {keep=($$2 ~ /^(iv-num|one|two|add|get|pos|ci-type-error|ci-ok|ci-exit|ci-nil|ci-error|dt-max|dt-min|missing|found|lookup|ci-get|ci-put|ci-find|ci-table|ci-bucket|sp-hmix|sp-code-case|sp-equal-char-code|sp-two-char-equal|sp-char-range|sp-range|sp-field-at|sp-relation|sp-compare-codes|ci-null)$$/)} keep' \
+	awk '/^\(defun / {keep=($$2 ~ /^(iv-num|one|two|add|get|pos|ci-type-error|ci-ok|ci-exit|ci-nil|ci-error|dt-max|dt-min|missing|found|lookup|lookup-before|ci-get|ci-put|ci-find|ci-table|ci-bucket|sp-hmix|sp-code-case|sp-equal-char-code|sp-two-char-equal|sp-char-range|sp-range|sp-field-at|sp-relation|sp-compare-codes|ci-null)$$/)} keep' \
 	  $(SOURCE) compiler/cl-state.lisp compiler/sbcl/generated.lisp compiler/sbcl/characters.lisp > "$$probe"; \
 	cat $(DIALECT_RUNTIME) compiler/sbcl/cross-char.lisp tests/sbcl-$*.lisp >> "$$probe"; \
 	"$(ARM_OUT)/lispect" run "$$probe"

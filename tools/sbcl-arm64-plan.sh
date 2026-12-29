@@ -88,7 +88,7 @@ else
     git show e760595:Makefile > "$work/saved"
     awk '/^CL_IMAGE = /{live=1}/^CL_DRIVER =/{live=0}live{for(i=1;i<=NF;i++)if($i~/[.]lisp$/) print $i}' "$work/saved" > "$work/host"
 fi
-awk '/^\(defun /{keep=($2 ~ /^(read-all|read-one|read-string|read-el-code|read-el-vector|read-many|fail|delimiter|unescape|skip|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|peek|progn0|add|missing|found|lookup|each|head|group\?|repl-text|repl-source|repl-escape|name-index|named-lookup|name-bucket|split-lines|demand|reject)$/)} keep' "$source" > "$work/plan.lisp"
+awk '/^\(defun /{keep=($2 ~ /^(read-all|read-one|read-at|string-end|read-string|read-el-code|read-el-vector|read-many|fail|delimiter|unescape|skip|scan|move|iv-num|cat3|pos|begins|require|one|two|get|put|peek|progn0|add|missing|found|lookup|lookup-before|each|head|group\?|repl-text|repl-source|repl-escape|name-index|named-lookup|name-bucket|split-lines|demand|reject)$/)} keep' "$source" > "$work/plan.lisp"
 awk '/^\(defun /{keep=($2=="sc-units")} keep' compiler/sbcl/convert.lisp >> "$work/plan.lisp"
 cat compiler/sbcl/arm64-plan.lisp >> "$work/plan.lisp"
 "$lispect" run "$work/plan.lisp" "$stems" "$work/working" "$work/host" > "$work/plan.tsv"

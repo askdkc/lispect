@@ -42,8 +42,12 @@
 (defun missing () node (node ""))
 (defun found ((x node)) bool (not (= (tag x) "")))
 (defun lookup ((xs node) (key str)) node
-  (fold (i 0 (size xs)) (best (missing))
-    (if (= (get xs i) key) (at xs i) best)))
+  (lookup-before xs key (size xs)))
+; Bindings shadow earlier entries. Only a miss needs a sentinel.
+(defun lookup-before ((xs node) (key str) (end i64)) node
+  (if (= end 0) (missing)
+    (let ((entry (at xs (- end 1))))
+      (if (= (tag entry) key) entry (lookup-before xs key (- end 1))))))
 (defun copy ((xs node)) node
   (let* ((out (node (tag xs))))
     (each xs (lambda ((x node)) unit (push! out x)))
@@ -61,6 +65,9 @@
   (cond ((= b 110) "\n") ((= b 116) "\t") ((= b 114) "\r")
         ((= b 34) "\"") ((= b 92) "\\")
         (else (error "bad string escape") "")))
+(defun string-end ((s str) (i i64)) i64
+  (let ((b (peek s i)))
+    (if (or (< b 0) (= b 34) (= b 92)) i (string-end s (+ i 1)))))
 (defun read-string ((s str) (p node) (out node)) node
   (while (not (= (peek s (pos p)) 34))
     (let* ((i (pos p)) (b (peek s i)))
@@ -71,10 +78,9 @@
           (put out (if (and (> (size p) 0) (= (get p 0) "common-lisp"))
                      (slice s (+ i 1) (+ i 2)) (unescape (peek s (+ i 1)))))
           (move p (+ i 2)))
-        (progn
-          (while (let* ((c (peek s (pos p)))) (and (>= c 0) (not (= c 34)) (not (= c 92))))
-            (move p (+ 1 (pos p))))
-          (put out (slice s i (pos p)))))))
+        (let ((end (string-end s (+ i 1))))
+          (move p end)
+          (put out (slice s i end))))))
   (move p (+ 1 (pos p)))
   (one "\"" (node (join out ""))))
 (defun scan ((s str) (i i64) (comment bool)) i64
@@ -88,10 +94,10 @@
       (move p (+ 1 (pos p))))
     (pos p)))
 (defun skip ((s str) (i i64)) i64
-  (let* ((p (node (decimal i))))
-    (while (let* ((b (peek s (pos p)))) (and (>= b 0) (or (<= b 32) (= b 59))))
-      (move p (if (= (peek s (pos p)) 59) (scan s (pos p) true) (+ 1 (pos p)))))
-    (pos p)))
+  (let ((b (peek s i)))
+    (cond ((= b 59) (skip s (scan s i true)))
+          ((and (>= b 0) (<= b 32)) (skip s (+ i 1)))
+          (else i))))
 (defun read-el-code ((s str) (p node)) node
   (let* ((i (pos p)) (escape (= (peek s i) 92)) (j (if escape (+ i 1) i)) (b (peek s j))
          (n (cond ((< b 128) 1) ((< b 224) 2) ((< b 240) 3) (else 4))))
@@ -116,9 +122,11 @@
     (move p (+ (pos p) 1))
     (two "(" (node "vector-literal") items)))
 (defun read-one ((s str) (p node) (depth i64)) node
-  (let* ((i (skip s (pos p))) (b (peek s i)) (el (and (> (size p) 0) (= (get p 0) "elisp"))))
+  (read-at s p depth (skip s (pos p))))
+(defun read-at ((s str) (p node) (depth i64) (i i64)) node
+  (let* ((b (peek s i)) (el (and (> (size p) 0) (= (get p 0) "elisp"))))
     (require (< depth 128) "reader nesting exceeds 128")
-    (require (and (>= b 0) (not (= b 41))) (cat "expected expression at byte " (decimal i)))
+    (unless (and (>= b 0) (not (= b 41))) (error (cat "expected expression at byte " (decimal i))))
     (move p (+ i 1))
     (cond ((= b 40) (read-many s p (+ depth 1) (node "(")))
           ((= b 34) (read-string s p (node "")))
@@ -154,11 +162,11 @@
 (defun read-many ((s str) (p node) (depth i64) (out node)) node
   (move p (skip s (pos p)))
   (while (let* ((b (peek s (pos p)))) (and (>= b 0) (not (= b 41))))
-    (push! out (read-one s p depth))
+    (push! out (read-at s p depth (pos p)))
     (move p (skip s (pos p))))
   (if (= (peek s (pos p)) -1)
     (require (= depth 0) "E_INCOMPLETE: unclosed list")
-    (progn (require (> depth 0) (cat "unexpected ) at byte " (tag p)))
+    (progn (unless (> depth 0) (error (cat "unexpected ) at byte " (tag p))))
            (move p (+ (pos p) 1))))
   out)
 (defun read-all ((s str)) node
@@ -167,7 +175,7 @@
 (defun group? ((x node)) bool (= (tag x) "("))
 (defun head ((x node)) str (if (and (group? x) (> (size x) 0)) (get x 0) ""))
 (defun arity ((x node) (n i64)) unit
-  (require (= (size x) (+ n 1)) (cat "E_ARITY: wrong arity for " (head x))))
+  (unless (= (size x) (+ n 1)) (error (cat "E_ARITY: wrong arity for " (head x)))))
 
 ; Type syntax is retained as a tree so higher-order results stay typed.
 (defun scalar? ((s str)) bool
@@ -181,7 +189,7 @@
 (defun check-type ((t node)) unit (type-name t) (progn0))
 (defun expect ((v node) (ty node)) unit
   (let* ((actual (type-name (at v 0))) (wanted (type-name ty)))
-    (require (= actual wanted) (cat4 "E_TYPE: expected " wanted ", got " actual))))
+    (unless (= actual wanted) (error (cat4 "E_TYPE: expected " wanted ", got " actual)))))
 (defun symbol? ((s str)) bool
   (and (> (bytes s) 0) (not (integer? s))
        (not (or (= s "true") (= s "false") (= s "nil") (= s "result")))
@@ -190,7 +198,7 @@
           (and ok (or (and (>= c 97) (<= c 122)) (= c 95)
             (and (> i 0) (or (and (>= c 48) (<= c 57)) (= c 33) (= c 63)
               (= c 45) (= c 43) (= c 42) (= c 47) (= c 60) (= c 61) (= c 62)))))))))
-(defun name-ok ((s str)) unit (require (or (= (peek s 0) 64) (symbol? s)) (cat "invalid identifier " s)))
+(defun name-ok ((s str)) unit (unless (or (= (peek s 0) 64) (symbol? s)) (error (cat "invalid identifier " s))))
 (defun signature ((ps node) (ret node)) node
   (let* ((types (node "(")) (seen (node "")))
     (require (group? ps) "expected parameter list")
@@ -320,8 +328,8 @@
           ((integer? s) (arm-number f "i64" (integer s)))
           (else (let* ((binding (lookup (scope f) s)))
             (require (or (found binding) (symbol? s) (= (peek s 0) 64) (= s "result")) "E_SYNTAX: invalid literal")
-            (require (found binding) (cat "E_NAME: unbound variable " s))
-            (require (= (size binding) 1) (cat "E_BORROW: view cannot escape: " s))
+            (unless (found binding) (error (cat "E_NAME: unbound variable " s)))
+            (unless (= (size binding) 1) (error (cat "E_BORROW: view cannot escape: " s)))
             (oc-live f (at binding 0)) (oc-access f (at binding 0) false)
             (at binding 0))))))
 ; Clear temporary roots as soon as a discarded expression or lexical scope
@@ -626,7 +634,7 @@
       (progn0))))
 (defun call-args ((f node) (x node) (start i64) (types node) (prim bool)) node
   (let* ((vs (node "")))
-    (require (= (- (size x) start) (size types)) (cat "E_ARITY: wrong arity for " (head x)))
+    (unless (= (- (size x) start) (size types)) (error (cat "E_ARITY: wrong arity for " (head x))))
     (fold (i 0 (size types)) (dst (share vs))
       (let* ((a (at x (+ i start)))
              (v (cond ((and prim (= i 0) (or (node-writer? (head x)) (node-reader? (head x))))
@@ -702,7 +710,7 @@
 (defun ordinary ((f node) (x node) (explicit bool)) node
   (let* ((m (at f 0)) (op (head x)) (binding (named-lookup (at m 7) op)))
     (require (/= op "\"") "E_SYNTAX: expected operator")
-    (require (found binding) (cat "E_NAME: unknown function " op))
+    (unless (found binding) (error (cat "E_NAME: unknown function " op)))
     ; Check the resolved operation after macro expansion, including in
     ; unused functions, lambdas and unreachable branches.
     (when (and (= (tag (at m 0)) "safe") (= (size binding) 2)
@@ -2982,47 +2990,62 @@
 (defun escaped ((b i64)) str
   (cond ((= b 110) "\n") ((= b 116) "\t") ((= b 114) "\r")
         ((= b 92) "\\") ((= b 34) "\"") (else (reject "string escape") "")))
+(defun text-end ((s str) (i i64)) i64
+  (if (>= i (bytes s)) i
+    (let ((b (byte-at s i)))
+      (if (or (= b 34) (= b 92)) i (text-end s (+ i 1))))))
 (defun read-text ((s str) (p node)) node
   (let* ((parts (node "")))
     (tick p)
     (while (not (= (current s p) 34))
       (demand (>= (current s p) 0) "unclosed text")
       (if (= (current s p) 92)
-        (progn (tick p) (push! parts (node (escaped (current s p)))))
-        (push! parts (node (slice s (number p) (+ (number p) 1)))))
-      (tick p))
+        (progn (tick p) (push! parts (node (escaped (current s p)))) (tick p))
+        (let* ((start (number p)) (end (text-end s (+ start 1))))
+          (push! parts (node (slice s start end)))
+          (set-tag! p (decimal end)))))
     (tick p) (pair "\"" (node (join parts "")))))
+; Keep the offset unboxed until the next delimiter.
+(defun word-end ((s str) (i i64)) i64
+  (if (>= i (bytes s)) i
+    (let ((ch (byte-at s i)))
+      (if (or (<= ch 32) (= ch 40) (= ch 41) (= ch 59) (= ch 34)
+              (= ch 39) (= ch 44) (= ch 96))
+        i (word-end s (+ i 1))))))
+(defun space-end ((s str) (i i64)) i64
+  (if (and (< i (bytes s)) (<= (byte-at s i) 32)) (space-end s (+ i 1)) i))
 (defun parse-list ((s str) (p node) (outer bool)) node
   (let* ((result-list (node "(")))
     (while (and (>= (current s p) 0) (not (= (current s p) 41)))
       (let* ((b (current s p)) (begin (number p)))
-        (cond ((<= b 32) (tick p))
+        (cond ((<= b 32) (set-tag! p (decimal (space-end s (+ begin 1)))))
               ((= b 59)
                (while (and (>= (current s p) 0) (not (= (current s p) 10))) (tick p)))
               ((= b 40) (tick p) (push! result-list (parse-list s p false)))
               ((= b 34) (push! result-list (read-text s p)))
               ((or (= b 39) (= b 44) (= b 96))
                (tick p)
+               (set-tag! result-list "prefix")
                (push! result-list (node (cond ((= b 39) "'") ((= b 44) ",") (else "@backquote")))))
               (else
-                (while (let* ((ch (current s p)))
-                  (and (> ch 32) (not (= ch 40)) (not (= ch 41)) (not (= ch 59)) (not (= ch 34)) (not (= ch 39)) (not (= ch 44)) (not (= ch 96))))
-                  (tick p))
+                (set-tag! p (decimal (word-end s (+ begin 1))))
                 (let* ((word (slice s begin (number p))))
                   (demand (not (= (byte-at word 0) 64)) "reserved name")
                   (push! result-list (node (lower word))))))))
     (if outer (demand (= (current s p) -1) "unexpected closing parenthesis")
       (progn (demand (= (current s p) 41) "unclosed form") (tick p)))
-    (let* ((out (node "(")) (prefixes (node "0")))
-      (fold (i 0 (size result-list)) (n 0)
-        (let* ((v (at result-list i)) (key (tag v)))
-          (if (or (= key "'") (= key ",") (= key "@backquote"))
-            (push! prefixes (node (cond ((= key "'") "quote") ((= key ",") "unquote") (else "quasiquote"))))
-            (progn
-              (push! out (fold (j 0 (pending-prefixes prefixes)) (item v)
-                (include-one (pair "(" (at prefixes (- (size prefixes) (+ j 1)))) item)))
-              (set-tag! prefixes (decimal (size prefixes))))) 0))
-      (demand (= (pending-prefixes prefixes) 0) "dangling prefix") out)))
+    (if (= (tag result-list) "prefix") (expand-prefixes result-list) result-list)))
+(defun expand-prefixes ((result-list node)) node
+  (let* ((out (node "(")) (prefixes (node "0")))
+    (fold (i 0 (size result-list)) (n 0)
+      (let* ((v (at result-list i)) (key (tag v)))
+        (if (or (= key "'") (= key ",") (= key "@backquote"))
+          (push! prefixes (node (cond ((= key "'") "quote") ((= key ",") "unquote") (else "quasiquote"))))
+          (progn
+            (push! out (fold (j 0 (pending-prefixes prefixes)) (item v)
+              (include-one (pair "(" (at prefixes (- (size prefixes) (+ j 1)))) item)))
+            (set-tag! prefixes (decimal (size prefixes))))) 0))
+    (demand (= (pending-prefixes prefixes) 0) "dangling prefix") out))
 (defun pending-prefixes ((xs node)) i64
   (- (size xs) (number xs)))
 (defun source ((s str)) node
@@ -3213,7 +3236,7 @@
       (surround "(fn (" (render-types (at x 1) false) (surround ") " (type-of (at x 2)) ")")))
     (tag x)))
 (defun typed ((v node) (expected str)) unit
-  (demand (= (ty v) expected) (surround "expected " expected (cat " at " (tag v)))))
+  (unless (= (ty v) expected) (reject (surround "expected " expected (cat " at " (tag v))))))
 
 ; A judgement consumes a prefix of target code. Its conclusion gives a
 ; typed location, with all previously live bindings unchanged.
@@ -3241,8 +3264,8 @@
 (defun consume ((k node) (instruction str)) unit
   (let* ((expected (if (> (size k) 3) (word-line instruction) instruction)))
   (let* ((code (at k 1)) (seen (part code (number code))))
-    (demand (= expected seen)
-      (cat (cat (tag code) " in body, expected ") (surround expected " got " seen)))
+    (unless (= expected seen)
+      (reject (cat (cat (tag code) " in body, expected ") (surround expected " got " seen))))
     (tick code))))
 (defun assign ((k node) (v node) (rhs str)) unit
   (consume k (surround (tag v) "=" (cat rhs ";"))))
@@ -3390,7 +3413,7 @@
       (derive k "bool" (if (= (op-name x) "=") rhs (surround "p_not(" rhs ")"))))))
 (defun derive-call ((k node) (x node) (tail node) (explicit bool)) node
   (let* ((binding (find-signature (book k) (part x 0))))
-    (demand (> (size binding) 0) (cat "unknown call " (part x 0)))
+    (unless (> (size binding) 0) (reject (cat "unknown call " (part x 0))))
     (let* ((id (part binding 0)) (sig (at binding 1)) (prim (begins id "p_"))
            (arity (if prim (- (size sig) 3) (size (at sig 2))))
            (ret (if prim (part sig 2) (type-of (at sig 3)))) (args (node "")))
@@ -3619,7 +3642,7 @@
            (derive k "i64" (if (= (integer key) -9223372036854775808) "num(INT64_MIN)"
                               (surround "num(" (decimal (integer key)) ")"))))
           (else (let* ((binding (find-last (env k) key)))
-                  (demand (> (size binding) 0) (cat "unbound " key)) (at binding 0))))))
+                  (unless (> (size binding) 0) (reject (cat "unbound " key))) (at binding 0))))))
 
 ; All functions are checked under their signatures, including all recursive
 ; call sites. The entry derivation checks the top-level effect and unit return.
@@ -5141,7 +5164,7 @@
 (defun repl ((json bool)) unit
   (let* ((tty (= (console "tty" "") "yes")) (state (node "")) (done (node ""))
          (history (if tty (repl-history (console "load-history" "")) (node ""))))
-    (when tty (print "Lispect 0.10.0   :help for commands"))
+    (when tty (print "Lispect 0.11.0   :help for commands"))
     (while (not (found done))
       (let* ((s (if tty (repl-edit history (tag state) done) (repl-pipe done))) (cmd (repl-trim s)))
         (cond ((= cmd ":quit") (set-tag! done "yes"))
@@ -8374,6 +8397,6 @@
          (print "lispect build --shared [--batch LAYOUT] FILE -o LIB")
          (print "lispect optimize|emit-kernel|emit-proof FILE  |  --no-interval disables CPU specialization")
          (print "lispect eval FORMS  |  lispect --json verify FILE"))
-        ((or (= (arg 0) "--version") (= (arg 0) "-V")) (print "lispect 0.10.0"))
+        ((or (= (arg 0) "--version") (= (arg 0) "-V")) (print "lispect 0.11.0"))
         (else (command (if json 1 0))))))
 (main)
