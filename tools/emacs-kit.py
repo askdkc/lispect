@@ -285,7 +285,9 @@ def libraries(build, contents, native, jobs, env):
             grouped.setdefault(name, []).append((int(start), int(size), digest, sym, signature, form))
     sources = build / "libraries"
     sources.mkdir()
-    output = native / "lispect"
+    # Link outside the app bundle. Publish the complete directory only
+    # after every batch has finished successfully, before signing.
+    output = build / "library-units"
     output.mkdir()
     tasks, changes, manifest = [], [], []
     for name, records in sorted(grouped.items()):
@@ -323,6 +325,7 @@ def libraries(build, contents, native, jobs, env):
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         list(pool.map(compile_batch, range(0, len(tasks), 12)))
+    output.rename(native / "lispect")
     for target, data in changes:
         target.write_bytes(data)
     (build / "libraries.tsv").write_text("".join(manifest))

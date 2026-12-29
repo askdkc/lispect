@@ -53,3 +53,17 @@
 (with-temp-buffer
   (dotimes (n 5) (ethio-input-special-character (+ ?1 n)))
   (prin1 (string-to-list (buffer-string))) (terpri))
+
+;; These functions exercise expanded loops, non-local exits and late
+;; calls. Check both the matching and the exhausted iteration paths.
+(require 'ring)
+(let ((ring (make-ring 4)))
+  (when (fboundp 'lispect--fn)
+    (cl-assert (subr-native-elisp-p (symbol-function 'ring-member))))
+  (dolist (value '(nil a (a b) b a))
+    (ring-insert ring value)
+    (garbage-collect)
+    (dolist (needle '(nil a b (a b) x))
+      (prin1 (ring-member ring needle)) (terpri))))
+(dolist (case '(("a" "abc") ("ab" "aa-b") ("zz" "xy") ("あ" "いあ") ("ax" "abc/x")))
+  (prin1 (completion--flex-cost (car case) (cadr case) t)) (terpri))

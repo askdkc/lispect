@@ -6,12 +6,19 @@
 (defvar lispect--sites nil)
 
 (defun lispect--capture-lambda (old name macro args body rest)
-  (let ((lispect--candidate
+  (let ((lispect--normal-calls nil)
+        (lispect--candidate
          (and lexical-binding (not macro) (not rest)
               (not (bound-and-true-p no-native-compile))
               (consp body) (proper-list-p args)
               (list name args body))))
     (funcall old name macro args body rest)))
+
+(defun lispect--capture-call (form)
+  ;; Includes forward references and autoloads that the byte compiler
+  ;; actually emitted as calls after macro expansion and optimization.
+  (when (and lispect--candidate (symbolp (car-safe form)))
+    (push (bare-symbol (car form)) lispect--normal-calls)))
 
 (defun lispect--print-form (form)
   ;; Both prompts and string literals in ethio-util.el can contain
@@ -27,6 +34,7 @@
          (lispect--specials nil)
          (doc (and (cdr body) (stringp (car body)) (pop body)))
          (spec (when (eq (car-safe (car body)) 'interactive) (pop body))))
+    (setq body (lispect-normalize-body body args env))
     (when (and signature (lispect-name-p name)
                (equal (if (equal spec '(interactive)) '(interactive nil) spec)
                       (lispect-command-form signature))
@@ -70,6 +78,7 @@
     (with-temp-file (getenv "LISPECT_SITES")
       (dolist (row (nreverse lispect--sites)) (insert row)))))
 
+(advice-add 'byte-compile-normal-call :before #'lispect--capture-call)
 (advice-add 'byte-compile-file-form-defmumble :around #'lispect--capture-lambda)
 (advice-add 'byte-compile-output-file-form :around #'lispect--capture-output)
 (add-hook 'kill-emacs-hook #'lispect--write-sites)

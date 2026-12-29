@@ -78,3 +78,13 @@
     (list (length xs) saved)))
 (defun lp-empty-bindings (x)
   (let nil (setq x (1+ x)) (let* nil (list x (let nil)))))
+(defun lp-catch-flow (branch)
+  (let ((x 0) (tag (make-symbol "done")))
+    (list (catch (progn (setq x (1+ x)) tag)
+            (unwind-protect
+                (catch 'nested
+                  (garbage-collect)
+                  (setq x (1+ x))
+                  (if branch (throw tag (list x 'early)) (throw 'nested x)))
+              (setq x (+ x 40))))
+          x)))

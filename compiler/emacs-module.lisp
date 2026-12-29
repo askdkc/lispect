@@ -28,7 +28,8 @@
   (while (and (not (delimiter (peek s (pos p)))) (/= (peek s (pos p)) 93)
               (/= (peek s (pos p)) 91)) (em-advance p 1)))
 (defun em-read ((s str) (p node) (depth i64)) node
-  (require (< depth 128) "Emacs reader depth exceeded")
+  ; comp--type-check-optim-block reaches depth 142 after expansion.
+  (require (< depth 192) "Emacs reader depth exceeded")
   (let ((i (pos p)) (b (peek s (pos p))) (next (peek s (+ (pos p) 1))))
     (require (and (>= b 0) (/= b 41) (/= b 93)) (cat "unexpected delimiter at byte " (tag p)))
     (em-advance p 1)
@@ -85,9 +86,13 @@
     (push! f (node "")) (push! f (node "")) (put f "") (put f "return NIL;")
     (put f "") (push! f (node "")) (put f id) f))
 (defun em-line ((f node) (s str)) unit (put (at f 0) s))
+; Native frames use eight-byte values. Keep the temporary array at or
+; below 32 KiB, including the spare element emitted by en-function.
+(defun em-frame-full ((f node)) bool
+  (if (en-mode f) (>= (pos f) 4095) (> (pos f) 1024)))
 (defun em-slot ((f node)) str
   ; Parameter binding and generated helpers can allocate slots outside em-expr.
-  (if (> (pos f) 1024) (em-reject f "frame-size")
+  (if (em-frame-full f) (em-reject f "frame-size")
     (let ((v (cat3 "v[" (tag f) "]"))) (em-advance f 1) v)))
 (defun em-save ((f node) (s str)) str
   (let ((v (em-slot f))) (em-line f (cat4 v "=" s ";")) v))
@@ -334,7 +339,9 @@
     (let* ((id (cat4 (get f 8) "_" (tag f) "_l")) (child (em-frame id))
            (inner (node "")) (actuals (node "")))
       (fold (i 1 5) (j 0) (set-at! child i (at f i)) 0)
-      (when (en-mode f) (en-attach child (at f 9) (get f 10)))
+      (when (en-mode f)
+        (en-attach child (at f 9) (get f 10))
+        (set-at! child 12 (at f 12)))
       (set-tag! (at child 6) "cells")
       (fold (i 0 (size env)) (j 0)
         (let ((b (copy (at env i))))
@@ -393,7 +400,7 @@
   (let ((op (head x)) (n (size x)))
     (cond
       ((found (at f 4)) "NIL")
-      ((> (pos f) 1024) (em-reject f "frame-size"))
+      ((em-frame-full f) (em-reject f "frame-size"))
       ((not (group? x)) (em-atom f env (tag x)))
       ((= n 0) "NIL")
       ((= op "lambda") (em-lambda f env x))

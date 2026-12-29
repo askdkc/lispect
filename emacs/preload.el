@@ -5,6 +5,7 @@
 (defun lispect-definition (name fn)
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
         (lispect--specials nil)
+        (lispect--inline-getters t)
         (signature (lispect-signature fn))
         (doc (and (> (length fn) 4) (aref fn 4))))
     (when (and (lispect-name-p name) signature
@@ -13,6 +14,7 @@
                (lispect-arguments-p args env)
                (or (null doc) (and (stringp doc) (lispect-literal-p doc)))
                body (proper-list-p body)
+               (setq body (lispect-normalize-body body args env))
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
       (let ((source (symbol-file name 'defun)))

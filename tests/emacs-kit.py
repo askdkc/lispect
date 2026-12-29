@@ -112,6 +112,8 @@ def audit(kit, work, reference=None):
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
                   build / 'libraries.tsv', cwd=tmp, text=True).strip())
+        print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-expanded.el',
+                  cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',
                   cwd=tmp, text=True).strip())
         if reference:

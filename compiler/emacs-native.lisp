@@ -290,6 +290,8 @@ V comp_unit;
 (defun en-operations () str
   "
 #define FITS(z) ((z)>=-((Wide)1<<61)&&(z)<((Wide)1<<61))
+extern V internal_catch(V,V(*)(V),V);
+static V lp_catch_body(V closure){return FN(1,closure);}
 extern V internal_condition_case_n(V(*)(I,V*),I,V*,V,V(*)(V,I,V*));
 static inline V lp_inc(V a){return ISINT(a)&&a!=FIX(2305843009213693951L)?a+4:F1(1308,a);}
 static inline V lp_dec(V a){return ISINT(a)&&a!=FIX(-2305843009213693952L)?a-4:F1(1307,a);}
@@ -390,7 +392,11 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-protect ((f node) (env node) (x node)) str
   (let ((op (head x)))
     (cond ((en-single-handler x) (en-condition f env x))
-          ((or (= op "catch") (= op "condition-case")) (en-handled f env x))
+          ((= op "catch")
+           (let* ((tag-value (em-save f (em-expr f env (at x 1))))
+                  (closure (en-thunk f env x 2 "")))
+             (em-save f (cat4 "internal_catch(" tag-value ",lp_catch_body," (cat closure ")")))))
+          ((= op "condition-case") (en-handled f env x))
           (else
       (let ((tmp (= op "with-temp-buffer")) (current (= op "with-current-buffer"))
             (unwind (= op "unwind-protect")))
