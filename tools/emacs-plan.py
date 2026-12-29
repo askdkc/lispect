@@ -18,8 +18,8 @@ def save(path, text):
     Path(out.name).replace(path)
 
 
-def units(build):
-    """Read slot order from the capture manifests, not a directory glob."""
+def preload_units(build):
+    """Read the exact definitions present at the end of loadup."""
     rows = {}
     for i, row in enumerate((build / 'selected.sexp').read_text().splitlines()):
         match = re.match(r'^\(((?:\\.|[^\\\s])+) "([^"]+)" ', row)
@@ -30,6 +30,12 @@ def units(build):
         rows.setdefault(src, []).append((owner, name, row.endswith(' macro))')))
     if not rows:
         raise ValueError("No preloads in selection")
+    return rows
+
+
+def units(build):
+    """Read slot order from the capture manifests, not a directory glob."""
+    rows = preload_units(build)
     for line in (build / 'libraries.tsv').read_text().splitlines():
         owner, name, unit, slot, _, _, sig = line.split('\t')
         src = build / 'libraries' / f'lib-{int(unit)}.el'
@@ -112,6 +118,11 @@ def check(build, jobs, tool=TOOL):
 
 def compile_units(build, stage, jobs, env, tool=TOOL):
     """Compile only changed units. Nothing in stage is on the app's load path."""
+    # Deep signing rewrites ELNs. Never compare a published app against
+    # unsigned link hashes or overwrite a signed unit during a retry.
+    for folder in ("preloaded", "lispect"):
+        if not (stage / folder).resolve().is_relative_to(build.resolve()):
+            raise ValueError("ELN staging must stay inside the build directory")
     checks = check(build, jobs, tool)
     directory = build / "preflight"
     report = directory / "errors.tsv"

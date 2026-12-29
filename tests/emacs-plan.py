@@ -76,6 +76,12 @@ with tempfile.TemporaryDirectory() as tmp:
     expect_error(compile_all)
     assert "lib-1.inline.el" in report.read_text()
     (b / "hidden.el").rename(helper)
+    published = work / "Example.app/Contents/Frameworks/native-lisp"
+    published.mkdir(parents=True)
+    expect_error(lambda: plan["compile_units"](b, published, 2, os.environ))
+    (b / "redirect").symlink_to(published)
+    expect_error(lambda: plan["compile_units"](b, b / "redirect", 2, os.environ))
+    assert not list(published.iterdir())
     # Never attempt to resume a completed app.
     result = subprocess.run([root / "tools/lispect", "emacs", "retry", work], capture_output=True)
     assert result.returncode and b"No pending" in result.stderr

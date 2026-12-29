@@ -37,6 +37,9 @@
                                      ((eq (car-safe (car-safe (cdr-safe body))) 'macro)
                                       (if (not (eq (gethash key preloads) 'macro)) "macro"
                                         (remhash key preloads) "preloaded-macro"))
+                                     ((and (eq (car-safe body) 'quote)
+                                           (length= body 2) (symbolp (cadr body))) "alias")
+                                     ((symbolp body) "variable")
                                      (t "other"))))
                     (push (format "%s\t%s\t%S\n" kind file name) rows)))))
           (end-of-file nil)))))

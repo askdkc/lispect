@@ -5,6 +5,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from unittest.mock import patch
 
 root = Path(__file__).resolve().parent.parent
 kit = runpy.run_path(str(root / "tools/emacs-kit.py"))
@@ -19,9 +20,9 @@ with tempfile.TemporaryDirectory() as tmp:
     tree.mkdir()
     sites.mkdir()
     env = dict(os.environ, HOME=str(build), LISPECT_TREE=str(tree))
-    command = [emacs, "-Q", "--batch", "-L", tree, "--eval",
-               '(progn (setq native-comp-jit-compilation nil) (setenv "EMACSLOADPATH" (getenv "LISPECT_TREE")))',
-               "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile"]
+    startup = [emacs, "-Q", "--batch", "-L", tree, "--eval",
+               '(progn (setq native-comp-jit-compilation nil) (setenv "EMACSLOADPATH" (getenv "LISPECT_TREE")))']
+    command = [*startup, "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile"]
 
     def capture(label, name, source):
         path = tree / name
@@ -48,6 +49,34 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, records in rows.items():
         for row in records:
             kit["verified_site"]((tree / (name + "c")).read_bytes(), name, row)
+
+    # Simulate a parallel batch that saw an uncompiled dependency. Replay
+    # the missed consumer only, using the supplied Emacs as bootstrap.
+    (tree / "private-loaddefs.elc").rename(build / "private.elc")
+    (build / "selected.sexp").write_text("")
+    (sites / "a.tsv").write_text("")
+    partial = kit["capture_sites"](build)
+    retried = []
+
+    def bootstrap(boot, *args, cwd, env):
+        assert boot == build / "core/bootstrap-emacs"
+        if "batch-byte-compile" in args:
+            retried.append(args[-1])
+        # The fixture only contains the local libraries. Use the target
+        # application's standard load path for the byte compiler itself.
+        assert args[:2] == ("-Q", "--batch")
+        subprocess.run([*startup, *args[2:]], cwd=cwd, check=True,
+                       env=dict(os.environ, HOME=str(build), LISPECT_TREE=str(tree),
+                                **{k: v for k, v in env.items()
+                                   if k in ("LISPECT_SITES", "LISPECT_REPLAY")}))
+
+    complete = kit["complete_libraries"]
+    with patch.dict(complete.__globals__, run=bootstrap):
+        complete(build, partial, set())
+        complete(build, partial, set())
+    assert retried == [tree / "lp-user.el"]
+    assert kit["capture_sites"](build) == partial
+    assert partial["lp-user.el"][0][-1] == rows["lp-provider.el"][0][-1]
 
     # A provider can change with the same name and signature.
     saved = (sites / "z.tsv").read_bytes()

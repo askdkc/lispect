@@ -1,4 +1,5 @@
 """Export configured Lispect inputs and rebuild a Darwin Emacs without a C checkout."""
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import gzip
@@ -427,12 +428,82 @@ def inline_record(name, number, slot, raw):
     return f"{owner} ({number} {slot} ".encode() + raw.strip()[1:] + b"\n"
 
 
-def prepare_libraries(build, contents, stage):
+def complete_libraries(build, grouped, preloaded):
+    """Retry missing on-demand sites after all bytecode providers exist."""
+    tree = build / "lisp"
+    boot = build / "core/bootstrap-emacs"
+    env = dict(build_environment(build), EMACSLOADPATH=str(tree), LISPECT_TREE=str(tree))
+    report = build / "unconverted.tsv"
+    run(boot, "-Q", "--batch", "-l", ROOT / "tools/emacs-inventory.el", tree,
+        build / "selected.sexp", report, cwd=tree, env=env)
+    expected = defaultdict(Counter)
+    for line in report.read_text().splitlines():
+        kind, name, symbol = line.split("\t")
+        if kind in ("bytecode", "macro"):
+            expected[name][symbol, kind] += 1
+
+    def census(records):
+        return Counter((r[3], "macro" if r[4].endswith(" macro)") else "bytecode")
+                       for r in records)
+
+    for name, required in sorted(expected.items()):
+        missing = required - census(grouped.get(name, []))
+        if not missing:
+            continue
+        if name in preloaded:
+            raise ValueError(f"Missing preload captures for {name}: {list(missing)}")
+        # In the parallel pass, eval-when-compile can see a source
+        # closure instead of the final compiled provider. Keep both
+        # the old bytes and offsets until the new set is verified.
+        with tempfile.TemporaryDirectory(dir=build) as tmp:
+            work = Path(tmp)
+            (work / "sites").mkdir()
+            replay = work / "output.elc"
+            records = work / "sites/retry.tsv"
+            run(boot, "-Q", "--batch", "--eval",
+                "(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 "
+                "org--inhibit-version-check t byte-compile-dest-file-function "
+                '(lambda (_) (getenv "LISPECT_REPLAY")))',
+                "-l", ROOT / "emacs/library-capture.el", "-f", "batch-byte-compile",
+                tree / name, cwd=tree, env=dict(env, LISPECT_SITES=str(records),
+                                               LISPECT_REPLAY=str(replay)))
+            rows = capture_sites(work, providers=grouped, provider_tree=tree).get(name, [])
+            if census(rows) != required:
+                raise ValueError(f"Incomplete retry for {name}: {required - census(rows)}")
+            raw = replay.read_bytes()
+            for row in rows:
+                verified_site(raw, name, row)
+            batches = [path for path in (build / "sites").glob("*.tsv")
+                       if any(line.startswith(name + "\t") for line in path.read_text().split("\n"))]
+            if len(batches) > 1:
+                raise ValueError(f"Multiple capture batches for {name}")
+            batch = batches[0] if batches else build / "sites" / ("retry-" + hashlib.sha256(
+                name.encode()).hexdigest() + ".tsv")
+            kept = [line for line in batch.read_text().split("\n")
+                    if line and not line.startswith(name + "\t")] if batches else []
+            PLAN["save"](batch, "".join(line + "\n" for line in kept) + records.read_text())
+            replay.replace(tree / (name + "c"))
+            grouped[name] = rows
+            print(f"Recovered {sum(missing.values())} sites in {name}", flush=True)
+
+
+def prepare_libraries(build, stage):
     """Replace exactly the bytecode definitions recorded by the compiler."""
     preloaded = set((build / "preloaded.txt").read_text().splitlines())
     if "subr.el" not in preloaded:
         raise ValueError("missing preloaded library census")
-    grouped = {name: rows for name, rows in capture_sites(build).items() if name not in preloaded}
+    # A preloaded file can define a temporary macro or a function later
+    # replaced by a different file. Keep that site native on explicit
+    # reload without installing it over the final dumped binding.
+    selected = {(owner, symbol) for rows in PLAN["preload_units"](build).values()
+                for owner, symbol, _ in rows}
+    grouped = {}
+    for name, records in capture_sites(build).items():
+        if name in preloaded:
+            records = [row for row in records if (name, row[3]) not in selected]
+        if records:
+            grouped[name] = records
+    complete_libraries(build, grouped, preloaded)
     sources = build / "libraries"
     sources.mkdir()
     output = stage / "lispect"
@@ -445,8 +516,7 @@ def prepare_libraries(build, contents, stage):
     # library may span multiple ELNs, each registered at its own first use.
     limit = 100
     for name, records in sorted(grouped.items()):
-        target = contents / "Resources/lisp" / (name + "c")
-        original = target.read_bytes()
+        original = (build / "lisp" / (name + "c")).read_bytes()
         data = bytearray(original)
         inline_names = set(re.findall(
             rb"\[function-put ([^ ]+) [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])",
@@ -468,7 +538,7 @@ def prepare_libraries(build, contents, stage):
                 # the Emacs reader. Tiny bytecode bodies can need both bytes.
                 stub = f"\n(defalias'{sym}({loader} {number} {slot}))".encode()
                 if len(stub) > size:
-                    continue
+                    raise ValueError(f"Native loader does not fit {name} {sym} at {start}")
             if loader == "lispect--fn" and sym.encode() in inline_names:
                 # Preserve the byte optimizer's input as inert data. The
                 # runtime definition in the library is the native slot.
@@ -518,7 +588,7 @@ def dump(kit, dest, jobs):
     env = build_environment(build)
     byte_compile(kit, dest, jobs, env)
     version = prepare_preloads(build, env)
-    prepare_libraries(build, contents, build / "staged")
+    prepare_libraries(build, build / "staged")
     (build / "strict.pending").write_text(version)
     finish(dest, jobs)
 
@@ -544,7 +614,6 @@ def finish(dest, jobs):
     bin_dir = contents / "MacOS"
     frameworks = contents / "Frameworks"
     path = Path("native-lisp", version)
-    units = frameworks / path / "preloaded"
     stage = build / "staged"
     env = build_environment(build)
     if (bin_dir / "Emacs").exists() or (frameworks / path).exists():
@@ -567,6 +636,16 @@ def finish(dest, jobs):
     shutil.copy2(build / "core/emacs.pdmp", bin_dir / "libexec/Emacs.pdmp")
     shutil.copytree(build / "library-patches", lib, dirs_exist_ok=True)
     run("codesign", "--force", "--deep", "--sign", "-", app)
+    verify_bundle(dest, jobs, version)
+
+
+def verify_bundle(dest, jobs, version):
+    """Audit the signed bundle separately from the unsigned link cache."""
+    build = dest / "build"
+    app = dest / "Lispect.app"
+    bin_dir = app / "Contents/MacOS"
+    lib = app / "Contents/Resources/lisp"
+    units = app / "Contents/Frameworks/native-lisp" / version / "preloaded"
     run("codesign", "--verify", "--deep", "--strict", app)
     run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", units,
         build / "selected.sexp")

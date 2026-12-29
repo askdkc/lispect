@@ -1,4 +1,14 @@
 ;;; -*- lexical-binding: t; -*-
+;; Snapshot before expanding cl-assert or cl-loop. Loading cl-macs
+;; loads gv, which legitimately replaces some loaddefs functions.
+(defvar lispect-test--startup (make-hash-table :test #'eq))
+(with-temp-buffer
+  (insert-file-contents (cadr command-line-args-left))
+  (while (not (eobp))
+    (let ((name (car (read (current-buffer)))))
+      (puthash name (cons (symbol-function name) (symbol-file name 'defun))
+               lispect-test--startup))
+    (forward-line 1)))
 (require 'cl-lib)
 (load (expand-file-name "emacs-unit-path.el" (file-name-directory load-file-name)) nil t t)
 (let* ((units (file-name-as-directory (expand-file-name (pop command-line-args-left))))
@@ -10,7 +20,7 @@
     (insert-file-contents selection)
     (while (not (eobp))
       (let* ((row (read (current-buffer)))
-             (name (car row)) (binding (symbol-function name))
+             (name (car row)) (saved (gethash name lispect-test--startup)) (binding (car saved))
              (macro (eq (nth 3 (nth 2 row)) 'macro))
              (fn (if macro (cdr-safe binding) binding))
              (expected (expand-file-name (format "lispect-preload-%03d.eln" (/ count 100)) units)))
@@ -21,7 +31,7 @@
                      "%s loaded from %s, expected %s" name actual expected))
         (cl-assert (equal (append (lispect-test-signature fn) (when macro '(macro)))
                           (nth 2 row)))
-        (cl-assert (string-suffix-p (concat "/" (cadr row) "c") (symbol-file name 'defun)))
+        (cl-assert (string-suffix-p (concat "/" (cadr row) "c") (cdr saved)))
         (cl-incf count))
       (forward-line 1)))
   (princ (format "%d preloaded Lispect definitions verified\n" count))

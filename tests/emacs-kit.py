@@ -17,12 +17,16 @@ def run(*args, **kw):
 
 
 def audit_libraries(build, contents, sources):
-    preloaded = set((build / "preloaded.txt").read_text().splitlines())
+    selected = set()
+    for row in (build / "selected.sexp").read_text().splitlines():
+        symbol, source = row[1:].split(' "', 1)
+        selected.add((source.split('" ', 1)[0], symbol))
     units = {}
     edits = {}
     for row in (build / 'libraries.tsv').read_text().splitlines():
         name, symbol, unit, slot, start, size, signature = row.split('\t')
-        assert name in sources and name not in preloaded
+        assert name in sources
+        assert (name, symbol) not in selected
         assert units.setdefault(unit, name) == name
         macro = signature.endswith(" macro)")
         edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot, macro))
@@ -169,6 +173,9 @@ def audit(kit, work, reference=None):
         assert counts['preloaded-macro'] == sum(row.endswith(' macro))') for row in selected)
         assert counts['preloaded'] + counts['preloaded-macro'] + counts['dump-only'] == len(selected)
         print("Top-level definitions", dict(counts))
+        # All direct function and macro bodies in this kit must resolve
+        # to native slots. Aliases and variable references have no body.
+        assert not (counts['bytecode'] or counts['macro'] or counts['other']), counts
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
                   build / 'libraries.tsv', cwd=tmp, text=True).strip())
