@@ -235,6 +235,22 @@
                           (if (< width 0) (<= offset extent) (and (< offset extent) (<= width (- extent offset))))))
                      "unit: memory access outside allocation")))
         (eu-event address block "use")))))
+(defun eu-free-call ((fn str)) bool
+  (or (= fn "@free") (= fn "@xfree") (= fn "@rpl_free")))
+; Index in the invoke node of the byte count, not the character count.
+; Signatures are those of the Darwin Emacs and gnulib translation units.
+(defun eu-byte-count ((fn str)) i64
+  (cond
+    ((or (= fn "@make_string") (= fn "@make_unibyte_string")
+         (= fn "@bzero") (= fn "@explicit_bzero")) 7)
+    ((or (= fn "@make_multibyte_string") (= fn "@make_string_from_bytes")
+         (= fn "@memchr") (= fn "@memrchr") (= fn "@memset")
+         (= fn "@memcmp") (= fn "@bcmp") (= fn "@memcpy") (= fn "@memmove")
+         (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.") (begins fn "@llvm.memset.")) 8)
+    (else 0)))
+(defun eu-two-ranges ((fn str)) bool
+  (or (= fn "@memcmp") (= fn "@bcmp") (= fn "@memcpy") (= fn "@memmove")
+      (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.")))
 (defun eu-call-memory ((slots node) (block i64) (x node)) unit
   (let ((fn (eu-callee x)))
     (cond
@@ -249,16 +265,19 @@
                (if (< (pos extent) 0) (move extent (integer n))
                  (require (<= (integer n) (pos extent)) "unit: lifetime exceeds allocation"))))
            (eu-event a block (if (= fn "@llvm.lifetime.start.p0") "start" "end")))))
-      ((or (= fn "@xfree") (= fn "@free"))
+      ((eu-free-call fn)
        (let ((a (eu-address slots (at (at x 6) 2))))
          (when (found a)
            (require (/= (tag (at a 0)) "stack") "unit: free of stack allocation")
            (require (or (= (get a 1) "?") (= (get a 1) "0")) "unit: free of interior address")
            (eu-event a block "free"))))
-      ((or (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.") (begins fn "@llvm.memset."))
-       (let* ((n (eu-literal (at (at x 8) 2))) (w (if (= n "?") -1 (integer n))))
+      ((> (eu-byte-count fn) 0)
+       (require (and (> (size x) (eu-byte-count fn)) (= (head (at x 6)) "ptr")
+                     (or (not (eu-two-ranges fn)) (= (head (at x 7)) "ptr")))
+                "unit: invalid byte range arguments")
+       (let* ((n (eu-literal (at (at x (eu-byte-count fn)) 2))) (w (if (= n "?") -1 (integer n))))
          (eu-access slots block (at (at x 6) 2) w)
-         (unless (begins fn "@llvm.memset.") (eu-access slots block (at (at x 7) 2) w))))
+         (when (eu-two-ranges fn) (eu-access slots block (at (at x 7) 2) w))))
       (else (progn0)))))
 ; Walk both possible lifetime states independently through joins and
 ; back edges. A later allocation or lifetime.start begins a new lifetime.
@@ -425,6 +444,121 @@
           (let ((a (eu-loop-address f slots joins defs i)))
             (when (found a) (set-at! slots i a) (set-tag! changed "yes"))))) 0))
   (progn0))
+; A spill is an eight-byte store of a tracked pointer or its intact
+; integer representation. Address the cell by allocation and byte offset,
+; not by spelling: distinct GEPs can refer to the same slot.
+(defun eu-cell-key ((a node)) str (cat3 (tag a) ":" (get a 1)))
+(defun eu-cell-known ((a node)) bool
+  (and (found a) (/= (get a 1) "?") (/= (get (at a 0) 2) "merged")))
+
+; Keep a fact only when the write provably misses its entire eight bytes.
+; A lifetime transition kills every stored value in the affected object.
+(defun eu-clobber ((facts node) (dest node) (width i64)) node
+  (let ((keep (node "")))
+    (when (and (found dest) (/= (get (at dest 0) 2) "merged"))
+      (each facts (lambda ((fact node)) unit
+        (let* ((cell (at fact 0)) (start (pos (at cell 1))))
+          (when (or (/= (tag cell) (tag dest))
+                    (and (> width 0) (/= (get dest 1) "?")
+                         (let ((offset (pos (at dest 1))))
+                           (or (>= offset (+ start 8))
+                               (and (<= offset start) (<= width (- start offset)))))))
+            (push! keep fact))))))
+    keep))
+
+(defun eu-spill-write ((slots node) (facts node) (s node)) node
+  (let* ((cell (eu-address slots (at s 4))) (ty (eu-ty (at s 2)))
+         (value (eu-address slots (at s 3))) (keep (eu-clobber facts cell (eu-width ty))))
+    (when (and (or (= ty "ptr") (= ty "i64")) (found value) (eu-cell-known cell))
+      (push! keep (two (eu-cell-key cell) cell value)))
+    keep))
+
+; Move only complete eight-byte fields. Read facts from the snapshot
+; before invalidating the destination, including overlapping memmove.
+(defun eu-spill-copy ((slots node) (facts node) (x node)) node
+  (let* ((len (eu-literal (at (at x 8) 2)))
+         (count (if (or (= len "?") (> (bytes len) 9)) -1 (integer len)))
+         (dest (eu-address slots (at (at x 6) 2))))
+    (cond
+      ((or (/= (size x) 10) (/= (get (at x 9) 2) "\"")
+           (/= (eu-text (at (at x 9) 2)) "false")) (node ""))
+      ((= count 0) facts)
+      (else
+        (let ((keep (eu-clobber facts dest count)))
+          (when (and (>= count 8) (eu-cell-known dest) (eu-two-ranges (eu-callee x)))
+            (let ((src (eu-address slots (at (at x 7) 2))))
+              (when (eu-cell-known src)
+                (each facts (lambda ((fact node)) unit
+                  (let* ((cell (at fact 0)) (delta (- (pos (at cell 1)) (pos (at src 1)))))
+                    (when (and (= (tag cell) (tag src)) (>= delta 0) (<= delta (- count 8)))
+                      (let* ((offset (iv-num (+ (pos (at dest 1)) delta)))
+                             (new (two (tag dest) (at dest 0) offset)))
+                        (push! keep (two (eu-cell-key new) new (at fact 1)))))))))))
+          keep)))))
+
+(defun eu-spill-call ((slots node) (facts node) (x node)) node
+  (let ((fn (eu-callee x)))
+    (cond
+      ((= (size facts) 0) facts)
+      ((or (= fn "@llvm.memcpy.p0.p0.i64") (= fn "@llvm.memmove.p0.p0.i64")
+           (= fn "@llvm.memset.p0.i64"))
+       (eu-spill-copy slots facts x))
+      ((or (= fn "@llvm.lifetime.start.p0") (= fn "@llvm.lifetime.end.p0"))
+       (eu-clobber facts (eu-address slots (at (at x 7) 2)) -1))
+      ((eu-free-call fn)
+       ; free cannot modify stack cells. Their payload may now be dead,
+       ; so retain its owner to diagnose subsequent uses.
+       (let ((keep (node "")))
+         (each facts (lambda ((fact node)) unit
+           (when (= (tag (at (at fact 0) 0)) "stack") (push! keep fact))))
+         keep))
+      ; Unknown callees may change output arguments, including pointers
+      ; to buffers which have just been resized.
+      (else (node "")))))
+
+; Facts at a join must agree on all predecessor paths. An unseen edge
+; (in particular a loop back edge) supplies no evidence.
+(defun eu-spill-entry ((incoming node) (states node)) node
+  (let ((out (node "")))
+    (when (and (> (size incoming) 0) (< (pos (at incoming 0)) (size states)))
+      (each (at states (pos (at incoming 0))) (lambda ((fact node)) unit
+        (when (fold (i 1 (size incoming)) (ok true)
+                (let ((p (pos (at incoming i))))
+                  (and ok (< p (size states))
+                       (let ((other (lookup (at states p) (tag fact))))
+                         (and (found other) (same-node? (at fact 1) (at other 1)))))))
+          (push! out fact)))))
+    out))
+
+(defun eu-reloads ((f node) (graph node) (slots node) (changed node)) unit
+  (let ((preds (node "")) (states (node "")))
+    (each graph (lambda ((edges node)) unit (push! preds (node ""))))
+    (fold (i 0 (size graph)) (k 0)
+      (each (at graph i) (lambda ((edge node)) unit (push! (at preds (pos edge)) (iv-num i)))) 0)
+    (fold (i 0 (size graph)) (k 0)
+      (let ((b (at f (+ i 5))))
+        (push! states
+          (fold (j 3 (size b)) (facts (eu-spill-entry (at preds i) states))
+            (let* ((raw (at b j)) (s (if (= (head raw) "try") (at raw 1) raw))
+                   (op (head s)) (x (if (= op "bind") (at s 2) (if (= op "do") (at s 1) (missing)))))
+              (cond
+                ((= op "write")
+                 (if (= (eu-text (at s 1)) "") (eu-spill-write slots facts s) (node "")))
+                ((= (head x) "invoke") (eu-spill-call slots facts x))
+                ((or (= (head x) "next-argument")
+                     (and (= (head x) "read") (/= (eu-text (at x 1)) ""))) (node ""))
+                (else
+                  (when (and (> (size facts) 0) (= (head x) "read")
+                             (eu-address-width f (at s 1)) (not (found (at slots (pos (at s 1))))))
+                    (let ((cell (eu-address slots (at x 2))))
+                      (when (eu-cell-known cell)
+                        (let ((fact (lookup facts (eu-cell-key cell))))
+                          (when (found fact)
+                            (set-at! slots (pos (at s 1)) (at fact 1))
+                            (set-tag! changed "yes"))))))
+                  facts))))) 0))
+    (progn0)))
+
 (defun eu-memory ((f node)) node
   (let ((slots (node "")) (owners (node "")) (joins (node "")) (graph (node "")) (pending (node "")))
     (each (at f 4) (lambda ((s node)) unit (push! slots (missing)) (push! joins (node ""))))
@@ -458,7 +592,8 @@
                   (when (found derived)
                     (set-at! slots id derived)
                     (set-tag! changed "yes")))))))
-          (unless (found changed) (eu-loops f slots joins pending changed)))))
+          (unless (found changed) (eu-loops f slots joins pending changed))
+          (unless (found changed) (eu-reloads f graph slots changed)))))
     (fold (i 5 (size f)) (k 0)
       (let ((b (at f i)) (block (- i 5)))
         (each (at b 2) (lambda ((id node)) unit
@@ -591,13 +726,12 @@ entry:
           ((= (head x) "read")
            (let ((w (eu-width (eu-ty (at (eu-slot f (at s 1)) 0)))))
              (when (> w 0) (eu-span f slots (at x 2) (decimal w) guards))))
-          ((or (= fn "@llvm.memcpy.p0.p0.i64") (= fn "@llvm.memmove.p0.p0.i64")
-               (= fn "@llvm.memset.p0.i64"))
-           (let ((width (eu-size-arg f x 8)))
+          ((> (eu-byte-count fn) 0)
+           (let ((width (eu-size-arg f x (eu-byte-count fn))))
              (eu-span f slots (at (at x 6) 2) width guards)
-             (unless (= fn "@llvm.memset.p0.i64")
+             (when (eu-two-ranges fn)
                (eu-span f slots (at (at x 7) 2) width guards))))
-          ((or (= fn "@free") (= fn "@xfree"))
+          ((eu-free-call fn)
            (let ((arg0 (at x 6)))
              (eu-span f slots (at arg0 2)
                (if (repl-contains (eu-text (at arg0 1)) "nonnull ") "free" "drop") guards)))

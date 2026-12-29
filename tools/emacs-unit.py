@@ -468,6 +468,18 @@ def access_bytes(ty):
     return int(array[1]) * access_bytes(array[2])
 
 
+# (byte count argument, number of leading address operands), indexed
+# independently of the Lispect call classifier.
+BYTE_RANGES = {
+    **dict.fromkeys(("make_string", "make_unibyte_string", "bzero", "explicit_bzero"), (1, 1)),
+    **dict.fromkeys(("make_multibyte_string", "make_string_from_bytes", "memchr", "memrchr",
+                    "memset", "llvm.memset.p0.i64"), (2, 1)),
+    **dict.fromkeys(("memcmp", "bcmp", "memcpy", "memmove", "llvm.memcpy.p0.p0.i64",
+                    "llvm.memmove.p0.p0.i64"), (2, 2)),
+}
+RELEASES = {"free", "xfree", "rpl_free"}
+
+
 def verify_accesses(generated):
     """Match guards to the address and width of the following memory operation."""
     pending = []
@@ -488,16 +500,18 @@ def verify_accesses(generated):
             fields = list(args(code))
             expected = [(fields[1], 'i64 ' + str(access_bytes(access[1])))]
         else:
-            call = re.search(r'@(x?free|llvm\.mem(?:cpy|move|set)\.p0(?:\.p0)?\.i64)\((.*)\)', code)
-            if not call:
+            call = re.search(r'@([a-z0-9_.]+)\((.*)\)', code)
+            if not call or (call[1] not in BYTE_RANGES and call[1] not in RELEASES):
                 raise ValueError(f'guard before unrelated operation {code}')
             fields = list(args(call[2]))
-            if call[1] in ('free', 'xfree'):
+            if call[1] in RELEASES:
                 width = 'i64 1' if 'nonnull ' in fields[0] else 'drop'
                 n = 1
             else:
-                width = 'i64 ' + fields[2].rsplit(' ', 1)[-1]
-                n = 1 if call[1].startswith('llvm.memset.') else 2
+                index, n = BYTE_RANGES[call[1]]
+                if len(fields) <= index or not fields[index].startswith("i64 "):
+                    raise ValueError(f'invalid guarded byte count in {code}')
+                width = 'i64 ' + fields[index].rsplit(' ', 1)[-1]
             expected = [('ptr ' + re.sub(rf'^ptr {ATTR}', '', field), width) for field in fields[:n]]
         # A copy may have only one tracked side. With two checks the
         # destination must come first, even if the pointers may alias.

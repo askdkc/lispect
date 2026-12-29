@@ -225,9 +225,112 @@ memory(two_stacks + "  ret ptr %q\n", "returning stack address")
 memory(two_stacks + release.replace("%p", "%q") + done, "free of stack allocation")
 print("Allocation bounds, address escape, branch and loop lifetimes passed")
 
+# Reloading a pointer from memory must retain the allocation's identity.
+# Exercise both reciprocal uses: freeing the reload invalidates the source,
+# and freeing the source invalidates the reload.
+cell = "  %cell = alloca [2 x ptr], align 8\n"
+save = "  store ptr %p, ptr %cell, align 8\n"
+load = "  %q = load ptr, ptr %cell, align 8\n"
+spill = cell + save
+memory(stack + spill + load + "  ret ptr %q\n", "returning stack address")
+memory(heap + spill + release + load + read + done, dead)
+memory(heap + spill + load + release.replace("%p", "%q") + release + done, dead)
+memory(stack + start + spill + end + load + store + done, dead)
+memory(stack + spill + load + "  call void @rpl_free(ptr %q)\n" + done, "free of stack allocation")
+memory(heap + offset + cell + save.replace("%p,", "%q,") + load.replace("%q", "%r") +
+       "  call void @rpl_free(ptr %r)\n" + done, "free of interior address")
+memory(stack + cell + """  %bits = ptrtoint ptr %p to i64
+  store i64 %bits, ptr %cell, align 8
+  %copy = load i64, ptr %cell, align 8
+  %q = inttoptr i64 %copy to ptr
+  ret ptr %q
+""", "returning stack address")
+# Recompute an equivalent GEP and preserve independent field writes.
+field = "  %field = getelementptr i8, ptr %cell, i64 8\n"
+save_next = cell + field + save.replace("%cell", "%field")
+load_next = field.replace("%field", "%again") + load.replace("%cell", "%again")
+memory(heap + save_next + "  store i64 1, ptr %cell, align 8\n" + release + load_next + read + done, dead)
+# Unknown and overlapping writes, opaque callees, lifetime reuse, and
+# volatile accesses must invalidate a previously saved value.
+for clobber in [
+    "  %byte = getelementptr i8, ptr %cell, i64 7\n  store i8 0, ptr %byte, align 1\n",
+    "  %idx = zext i1 %flag to i64\n  %byte = getelementptr i8, ptr %cell, i64 %idx\n"
+    "  store i8 0, ptr %byte, align 1\n",
+    "  call void @resize(ptr %cell)\n",
+    "  call void @llvm.memset.p0.i64(ptr %cell, i8 0, i64 8, i1 false)\n",
+    "  store volatile ptr null, ptr %cell, align 8\n",
+]:
+    memory(heap + spill + clobber + release + load + read + done)
+memory(heap + spill + release + load.replace("load ptr", "load volatile ptr") + read + done)
+memory(heap + cell + start.replace("%p", "%cell") + save + end.replace("%p", "%cell") +
+       start.replace("%p", "%cell") + release + load + read + done)
+# Join only identical stores on all incoming paths; never take the first
+# path when the other path overwrites the cell.
+branches = """  br i1 %flag, label %left, label %right
+left:
+  br label %join
+right:
+  br label %join
+join:
+"""
+memory(heap + spill + branches + release + load + read + done, dead)
+memory(heap + spill + branches.replace("right:\n", "right:\n  store ptr null, ptr %cell, align 8\n") +
+       release + load + read + done)
+memory(heap + spill + branches.replace("left:\n", "left:\n" + release) + load + read + done, dead)
+memory(stack + spill + """  br label %loop
+loop:
+  %q = load ptr, ptr %cell, align 8
+  store ptr null, ptr %cell, align 8
+  br i1 %flag, label %loop, label %out
+out:
+  ret ptr %q
+""")
+# Copy complete fields, including an overlapping move. A partial copy
+# cannot preserve an old destination or justify a new pointer.
+other_cell = "  %dest = alloca [2 x ptr], align 8\n"
+transfer = "  call void @llvm.memcpy.p0.p0.i64(ptr %dest, ptr %cell, i64 16, i1 false)\n"
+copied = load_next.replace("%cell", "%dest")
+memory(heap + save_next + other_cell + transfer + release + copied + read + done, dead)
+memory(stack + save_next + other_cell + transfer + copied + "  ret ptr %q\n", "returning stack address")
+for change in [transfer.replace("16", "15"), transfer.replace("false", "true")]:
+    memory(heap + save_next + other_cell + change + release + copied + read + done)
+memory(heap + spill + other_cell + transfer.replace("16", "7").replace("%dest, ptr %cell", "%cell, ptr %dest")
+       + release + load + read + done)
+memory(heap + spill + field +
+       "  call void @llvm.memmove.p0.p0.i64(ptr %field, ptr %cell, i64 8, i1 false)\n" +
+       release + load_next + read + done, dead)
+overlap = """  %slots = alloca [3 x ptr], align 8
+  %mid = getelementptr i8, ptr %slots, i64 8
+  store ptr %p, ptr %mid, align 8
+  call void @llvm.memmove.p0.p0.i64(ptr %mid, ptr %slots, i64 16, i1 false)
+  %last = getelementptr i8, ptr %slots, i64 16
+  %q = load ptr, ptr %last, align 8
+"""
+memory(heap + overlap + release + read + done, dead)
+memory(heap + spill + field +
+       "  call void @llvm.memset.p0.i64(ptr %field, i8 0, i64 8, i1 false)\n" +
+       release + load + read + done, dead)
+# Host byte counts must be checked even if the pointer crossed memory.
+for call in [
+        "ptr @make_string(ptr %q, i64 17)",
+        "ptr @make_unibyte_string(ptr %q, i64 17)",
+        "ptr @make_multibyte_string(ptr %q, i64 2, i64 17)",
+        "ptr @make_string_from_bytes(ptr %q, i64 2, i64 17)",
+        "ptr @memchr(ptr %q, i32 0, i64 17)",
+        "i32 @memcmp(ptr %q, ptr %cell, i64 17)",
+        "i32 @bcmp(ptr %cell, ptr %q, i64 17)"]:
+    memory(stack + spill + load + f"  %result = call {call}\n" + done, bounds)
+memory(heap + spill + release + load +
+       "  %result = call ptr @make_string(ptr %q, i64 1)\n" + done, dead)
+memory(stack + spill + load + "  %result = call ptr @make_multibyte_string(ptr %q, i64 17, i64 8)\n" + done)
+print("Spilled pointer bounds, ownership, clobbers and branch joins passed")
+
 guarded = """source_filename = "bounds.c"
 declare ptr @malloc(i64)
 declare void @free(ptr)
+declare void @rpl_free(ptr)
+declare ptr @make_multibyte_string(ptr, i64, i64)
+declare i32 @memcmp(ptr, ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
 declare ptr @calloc(i64, i64)
 define void @either(i64 %k, i64 %n, i64 %i, i64 %drop) {
@@ -302,6 +405,40 @@ entry:
   call void @free(ptr %p)
   ret void
 }
+define void @reloaded(i64 %n, i64 %i, i64 %bytes) {
+entry:
+  %slot = alloca ptr, align 8
+  %p = call ptr @malloc(i64 %n)
+  %q = getelementptr inbounds i8, ptr %p, i64 %i
+  store ptr %q, ptr %slot, align 8
+  br label %next
+next:
+  %data = load ptr, ptr %slot, align 8
+  %value = call ptr @make_multibyte_string(ptr %data, i64 1, i64 %bytes)
+  call void @free(ptr %p)
+  ret void
+}
+define void @compare(i64 %i, i64 %j, i64 %n) {
+entry:
+  %a = alloca [8 x i8], align 1
+  %b = alloca [12 x i8], align 1
+  store [8 x i8] zeroinitializer, ptr %a, align 1
+  store [12 x i8] zeroinitializer, ptr %b, align 1
+  %left = getelementptr inbounds i8, ptr %a, i64 %i
+  %right = getelementptr inbounds i8, ptr %b, i64 %j
+  %v = call i32 @memcmp(ptr %left, ptr %right, i64 %n)
+  ret void
+}
+define void @reloaded_drop(i64 %i) {
+entry:
+  %slot = alloca ptr, align 8
+  %p = call ptr @malloc(i64 32)
+  %q = getelementptr inbounds i8, ptr %p, i64 %i
+  store ptr %q, ptr %slot, align 8
+  %loaded = load ptr, ptr %slot, align 8
+  call void @rpl_free(ptr %loaded)
+  ret void
+}
 define void @drop(i64 %i) {
 entry:
   %p = call ptr @malloc(i64 32)
@@ -317,13 +454,17 @@ with tempfile.TemporaryDirectory() as tmp:
     driver["translate"](str(compiler), ir)
     native = root / "guards.native.ll"
     code = native.read_text()
-    assert code.count("call void @__lispect_span(") == 9
+    assert code.count("call void @__lispect_span(") == 12
+    assert "call void @__lispect_span(ptr %p, ptr %data, i64 %n, i64 1, i64 %bytes)" in code
+    assert "call void @__lispect_drop(ptr %p, ptr %loaded, i64 1)" in code
     assert "call void @__lispect_span(ptr %base, ptr %p, i64 %n, i64 1, i64 1)" in code
-    assert code.count("call void @__lispect_drop(") == 2
+    assert code.count("call void @__lispect_drop(") == 3
     assert code.count(" = phi i64 ") == 4
     assert code.count(" = select i1 %flag, i64 ") == 3
     assert "getelementptr inbounds" not in code
-    for changed in [code.replace("phi i64 [ 4, %local ]", "phi i64 [ 4, %dynamic ]", 1),
+    for changed in [code.replace("i64 1, i64 %bytes)", "i64 1, i64 1)", 1),
+                    code.replace("ptr %b, ptr %right", "ptr %b, ptr %left", 1),
+                    code.replace("phi i64 [ 4, %local ]", "phi i64 [ 4, %dynamic ]", 1),
                     code.replace("select i1 %flag, i64", "select i1 %other, i64", 1),
                     code.replace("icmp ule", "icmp uge", 1),
                     code.replace("ptr %q, i64 8, i64 1", "ptr %q, i32 8, i64 1", 1),
@@ -351,6 +492,9 @@ entry:
 #include <signal.h>
 extern unsigned char checked(long);
 extern void null_drop(void);
+extern void reloaded(long, long, long), compare(long, long, long), reloaded_drop(long);
+void *make_multibyte_string(void *p, long chars, long bytes) { return p; }
+void rpl_free(void *p) { free(p); }
 extern void walk(long, long, long);
 extern void either(long, long, long, long), choice(long, long);
 extern void copy_bytes(long, long), heap_bytes(long, long), drop(long);
@@ -359,7 +503,8 @@ int main(int argc, char **argv) {
   signal(SIGTRAP, trapped);
   signal(SIGILL, trapped);
   switch (atoi(argv[1])) {
-  case 0: null_drop(); assert(checked(0) == 42 && checked(7) == 42);
+  case 0: reloaded(16,8,8); reloaded(16,16,0); compare(0,4,8); reloaded_drop(0);
+          null_drop(); assert(checked(0) == 42 && checked(7) == 42);
           copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0);
           either(0,0,3,0); either(1,7,13,1);
           choice(0,3); choice(1,15); walk(8,1,7); walk(7,2,3); break;
@@ -378,6 +523,11 @@ int main(int argc, char **argv) {
   case 13: walk(8,1,8); break;
   case 14: walk(8,-1,1); break;
   case 15: walk(7,2,4); break;
+  case 16: reloaded(16,8,9); break;
+  case 17: reloaded(16,-1,1); break;
+  case 18: compare(1,0,8); break;
+  case 19: compare(0,5,8); break;
+  case 20: reloaded_drop(1); break;
   }
   return 0;
 }
@@ -385,7 +535,7 @@ int main(int argc, char **argv) {
     for opt in ["-O0", "-O3"]:
         subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
                         native, "main.c", "-o", "probe"], cwd=root, check=True)
-        for case in range(16):
+        for case in range(21):
             result = subprocess.run([root / "probe", str(case)], cwd=root)
             assert result.returncode == (72 if case else 0), (opt, case, result)
 print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")
