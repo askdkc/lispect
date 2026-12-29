@@ -226,7 +226,9 @@ static void check(unsigned n) {
   audit(mem_root, NULL, space, space + sizeof space);
   assert(count == n && !mem_z.parent && !mem_z.start && !mem_z.end);
 }
+#include "sort-check.c"
 int main(void) {
+  check_sort();
   check_links();
   check_mark_stack();
   for (int width = 8; width <= 64; width += 8)

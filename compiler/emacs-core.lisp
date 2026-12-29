@@ -51,11 +51,11 @@
   (cond ((= op "||") 1) ((= op "&&") 2) ((= op "|") 3) ((= op "^") 4) ((= op "&") 5)
         ((or (= op "==") (= op "!=")) 6) ((iv-compare? op) 7)
         ((or (= op "<<") (= op ">>")) 8) ((or (= op "+") (= op "-")) 9)
-        ((= op "*") 10) (else 0)))
+        ((or (= op "*") (= op "/") (= op "%")) 10) (else 0)))
 (defun cc-op ((op str)) str
   (cond ((= op "|") "logior") ((= op "&") "logand") ((= op "^") "logxor")
         ((= op "<<") "shl") ((= op ">>") "shr") ((= op "==") "=")
-        ((= op "!=") "/=") (else op)))
+        ((= op "!=") "/=") ((= op "%") "rem") (else op)))
 (defun cc-truth ((x node)) node (iv-bin "/=" x (iv-num 0)))
 (defun cc-int ((test node)) node (iv-if test (iv-num 1) (iv-num 0)))
 (defun cc-bin ((op str) (x node) (y node)) node
@@ -75,6 +75,16 @@
       ((or (= s "YES") (= s "true")) (iv-num 1))
       ((and (= s "ASCII_CHAR_P") (cc-eat p "("))
        (let ((a (cc-expr p env 1))) (cc-expect p ")") (iv-binding "lp_ascii" a)))
+      ((and (= (cc-look p) "(") (found (lookup env (cat ".call." s))))
+       (let* ((fn (lookup env (cat ".call." s))) (call (one "(" (at fn 0))))
+         (require (not (found (lookup env s))) "core: shadowed callee")
+         (cc-expect p "(")
+         (unless (cc-eat p ")")
+           (push! call (cc-expr p env 1))
+           (while (cc-eat p ",") (push! call (cc-expr p env 1)))
+           (cc-expect p ")"))
+         (arity call (pos (at fn 1)))
+         call))
       ((= s "[")
        (let* ((receiver (cc-primary p env)) (selector (cc-take p))
               (binding (lookup env (cat3 (tag receiver) "." selector))))
@@ -135,16 +145,19 @@
              (cc-block (copy env) (one "block" (at x 2)) 0 next (+ depth 1)))))
         (else
           (let* ((p (copy x)) (reset (move p 0)) (ret (cc-eat p "return"))
-                 (decl (and (not ret) (or (cc-eat p "int") (cc-eat p "unsigned") (cc-eat p "BOOL")))))
+                 (decl (and (not ret) (or (cc-eat p "int") (cc-eat p "unsigned") (cc-eat p "BOOL") (cc-eat p "bool") (cc-eat p "EMACS_INT")))))
             (if ret
               (let ((v (if (and (>= (size p) 3) (or (= (get p 2) "|=") (= (get p 2) "&=")))
                            (cc-rhs p env (cc-take p))
                            (let ((val (cc-expr p env 1))) (cc-expect p ";") val))))
                 (require (= (cc-look p) "") "core: trailing expression") v)
-              (let* ((name (cc-take p)) (v (cc-rhs p env name)))
+              (let* ((name (cc-take p)) (expr (cc-rhs p env name))
+                     (prior (lookup env name))
+                     (ty (if decl (get p 0) (if (> (size prior) 1) (get prior 1) "")))
+                     (v (if (= ty "bool") (cc-int (cc-truth expr)) expr)))
                 (require (if decl (not (found (lookup env name))) (found (lookup env name)))
                          (cat "core: invalid local " name))
-                (cc-block (add (copy env) (one name v)) body (+ 1 i) after (+ depth 1))))))))))
+                (cc-block (add (copy env) (two name v (node ty))) body (+ 1 i) after (+ depth 1))))))))))
 (defun cc-env ((names str)) node
   (let ((out (node "")) (p (cc-tokens names)))
     (each p (lambda ((s node)) unit (push! out (one (tag s) (node (lower (tag s))))))) out))
@@ -165,18 +178,24 @@
 (defun cc-type ((p node)) unit
   (let ((ty (cc-take p)))
     (require (or (= ty "int") (= ty "long") (= ty "int64_t") (= ty "ptrdiff_t")
-                 (= ty "NSInteger") (= ty "BOOL") (= ty "bool"))
+                 (= ty "NSInteger") (= ty "BOOL") (= ty "bool") (= ty "EMACS_INT") (= ty "unsigned"))
              (cat "core: unsupported scalar type " ty))))
 (defun cc-ident ((name str)) str
   (require (and (symbol? (lower name))
                 (fold (i 0 (bytes name)) (ok true) (and ok (cc-word (byte-at name i)))))
            (cat "core: invalid scalar identifier " name))
   name)
+; Ordinary C calls narrow at the callee boundary. The standalone ABI
+; carries every argument and result in an i64 slot.
+(defun cc-narrow ((ty str) (v node)) node
+  (cond ((= ty "bool") (cc-int (cc-truth v)))
+        ((= ty "int") (iv-bin "shr" (iv-bin "shl" v (iv-num 32)) (iv-num 32)))
+        (else v)))
 (defun cc-param ((env node) (p node)) unit
-  (let ((s (cc-ident (cc-take p))))
-    (push! env (one s (node (lower s))))))
-(defun cc-declaration ((p node)) node
-  (let* ((env (node "")) (selector (node ""))
+  (let* ((ty (get p (- (pos p) 1))) (s (cc-ident (cc-take p))))
+    (push! env (two s (node (lower s)) (node ty)))))
+(defun cc-declaration ((p node) (known node)) node
+  (let* ((env (node "")) (selector (node "")) (ret (node ""))
          (objc (or (cc-eat p "-") (cc-eat p "+"))))
     (if objc
       (progn
@@ -186,7 +205,7 @@
           (when (cc-eat p ":")
             (cc-expect p "(") (cc-type p) (cc-expect p ")") (cc-param env p))))
       (progn
-        (cc-eat p "static") (cc-eat p "inline") (cc-type p)
+        (cc-eat p "static") (cc-eat p "inline") (set-tag! ret (cc-look p)) (cc-type p)
         (put selector (cc-ident (cc-take p)))
         (cc-expect p "(")
         (unless (or (cc-eat p "void") (= (cc-look p) ")"))
@@ -194,10 +213,29 @@
           (while (cc-eat p ",") (cc-type p) (cc-param env p)))
         (cc-expect p ")")))
     (require (and (= (cc-look p) "{") (> (size selector) 0)) "core: expected function body")
-    (cc-def (cat "lp_" (lower (join selector "_"))) env (cc-block env (cc-stmt p) 0 (node "") 0))))
+    (let* ((name (join selector "_")) (label (cat "lp_" (lower name))) (locals (copy env))
+           (standalone (and (not objc) (= (tag known) "standalone"))))
+      (when standalone
+        ; General unsigned arithmetic needs integer promotion rules. The
+        ; audited RGB function uses only low bits of shifts and xor.
+        (require (/= (tag ret) "unsigned") "core: unsupported unsigned return")
+        (each env (lambda ((param node)) unit
+          (require (/= (get param 1) "unsigned") "core: unsupported unsigned parameter")
+          (push! locals (two (tag param) (cc-narrow (get param 1) (at param 0)) (at param 1))))))
+      ; Earlier definitions supply the only callable names. They never
+      ; become ABI arguments or permit a reference to an external symbol.
+      (each known (lambda ((fn node)) unit (push! locals fn)))
+      (let ((v (cc-block locals (cc-stmt p) 0 (node "") 0)))
+        (unless objc
+          (push! known (two (cat ".call." name) (node label) (iv-num (size env)))))
+        (cc-def label env (cond (standalone (cc-narrow (tag ret) v))
+                                ((= (tag ret) "bool") (cc-int (cc-truth v)))
+                                ((= (tag ret) "unsigned") (iv-bin "logand" v (iv-num 4294967295)))
+                                (else v)))))))
+
 (defun cc-convert ((src str)) str
-  (let ((p (cc-tokens src)) (defs (node "(")))
-    (while (< (pos p) (size p)) (push! defs (cc-declaration p)))
+  (let ((p (cc-tokens src)) (defs (node "(")) (known (node "standalone")))
+    (while (< (pos p) (size p)) (push! defs (cc-declaration p known)))
     (require (> (size defs) 0) "core: no definitions")
     (let ((text (repl-source defs)))
       (compile-file text defs "check" (compiler-options false)) text)))
@@ -257,6 +295,47 @@
     (push! bindings (one "window.styleMask" (node "style")))
     (push! bindings (one "res" (iv-num 0)))
     (cc-def "lp_fullscreen" env (cc-block bindings (cc-stmt p) 0 (node "") 0))))
+; A family is a contiguous group of complete functions. Parse the same
+; input to generate Lispect definitions and their C ABI declarations.
+(defun cc-family-begin ((file str)) str
+  (cond ((= file "syntax.c") "static bool\nSYNTAX_FLAGS_COMSTART_FIRST ")
+        ((= file "floatfns.c") "static EMACS_INT\nceiling2 ")
+        ((= file "image.c") "static unsigned\nct_hash_rgb ")
+        (else (error "core: unknown scalar family") "")))
+(defun cc-family-end ((file str)) str
+  (cond ((= file "syntax.c") "/* Extract a particular flag for a given character.")
+        ((= file "floatfns.c") "static void\nrounddiv_q ")
+        (else "/* The color hash table.")))
+(defun cc-family-src ((src str) (file str)) str
+  (let ((first (cc-family-begin file)))
+    (cat first (cc-between src first (cc-family-end file)))))
+(defun cc-family ((src str) (file str) (bridge bool)) str
+  (let* ((p (cc-tokens (cc-family-src src file))) (known (node "")) (lines (node "")))
+    ; rounding_driver supplies nonzero fixnum divisors. This makes both
+    ; absolute values representable, even at the negative fixnum limit.
+    (when (= file "floatfns.c")
+      (push! known (two ".call.eabs" (node "lp_fixnum_abs") (iv-num 1)))
+      (unless bridge (put lines "(defun lp_fixnum_abs ((n i64)) i64 (if (< n 0) (- 0 n) n))")))
+    (while (< (pos p) (size p))
+      (let* ((start (pos p)) (name (get p (+ start 2)))
+             (d (cc-declaration p known)) (args (node "")))
+        (require (and (= (get p start) "static") (= (get d 1) (cat "lp_" (lower name))))
+                 "core: unexpected function family")
+        (if bridge
+          (let ((signature (node "")) (cursor (iv-num start)))
+            ; Keep the C spelling and parameter types at the boundary.
+            (while (/= (get p (pos cursor)) "{")
+              (put signature (get p (pos cursor)))
+              (move cursor (+ 1 (pos cursor))))
+            (each (at d 2) (lambda ((b node)) unit (put args (head b))))
+            (put lines (cat (join signature " ") " {"))
+            (put lines (cat4 "  return " (get d 1) " (" (cat (join args ", ") "); }"))))
+          (put lines (iv-text d)))))
+    (join lines "\n")))
+(defun cc-family-adapt ((src str) (file str)) str
+  (cc-edit src (cc-family-begin file) (cc-family-end file)
+           (cat (cc-family src file true) "\n\n")))
+
 (defun cc-program ((dir str) (sdk str)) str
   (let* ((defs (node "")) (lh (cc-source dir "lisp.h")) (ns (cc-source dir "nsterm.m"))
          (keys (cc-source dir "keyboard.c")) (ctrl (cc-env "c"))
@@ -301,7 +380,8 @@
       (else
         (let ((a (cc-inline (at x 1))) (b (cc-inline (at x 2))))
           (arity x 2)
-          (cond ((= op "/") (cat4 "lp_signed_div (" a ", " (cat b ")")))
+          (cond ((= op "rem") (cat4 "lp_signed_rem (" a ", " (cat b ")")))
+                ((= op "/") (cat4 "lp_signed_div (" a ", " (cat b ")")))
                 ((or (= op "shr") (= op "shl"))
                  (cat4 "((uint64_t)(" (if (= op "shr") (cc-sign a) a)
                       (if (= op "shr") " >> " " << ") (cat3 "((" b ") & 63)))")))
@@ -324,6 +404,11 @@ static inline __attribute__((unused)) uint64_t lp_signed_div (int64_t a, int64_t
   if (!b) __builtin_trap ();
   if (a == INT64_MIN && b == -1) return (uint64_t) a;
   return (uint64_t) (a / b);
+}
+static inline __attribute__((unused)) uint64_t lp_signed_rem (int64_t a, int64_t b) {
+  if (!b) __builtin_trap ();
+  if (b == -1) return 0;
+  return (uint64_t) (a % b);
 }")
     (when (repl-contains src "(defun lp_storage_bytes ") (hp-memory-header))
     (each defs (lambda ((d node)) unit
@@ -969,6 +1054,26 @@ lp_host_skip (struct mark_entry *lp_entry)
 
 /* Pop and return a value from the mark stack")))
     (hp-adapt s)))
+(defun cc-sort ((src str)) str
+  (let* ((s (cc-edit src "static void\nreverse_slice (" "/* A sortslice contains"
+             "_Static_assert (sizeof (Lisp_Object) == 8, \"sort word size\");
+extern void rt_lp_sort_reverse (Lisp_Object *, ptrdiff_t);
+extern ptrdiff_t rt_lp_sort_minrun (ptrdiff_t);
+extern ptrdiff_t rt_lp_sort_power (ptrdiff_t, ptrdiff_t, ptrdiff_t, ptrdiff_t);
+
+static void
+reverse_slice (Lisp_Object *lo, Lisp_Object *hi)
+{
+  if (lo != hi)
+    rt_lp_sort_reverse (lo, (hi - lo) * (ptrdiff_t) sizeof *lo);
+}
+
+"))
+         (s (cc-edit s "static int\npowerloop (" "/* Update the state upon identifying"
+             "#define powerloop rt_lp_sort_power\n\n")))
+    (cc-edit s "static ptrdiff_t\nmerge_compute_minrun (" "static void\nreverse_sortslice"
+             "#define merge_compute_minrun rt_lp_sort_minrun\n\n")))
+
 (defun cc-adapt ((dir str) (file str)) str
   (let ((s (cc-source dir file)))
     (cc-with-header
@@ -976,6 +1081,9 @@ lp_host_skip (struct mark_entry *lp_entry)
              (cc-edit-body s "\nmake_ctrl_char (int c)"
                "  _Static_assert (ctrl_modifier == 67108864 && shift_modifier == 33554432, \"unexpected key modifiers\");
   return (int) lp_ctrl (c);"))
+            ((or (= file "syntax.c") (= file "floatfns.c") (= file "image.c"))
+             (cc-family-adapt s file))
+            ((= file "sort.c") (cc-sort s))
             ((= file "insdel.c") (cc-buffer s))
             ((= file "character.c") (cc-characters s))
             ((= file "search.c") (cc-search s))
@@ -1008,6 +1116,8 @@ lp_host_skip (struct mark_entry *lp_entry)
        (cc-build-object file (arg 3)))
       ((= op "translate")
        (print (cc-program file (arg 2)))
+       (each (read-all "syntax.c floatfns.c image.c") (lambda ((unit-name node)) unit
+         (print (cc-family (cc-source file (tag unit-name)) (tag unit-name) false))))
        (print (iv-text (cc-sweep-limit (cc-source file "alloc.c"))))
        (print (iv-text (cc-async-predicate (cc-source file "process.c"))))
        (print (cc-extra)))

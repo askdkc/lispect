@@ -1,6 +1,17 @@
 ; Generate a differential harness against the selected original bodies.
 ; This script is linked to the converter definitions. It runs only on the
 ; trusted, pinned source tree and uses the same AppKit enum declarations.
+; Keep the optimized reversal tied to the complete checked fold.
+(let ((seen (node "")))
+  (each (nm-checked (cat3 (hp-memory-source) "\n" (hp-emacs-source))) (lambda ((d node)) unit
+    (when (= (get d 1) "lp_sort_reverse")
+      (assert (hp-reverse-fold? d))
+      (assert (not (hp-reverse-fold? (add (copy d) (node "1")))))
+      (let ((unguarded (copy d)))
+        (set-at! unguarded 4 (node "0"))
+        (assert (not (hp-reverse-fold? unguarded))))
+      (set-tag! seen "yes"))))
+  (assert (found seen)))
 (let* ((dir (arg 0)) (ns (cc-source dir "nsterm.m"))
        (keys (cc-source dir "keyboard.c")) (lh (cc-source dir "lisp.h"))
        (hash (cc-routine (cc-source dir "xdisp.c") "\nrow_hash (struct glyph_row *row)"))
@@ -44,7 +55,18 @@ static unsigned orig_hash(struct glyph_row *row){")
   (print "}
 static uint64_t seed=123;
 static uint64_t value(void){seed=seed*6364136223846793005ULL+1;return seed^(seed>>29);}
-int main(void) {
+typedef int64_t EMACS_INT;
+#define eabs(x) ((x) < 0 ? -(x) : (x))")
+  (each (read-all "syntax.c floatfns.c image.c") (lambda ((file node)) unit
+    (let ((src (cc-source dir (tag file))))
+      (print (cc-family-src src (tag file)))
+      (each (read-all (cc-family src (tag file) false)) (lambda ((d node)) unit
+        (let ((types (node "")))
+          (each (at d 2) (lambda ((p node)) unit (put types "uint64_t")))
+          (print (cat4 "extern uint64_t rt_" (get d 1) "(" (cat (join types ",") ");")))))))))
+  (print (read-file "bench/emacs/core/scalar-check.c"))
+  (print "int main(void) {
+  check_families ();
   check_spans ();
   for(unsigned i=0;i<65536;i++) {
     for(unsigned j=0;j<2;j++) {

@@ -39,6 +39,16 @@ its copy of `alloc.c`. Thin host accessors supply Emacs-specific macros,
 SIMD scanning, error exits and the per-object visitor. The initial
 source tree is unchanged.
 
+The [sort routines](../../../emacs/sort.lisp) add three native calls
+for word reversal, minimum run length and merge power. The reverse
+operation borrows a single slice. Its checked fold reads and writes
+eight-byte words. For this exact fold the ARM64 backend checks the span
+once, reverses pairs of 32-byte blocks with NEON, then swaps any remaining
+word pairs. Changing the guard or loop body disables the optimization.
+No Lisp callbacks run during this borrow. The C
+caller still supplies the slice and its length. Comparisons, run
+detection, merge storage and cleanup remain in the host.
+
 The translator also generates scalar definitions from source and
 Lispect helpers for the optimized paths. It emits a Darwin ARM64 object
 through the [bootstrap compiler](../../../bootstrap/native.lisp) and the
@@ -60,6 +70,10 @@ operations and joins it to the visitor at the LLVM level.
 | frame.c | Read the Cocoa client parameter directly from the frame alist on mode-line updates. |
 | font-lock.el | Create the position marker on the first anchored keyword. |
 | macfont.m | Use stack storage for up to 64 glyphs and positions, with the original allocation path for larger draws. |
+| syntax.c | Translate eleven comment, delimiter and prefix functions, including calls between predicates. |
+| floatfns.c | Translate all four fixnum rounding routines with signed division, remainder and ties to even. The host checks for a zero divisor and handles floats and bignums. |
+| image.c | Translate the RGB hash with a 32-bit result. |
+| sort.c | Call the three Lispect sort routines for key and value slices and the merge schedule. |
 | dynlib.c, terminfo.c | Replace the seven Darwin loader functions and tparam. Keep the operating system and terminal library calls at the ABI boundary. |
 | region-cache.c | Replace all six public operations, including deferred invalidation and forward/backward boundary search. |
 | alloc.c | Replace the seven x-allocator functions, four string/environment routines, `lisp_malloc`, `lisp_free`, the heap registry, table storage, mark stack, `mark_object`, `mark_objects` and `mark_memory` with native Lispect. Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
@@ -91,6 +105,10 @@ Arithmetic and bit operations use Lispect i64 semantics. Use values where
 C widths, promotions and overflow cannot change the result. Supported
 constructs include integer literals, simple initialized locals, assignment,
 comparisons, bit operations, conditional expressions, if/else and return.
+A function can call earlier functions in its translation unit. Name lookup
+uses the original C spelling and checks arity before lowering. The signed
+division and remainder operations require a nonzero divisor and a
+representable quotient. Use the audited RGB adapter for unsigned shifts.
 This frontend is intended for reviewed kernels, not unrestricted input.
 It does not implement a preprocessor, type layout, general loops, floating
 point or the complete C scope and conversion rules. The specialized source
@@ -102,7 +120,9 @@ Use an unmodified, trusted Emacs source directory and a fresh work path.
 The machine needs Apple Command Line Tools and the installed Homebrew build
 dependencies (autoconf, texinfo, gcc, libgccjit, gnutls and tree-sitter).
 The build copies its inputs, configures the copy, builds standard Emacs
-and then relinks it with the generated units and object. The two local
+and then relinks it with the generated units and objects. The build changes
+the copied `src/Makefile.in` and reruns `config.status` so regenerating
+the candidate makefile retains the Lispect objects. The two local
 app bundles use ad hoc signatures. This does not install or publish either
 app. Both depend on the Homebrew libraries used during configuration.
 
@@ -124,6 +144,12 @@ these sessions. To run just the translation and differential checks use
 generates an Objective-C comparison harness from the original inputs.
 It checks 131,072 Cocoa codes, 65,536 control inputs, bitmap cases,
 4,096 synthetic glyph rows and every descriptor limit through FD_SETSIZE.
+[Scalar tests](scalar-check.c) compare the original C functions with both
+the inline output and the linked ARM64 implementations. They exercise
+every combination of two eight-bit syntax flag sets, 65,536 RGB inputs,
+signed fractions and fixnum boundaries. [Sort tests](sort-check.c)
+compare merge decisions against the upstream routines and check every
+slice length from zero through 1,025 with guard words on both sides.
 
 ## Buffer and GC checks
 
@@ -402,7 +428,7 @@ clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined \
 `make test-emacs-tools` runs [callback order checks](heap-control.lisp)
 without an Emacs tree. `make check-emacs-apps` uses the real registry and
 runs [heap stress](heap.el), [graph stress](stress.el), buffer comparisons
-and 54 ERT tests per build. The heap stress includes weak chains created
+and 67 ERT tests per build. The heap stress includes weak chains created
 in a separate thread, finalizers, cycles, float and cons reuse, fragmented
 vectors, text properties and string owner updates.
 

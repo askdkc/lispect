@@ -93,9 +93,11 @@ print(f"Native lifetime checks passed, 6 valid modules and {len(bad) + 5 + len(m
 
 # Exercise the actual Emacs entry points, including their ABI-only operations.
 port = "\n".join([module] + [Path("emacs", name + ".lisp").read_text()
-                              for name in ("alloc", "region-cache", "registry", "mark-stack")])
+                              for name in ("alloc", "sort", "region-cache", "registry", "mark-stack")])
 check("", source=port)
 port_mutations = [
+    ("lp_mem_write data cap lo b", "lp_mem_write data hi lo b", "E_BORROW"),
+    ("lp_sort_reverse ((data (borrow-mut cap))", "lp_sort_reverse ((data (borrow cap))", "E_BORROW"),
     ("(rb_retire y)", "(rb_retire y) (rb_color z)", "E_MOVE"),
     ("(rb_retire y)", "(rb_retire 1)", "E_NATIVE"),
     ("(lp_mem_delete entry)\n    (rb_unmanage",

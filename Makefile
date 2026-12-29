@@ -412,7 +412,7 @@ test-emacs-tools: emacs-module emacs-core
 
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core
-$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
+$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
 	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '(defun hp-source () str "' >> $(ARM_OUT)/core-tool.lisp
@@ -422,7 +422,7 @@ $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/em
 	sed 's/\\/\\\\/g; s/"/\\"/g' compiler/emacs-memory.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '(defun hp-emacs-source () str "' >> $(ARM_OUT)/core-tool.lisp
-	sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp >> $(ARM_OUT)/core-tool.lisp
+	sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
 	cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
@@ -433,7 +433,7 @@ CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
+CORE_FILES = sort.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
@@ -488,6 +488,7 @@ test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	clang -std=gnu23 -arch arm64 -O2 bench/emacs/core/posix-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/posix.o" -o "$(CORE_GEN)/posix-check"
 	"$(CORE_GEN)/posix-check"
 	awk '/^  ptrdiff_t capacity = HASH_TABLE_SIZE/ { emit=1 } emit && /^h = h->next_weak;/ { exit } emit { print }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/links-under-test.inc"
+	awk '/^powerloop \(/ {print "static int"; show=1} /^merge_compute_minrun \(/ {print "static ptrdiff_t"; show=1} show; /^}/ {show=0}' "$(EMACS_SOURCE)/src/sort.c" > "$(CORE_GEN)/sort-original.inc"
 	awk -f bench/emacs/core/registry.awk "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/registry-under-test.inc"
 	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/registry-check"
 	"$(CORE_GEN)/registry-check"
@@ -504,6 +505,11 @@ test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	printf '%s\n' 'long span(long a, long b) { if (a>b) return a-b; return b-a; }' \
 	  '- (NSInteger)sum:(NSInteger)x with:(NSInteger)y {return x+y;}' | "$(CORE_TOOL)" convert - > "$(CORE_WORK)/example.lisp"
 	@test "$$({ cat "$(CORE_WORK)/example.lisp"; echo '(print (+ (lp_span -2 9) (lp_sum_with 10 21)))'; } | $(ARM_OUT)/lispect run -)" = 42
+	printf '%s\n' 'int narrow(int n){return n;}' 'bool truth(bool b){b=7;return b==1;}' \
+	  'long nested(long v){return narrow(v)+truth(0)+(v%5);}' | "$(CORE_TOOL)" convert - > "$(CORE_WORK)/nested.lisp"
+	@test "$$({ cat "$(CORE_WORK)/nested.lisp"; echo '(print (lp_nested 4294967295))'; } | $(ARM_OUT)/lispect run -)" = 0
+	@! printf 'int f(int x){return x;} int g(int y){return f(y,1);}\n' | "$(CORE_TOOL)" convert - > /dev/null 2>&1
+	@! printf 'int f(int x){return x;} int g(int f){return f(7);}\n' | "$(CORE_TOOL)" convert - > /dev/null 2>&1
 	@! printf 'int unsupported(int x){return unknown(x);}\n' | "$(CORE_TOOL)" convert - > /dev/null 2>&1
 
 build-emacs-core: test-emacs-core
@@ -521,11 +527,13 @@ build-emacs-core: test-emacs-core
 	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
 	cp "$$work/generated/font-lock.el" lisp/font-lock.el; \
 	cp "$$work/generated/emacs.o" src/lispect-port.o; cp "$$work/generated/posix.o" src/lispect-posix.o; \
-	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o,$$(doc_obj)) lispect-port.o lispect-posix.o /;s/^TERMCAP_OBJ=terminfo.o$$/TERMCAP_OBJ=/' src/Makefile; \
-	grep -q '^obj = .*lispect-port.o lispect-posix.o' src/Makefile; grep -q '^TERMCAP_OBJ=$$' src/Makefile; \
 	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	cp "$$work/generated/alloc-host.c" src/alloc.c; \
-	printf '\ninclude lispect-alloc.mk\n' >> src/Makefile; \
+	grep -q '^TERMCAP_OBJ=terminfo.o$$' src/Makefile; \
+	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o,$$(doc_obj)) lispect-port.o lispect-posix.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \
+	printf '\ninclude lispect-alloc.mk\n' >> src/Makefile.in; \
+	./config.status src/Makefile; \
+	grep -q '^obj = .*lispect-port.o lispect-posix.o' src/Makefile; grep -q '^TERMCAP_OBJ=$$' src/Makefile; \
 	$(MAKE) -C src -W pdumper.c -W alloc.c -j2 CFLAGS="-O2 -flto=thin" alloc.o pdumper.o > ../mark-build.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
 	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \

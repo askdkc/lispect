@@ -1195,6 +1195,61 @@ lp_check_link (struct Lisp_Finalizer *p)
 static void
 init_finalizer_list ("))))
 
+; This exact, checked fold can neither escape its mutable slice nor call
+; Lisp. Check the common span once. At each step [x0,x2) contains x1
+; remaining bytes. Both 32-byte blocks must fit before either load.
+(defun hp-reverse-fold? ((d node)) bool
+  (and (= (get d 1) "lp_sort_reverse")
+       (iv-same d (at (read-all "
+         (defun lp_sort_reverse ((data i64) (cap i64)) i64
+           (when (or (< cap 0) (/= (logand cap 7) 0)) (sys_abort))
+           (fold (i 0 (shr cap 4)) (ignored 0)
+             (let* ((lo (* i 8)) (hi (- (- cap 8) lo))
+                    (a (lp_mem_read data cap lo)) (b (lp_mem_read data cap hi)))
+               (lp_mem_write data cap lo b)
+               (lp_mem_write data cap hi a))))") 0))))
+(defun hp-reverse-code () str
+  "_rt_lp_sort_reverse:
+tbnz x1,#63,5f
+tst x1,#7
+b.ne 5f
+cmp x1,#16
+b.lo 4f
+cmp x0,#0
+b.le 5f
+tst x0,#7
+b.ne 5f
+adds x2,x0,x1
+b.vs 5f
+cmp x1,#64
+b.lo 2f
+1:
+ldp q0,q1,[x0]
+ldp q2,q3,[x2,#-32]!
+ext v0.16b,v0.16b,v0.16b,#8
+ext v1.16b,v1.16b,v1.16b,#8
+ext v2.16b,v2.16b,v2.16b,#8
+ext v3.16b,v3.16b,v3.16b,#8
+stp q3,q2,[x0],#32
+stp q1,q0,[x2]
+sub x1,x1,#64
+cmp x1,#64
+b.hs 1b
+2:
+cmp x1,#16
+b.lo 4f
+ldr x3,[x0]
+ldr x4,[x2,#-8]!
+str x4,[x0],#8
+str x3,[x2]
+sub x1,x1,#16
+b 2b
+4:
+mov x0,#0
+ret
+5:
+b _abort")
+
 ; The fixed imports are only visible to the embedded memory module.
 ; User-supplied scalar programs never share this instruction table.
 (defun hp-memory-native ((labels i64) (source str) (emit bool) (port bool)) unit
@@ -1302,7 +1357,7 @@ init_finalizer_list ("))))
             (let ((d (at defs i)))
               (unless (and (= (arg 0) "emacs-base") (ml-mark? (get d 1)))
                 (print (cat ".private_extern _rt_" (get d 1)))
-                (rt-function c d))) 0)
+                (if (hp-reverse-fold? d) (print (hp-reverse-code)) (rt-function c d)))) 0)
           (progn0))))))
 
 (defun hp-emacs-object () unit
