@@ -2,7 +2,15 @@
 set -eu
 
 root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd -P)
+if [ "${1-}" = rosetta ]; then
+    shift
+    exec python3 "$root/tools/rosetta.py" "$@"
+fi
 if [ "${1-}" != emacs ]; then
+    if [ "$(uname -s)-$(uname -m)" = Linux-x86_64 ]; then
+        export LISPECT_RUNTIME_DIR="${LISPECT_RUNTIME_DIR:-$root/compiler}"
+        exec "$root/target/x86_64/lispect" "$@"
+    fi
     exec "$root/target/arm64/lispect" "$@"
 fi
 if [ "${2-}" = install ]; then

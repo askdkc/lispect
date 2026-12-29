@@ -37,6 +37,79 @@ selfhost: check-kernel
 
 endif
 
+.PHONY: linux-x86_64
+linux-x86_64: target/x86_64/lispect
+
+WIN_OUT = target/windows
+WIN_HEADERS = compiler/lispect.h compiler/lispect-windows.h compiler/lispect-win-argv.h
+WIN_LOCAL_HEADERS = $(patsubst compiler/%,$(WIN_OUT)/%,$(WIN_HEADERS))
+WIN_CC = zig cc -target x86_64-windows-gnu -municode -s
+ROSETTA_INPUTS = compiler/rosetta-vm.h compiler/rosetta.h compiler/lispect.h \
+                 $(WIN_OUT)/driver.c $(WIN_OUT)/rosetta-dispatch.inc
+ROSETTA_FLAGS = -std=c11 -O2 -Icompiler -I$(WIN_OUT) -include compiler/rosetta-vm.h
+ROSETTA_HOST = $(if $(APPLE_ARM64),$(ARM_OUT)/lispect,target/x86_64/lispect)
+
+.PHONY: windows-x86_64 test-rosetta-windows
+windows-x86_64: $(WIN_OUT)/Rosetta.exe $(WIN_OUT)/lispect.exe
+
+$(WIN_OUT)/compiler.c: $(SOURCE) $(ROSETTA_HOST)
+	mkdir -p $(@D)
+	$(ROSETTA_HOST) emit-c $< > $@.tmp && mv $@.tmp $@
+
+$(WIN_OUT)/%.h: compiler/%.h
+	mkdir -p $(@D)
+	cp $< $@
+
+$(WIN_OUT)/lispect.exe: $(WIN_OUT)/compiler.c $(WIN_LOCAL_HEADERS) Makefile
+	$(WIN_CC) -std=c11 -O2 -Icompiler $< -o $@
+
+$(WIN_OUT)/driver.c: compiler/rosetta.lisp $(ROSETTA_HOST)
+	mkdir -p $(@D)
+	$(ROSETTA_HOST) emit-c $< > $@.tmp && mv $@.tmp $@
+
+$(WIN_OUT)/rosetta-dispatch.inc: tools/rosetta-dispatch.py tools/rosetta.py
+	mkdir -p $(@D)
+	python3 $< > $@.tmp && mv $@.tmp $@
+
+$(WIN_OUT)/Rosetta.exe: $(ROSETTA_INPUTS) $(WIN_HEADERS) Makefile
+	$(WIN_CC) $(ROSETTA_FLAGS) $(WIN_OUT)/driver.c -o $@
+
+$(WIN_OUT)/runner: $(ROSETTA_INPUTS) Makefile
+	$(CC) $(ROSETTA_FLAGS) $(WIN_OUT)/driver.c -lm -o $@
+
+test-rosetta-windows: windows-x86_64 $(WIN_OUT)/runner
+	$(CC) -std=c11 -Wall -Wextra -Werror -Icompiler tests/windows-argv.c -o $(WIN_OUT)/test-argv
+	$(WIN_OUT)/test-argv
+	$(ARM_OUT)/lispect build tests/windows-process.lisp -o $(WIN_OUT)/host-process.arm64
+	$(WIN_OUT)/runner $(WIN_OUT)/host-process.arm64
+	$(WIN_OUT)/runner $(WIN_OUT)/host-process.arm64 solver
+	python3 tests/rosetta.py windows
+
+$(WIN_OUT)/runner-linux: $(ROSETTA_INPUTS) Makefile
+	zig cc -target x86_64-linux-musl -static $(ROSETTA_FLAGS) $(WIN_OUT)/driver.c -lm -o $@
+
+.PHONY: windows-kit test-rosetta-vm
+test-rosetta-vm: $(WIN_OUT)/runner-linux
+	python3 tests/rosetta.py vm-blink
+
+windows-kit: windows-x86_64 $(ARM_OUT)/lispect
+	$(ARM_OUT)/lispect build examples/closures.lisp -o $(WIN_OUT)/closures.arm64
+	$(ARM_OUT)/lispect build examples/script.lisp -o $(WIN_OUT)/script.arm64
+	$(ARM_OUT)/lispect build bench/mix.lisp -o $(WIN_OUT)/mix.arm64
+	$(ARM_OUT)/lispect build tests/windows-process.lisp -o $(WIN_OUT)/process.arm64
+	python3 tools/rosetta.py $(WIN_OUT)/closures.arm64 --target windows -o $(WIN_OUT)/closures.exe
+	python3 tools/rosetta.py $(WIN_OUT)/process.arm64 --target windows -o $(WIN_OUT)/process.exe
+	python3 -m zipfile -c $(WIN_OUT)/Lispect-Windows-x86_64.zip $(WIN_OUT)/Rosetta.exe \
+	  $(WIN_OUT)/lispect.exe $(WIN_HEADERS) $(WIN_OUT)/process.arm64 $(WIN_OUT)/process.exe \
+	  examples/closures.lisp examples/script.lisp examples/verified.lisp examples/rejected/overflow.lisp \
+	  tests/windows-process.lisp $(SOURCE) \
+	  $(WIN_OUT)/closures.exe $(WIN_OUT)/closures.arm64 $(WIN_OUT)/script.arm64 \
+	  $(WIN_OUT)/mix.arm64 tests/rosetta-windows.ps1 docs/windows.md LICENSE
+
+target/x86_64/lispect: tools/bootstrap-linux.py tools/rosetta.py compiler/rosetta.h \
+                        compiler/lispect.h $(SOURCE) bootstrap/lispect-arm64.gz bootstrap/lispect-arm64.sha256
+	python3 tools/bootstrap-linux.py
+
 test-hosted:
 	$(OUT)/lispect verify examples/higher-order.lisp
 	$(OUT)/lispect build --verified examples/higher-order.lisp -o $(OUT)/higher-order
