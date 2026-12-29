@@ -1,5 +1,5 @@
 # Run from an extracted Lispect Windows kit on Windows x86-64.
-param([switch]$RuntimeOnly, [switch]$SelfHost)
+param([switch]$RuntimeOnly, [switch]$SelfHost, [switch]$CompilerOnly)
 $ErrorActionPreference = 'Stop'
 if (Test-Path variable:PSNativeCommandUseErrorActionPreference) {
     $PSNativeCommandUseErrorActionPreference = $false
@@ -13,13 +13,15 @@ try {
         }
         Write-Host "PASS $Program $Arguments -> $Expected"
     }
-    Assert-ProgramOutput '.\Rosetta.exe' @('closures.arm64') '42'
-    Assert-ProgramOutput '.\Rosetta.exe' @('script.arm64', '2') '2|1|Go!'
-    Assert-ProgramOutput '.\Rosetta.exe' @('mix.arm64', '100003') '215712715143825'
-    Assert-ProgramOutput '.\closures.exe' @() '42'
+    if (!$CompilerOnly) {
+        Assert-ProgramOutput '.\Rosetta.exe' @('closures.arm64') '42'
+        Assert-ProgramOutput '.\Rosetta.exe' @('script.arm64', '2') '2|1|Go!'
+        Assert-ProgramOutput '.\Rosetta.exe' @('mix.arm64', '100003') '215712715143825'
+        Assert-ProgramOutput '.\closures.exe' @() '42'
+        Assert-ProgramOutput '.\Rosetta.exe' @('process.arm64') 'process ok'
+    }
     Assert-ProgramOutput '.\lispect.exe' @('check', 'closures.lisp') 'typechecked'
     Assert-ProgramOutput '.\process.exe' @() 'process ok'
-    Assert-ProgramOutput '.\Rosetta.exe' @('process.arm64') 'process ok'
     $savedSolver = $env:LISPECT_Z3
     try {
         $env:LISPECT_Z3 = Join-Path $PSScriptRoot 'missing solver.exe'
@@ -34,7 +36,9 @@ try {
         return
     }
     Assert-ProgramOutput '.\process.exe' @('solver') 'solver ok'
-    Assert-ProgramOutput '.\Rosetta.exe' @('process.arm64', 'solver') 'solver ok'
+    if (!$CompilerOnly) {
+        Assert-ProgramOutput '.\Rosetta.exe' @('process.arm64', 'solver') 'solver ok'
+    }
     Assert-ProgramOutput '.\lispect.exe' @('verify', 'verified.lisp') 'verified 10 obligations'
     & .\lispect.exe verify overflow.lisp 2>$null
     if ($LASTEXITCODE -eq 0) { throw 'verify accepted an invalid theorem' }

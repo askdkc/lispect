@@ -1,4 +1,4 @@
-"""Bootstrap an x86-64 Linux compiler from the repository's compressed seed."""
+"""Bootstrap an x86-64 compiler from the compressed seed on Linux or Windows."""
 
 import gzip
 import hashlib
@@ -13,7 +13,8 @@ from rosetta import ROOT, build_linux, program, translate
 
 def main():
     os.chdir(ROOT)
-    out = ROOT / 'target/x86_64'
+    windows = os.name == 'nt'
+    out = ROOT / ('target/windows' if windows else 'target/x86_64')
     out.mkdir(parents=True, exist_ok=True)
     archive = Path('bootstrap/lispect-arm64.gz').read_bytes()
     digest = Path('bootstrap/lispect-arm64.sha256').read_text().split()[0]
@@ -26,8 +27,10 @@ def main():
             translate(program(gzip.decompress(archive)), stream)
 
         def host(source):
-            exe = source.with_suffix('')
-            subprocess.run([os.environ.get('CC', 'cc'), '-std=c11', '-O0', '-Icompiler',
+            exe = source.with_suffix('.exe' if windows else '')
+            cc = ([os.environ.get('LISPECT_ZIG', 'zig'), 'cc', '-municode', '-s']
+                  if windows else [os.environ.get('CC', 'cc')])
+            subprocess.run([*cc, '-std=c11', '-O0', '-Icompiler',
                             source, '-lm', '-o', exe], check=True)
             return exe
 
@@ -46,6 +49,12 @@ def main():
                 compiler = host(unit)
         if unit.read_bytes() != (work / 'stage1.c').read_bytes():
             raise SystemExit('Lispect bootstrap C output differs between generations')
+        if windows:
+            binary = host(unit)
+            for name in ('lispect.h', 'lispect-windows.h', 'lispect-win-argv.h'):
+                (out / name).write_bytes((ROOT / 'compiler' / name).read_bytes())
+            binary.replace(out / 'lispect.exe')
+            return
         binary = work / 'lispect'
         build_linux(unit, binary)
         if platform.system() == 'Linux' and platform.machine() == 'x86_64':
