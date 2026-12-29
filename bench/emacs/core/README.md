@@ -12,9 +12,28 @@ measures a separate change and its speedups cannot simply be added to these.
 [lispect-core](../../../compiler/emacs-core.lisp) is written in Lispect.
 It parses a scalar subset of C and Objective-C and emits typed Lispect.
 The Emacs integration also has specific transformations for this version
-of the source, guarded by [source fingerprints](source.sha256). The rest
-of the editor, AppKit objects and foreign calls still use the original
-toolchain. This does not convert a complete C or Objective-C project.
+of the source, guarded by [source fingerprints](source.sha256). The remaining configured core units go through the
+[native block compiler](../../../compiler/emacs-unit.lisp).
+The [importer](../../../tools/emacs-unit.py) consumes optimized Clang IR
+for each object selected by the configured Emacs source makefile.
+It translates complete functions into typed blocks. Each edge passes
+values to its destination's parameters. Lispect checks those tuples,
+reconstructs joins and emits a complete LLVM module. Linkage forms retain
+the ABI declarations, original globals, attributes and metadata. Every
+instruction must agree with the input, allowing label formatting and
+permutations of equivalent incoming phi edges. Unsupported operations
+fail the build. The [standalone test](../../../tests/emacs-unit.py)
+recompiles a loop after deleting its input IR.
+
+For this Darwin build the link map contains 83 such objects. The compiler
+processed 5,746 function definitions, including private compiler helpers.
+The [audit](units.py) found exact object and symbol name matches for 5,026.
+Inlining, symbol changes and elimination can prevent an exact match.
+The five directly generated Lispect objects and the bundled gnulib archive
+are outside this count. The native block language preserves foreign
+pointer operations and calls. It does not establish their memory safety.
+Clang still handles initial preprocessing and layout as well as final
+LLVM code generation. See the [rebuild instructions](../../../docs/emacs-macos.ja.md).
 
 The [allocator and GC scanner](../../../emacs/alloc.lisp),
 [region cache](../../../emacs/region-cache.lisp),

@@ -401,6 +401,7 @@ test-emacs-editor: emacs-editor
 # Exercise both compiler frontends without an Emacs installation or source tree.
 .PHONY: test-emacs-tools
 test-emacs-tools: emacs-module emacs-core
+	python3 tests/emacs-unit.py "$(ARM_OUT)/lispect-unit"
 	python3 bench/emacs/core/flow-check.py
 	python3 bench/emacs/core/memory-check.py $(ARM_OUT)/lispect-core
 	python3 bench/emacs/core/timsort-check.py $(ARM_OUT)/lispect-core
@@ -413,7 +414,13 @@ test-emacs-tools: emacs-module emacs-core
 	nm -gU "$$dir/span.o" | grep -q ' _rt_lp_span$$'
 
 .PHONY: emacs-core
-emacs-core: $(ARM_OUT)/lispect-core
+emacs-core: $(ARM_OUT)/lispect-core $(ARM_OUT)/lispect-unit
+
+$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect compiler/emacs-unit.lisp $(SOURCE)
+	sed '$$d' $(SOURCE) > $(ARM_OUT)/unit-tool.lisp
+	cat compiler/emacs-unit.lisp >> $(ARM_OUT)/unit-tool.lisp
+	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/unit-tool.lisp -o $@
+
 $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-defun.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
 	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
@@ -461,6 +468,8 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" heap-ir "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/alloc-host.c"
 	cp compiler/emacs-mark.ll tools/emacs-flow.py "$(CORE_GEN)/"
 	cp tools/emacs-alloc.mk "$(CORE_GEN)/lispect-alloc.mk"
+	cp tools/emacs-units.mk "$(CORE_GEN)/lispect-units.mk"
+	cp tools/emacs-unit.py $(ARM_OUT)/lispect-unit "$(CORE_GEN)/"
 	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" compiler/emacs-mark.ll > "$(CORE_GEN)/mark-check.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-check.ll" -o "$(CORE_GEN)/mark-check.o"
 	as -arch arm64 -o "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/emacs.s"
@@ -545,18 +554,20 @@ build-emacs-core: test-emacs-core
 	$(MAKE) -j$(CORE_JOBS) > ../build.log 2>&1; $(MAKE) install > ../install.log 2>&1; \
 	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
 	cp "$$work/generated/font-lock.el" lisp/font-lock.el; \
+	mkdir -p "$$work/units"; \
 	cp "$$work/generated/primitives.o" src/lispect-primitives.o; \
 	cp "$$work/generated/sort.o" src/lispect-sort.o; \
 	cp "$$work/generated/emacs.o" src/lispect-port.o; cp "$$work/generated/posix.o" src/lispect-posix.o; \
-	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk lispect-units.mk emacs-unit.py lispect-unit; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	cp "$$work/generated/alloc-host.c" src/alloc.c; \
 	grep -q '^TERMCAP_OBJ=terminfo.o$$' src/Makefile; \
 	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o sort.o,$$(doc_obj)) lispect-port.o lispect-posix.o lispect-sort.o lispect-primitives.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \
-	printf '\ninclude lispect-alloc.mk\n' >> src/Makefile.in; \
+	printf '\ninclude lispect-units.mk\ninclude lispect-alloc.mk\n' >> src/Makefile.in; \
 	./config.status src/Makefile; \
 	grep -q '^obj = .*lispect-port.o lispect-posix.o lispect-sort.o lispect-primitives.o' src/Makefile; grep -q '^TERMCAP_OBJ=$$' src/Makefile; \
 	$(MAKE) -C src -W pdumper.c -W alloc.c -j2 CFLAGS="-O2 -flto=thin" alloc.o pdumper.o > ../mark-build.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
+	$(MAKE) -C src lispect-manifest >> ../candidate.log 2>&1; \
 	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \
 	cp lisp/font-lock.elc "$$work/Lispect.app/Contents/Resources/lisp/"; \
 	gzip -nc lisp/font-lock.el > "$$work/Lispect.app/Contents/Resources/lisp/font-lock.el.gz"; \
@@ -571,6 +582,7 @@ build-emacs-core: test-emacs-core
 	done
 
 check-emacs-apps:
+	python3 bench/emacs/core/units.py "$(CORE_WORK)"
 	python3 bench/emacs/core/primitives-link.py "$(CORE_WORK)"
 	@set -eu; export EMACS_SOURCE="$(EMACS_SOURCE)"; test -d "$$EMACS_SOURCE/test/src"; \
 	for app in Standard Lispect; do \

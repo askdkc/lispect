@@ -29,7 +29,7 @@ tools/lispect emacs cross all "$src" target/emacs31 6
 ```
 
 [tools/emacs-cross](../tools/emacs-cross) は macOS ARM64 用です。対象の C とヘッダーの
-ハッシュを確認し、本体の一部を Lispect に変換します。作業用コピーで標準版と移植版を
+ハッシュを確認し、移植済みの部分は直接 Lispect でコンパイルします。残りの本体は下記の低水準の形式に変換します。作業用コピーで標準版と移植版を
 ビルドし、両方の ERT とバッファの出力を照合します。移植版の ABI で編集コマンドを生成し、Elisp の互換性と
 割り当て回数を検査し、入力ツリー内のテキスト形式の `.el` を一括コンパイルします。
 
@@ -48,6 +48,29 @@ tools/emacs-cross eln "$src" target/emacs31
 テスト用の入力も含むため、生成した ELN 群はアプリに一括で読み込みません。
 本体の未移植部分には C と Objective-C が残ります。動的ライブラリの読み込みと端末パラメーター処理は
 `generated/posix.lisp` に変換し、移植版のリンクから `dynlib.o` と `terminfo.o` を除外します。
+
+## 本体の変換結果を確認して再コンパイルする
+
+`cross core` と `cross all` は、今回の構成でリンクする Emacs の `src` 配下の C・Objective-C
+について、Clang がマクロとレイアウトを解決した後の関数本体を低水準の Lispect に変換します。
+Lispect コンパイラは分岐で受け渡す値の型と個数を検査し、LLVM IR を生成します。
+元の命令や分岐先と一致しない場合、または未対応の関数がある場合はビルドを停止します。
+
+`target/emacs31/units` に、各モジュールの `.lisp`、処理した関数の一覧 `manifest.tsv`、
+リンカーの出力 `temacs.map`、シンボルとの照合結果 `linked.tsv` が残ります。
+最適化後に名前が残らない関数もあるので、変換件数とシンボル一致件数は別々に確認してください。
+
+```sh
+make emacs-core
+tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
+```
+
+この再コンパイルに必要な入力ファイルは `objects.txt` と各 `.lisp` です。出力先には新しい
+ディレクトリを指定します。生成するのは本体のオブジェクト群です。アプリ全体の構築には
+上記の `cross all` を使ってください。
+
+低水準の形式は ABI 宣言、外部呼び出し、生ポインタ操作を保持します。信頼できる入力だけを
+使ってください。元のソースに対する所有権や寿命の検証、外部ライブラリの移植は含みません。
 
 ## アプリをインストールする
 

@@ -1,0 +1,457 @@
+"""Import configured Clang functions into Lispect's typed native block dialect.
+
+Clang owns preprocessing, record layouts, linkage, and platform attributes.
+Every function body must translate. The generated .lisp contains the ABI
+envelope and can be compiled without the checkout or the original IR.
+"""
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+SCALAR = r'(?:i[1-9][0-9]*|ptr|double|float)'
+SYM = r'[-.a-zA-Z0-9_$]+'
+REG = r'%(?:' + SYM + r'|"[^"]*")'
+GLOBAL = r'@(?:' + SYM + r'|"[^"]*")'
+VECTOR = rf'<[0-9]+ x {SCALAR}>'
+ARRAY = rf'(?:\[\d+ x ){{1,4}}(?:{REG}|{SCALAR}|{VECTOR})\]{{1,4}}'
+TYPE = (rf'(?:{SCALAR}|{VECTOR}|{REG}|{ARRAY}|'
+        r'\{ [^{}]+? \}|<\{ [^{}]+? \}>)')
+RELOC = rf'getelementptr (?:inbounds )?(?:nuw )?\(i8, ptr {GLOBAL}, i64 -?[0-9]+\)'
+DELTA = rf'sub \(i(?:32|64) (?:0|ptrtoint \(ptr (?:{GLOBAL}|{RELOC}) to i32\)), i(?:32|64) ptrtoint \(ptr (?:{GLOBAL}|{RELOC}) to i(?:32|64)\)\)'
+VALUE = (rf'(?:{REG}|{GLOBAL}|true|false|null|undef|poison|zeroinitializer|-?[0-9]+(?:\.[0-9]+(?:e[+-]?[0-9]+)?)?'
+         rf'|\[[^%\[\]]+\]|inttoptr \(i64 add \(i64 ptrtoint \(ptr {GLOBAL} to i64\), i64 -?[0-9]+\) to ptr\)'
+         rf'|0x[A-F0-9]+|inttoptr \(i64 -?[0-9]+ to ptr\)|{RELOC}'
+         rf'|{DELTA}|add \(i32 {DELTA}, i32 -?[0-9]+\)'
+         rf'|ptrtoint \(ptr (?:{RELOC}|{GLOBAL}) to i\d+\)|splat \([^()]+\)|<[^<>%]+>)')
+TYPED = rf'({TYPE}) ({VALUE})'
+FLAGS = r'((?:(?:nsw|nuw|exact|disjoint|nneg|samesign|inbounds) )*)'
+ATTR = (r'(?:(?:zeroext|signext|noundef|noalias|readonly|readnone|writeonly|nonnull|'
+        r'dead_on_unwind|writable|nocapture|returned|immarg|inreg|swiftself|nest|align [0-9]+|'
+        r'initializes\([0-9 ,()]+\)|(?:sret|byval)\([^)]+\)|(?:dereferenceable(?:_or_null)?|captures|range)\([^()]*\)) )*')
+FUNC = re.compile(r'^(define [^\n]*)\n(.*?)^}', re.M | re.S)
+LABEL = re.compile(r'^(' + SYM + r'):(?:\s*;.*)?$')
+MATH = 'add sub mul udiv sdiv urem srem shl ashr lshr and or xor fadd fsub fmul fdiv frem'.split()
+CAST = 'trunc zext sext ptrtoint inttoptr fptrunc fpext fptosi fptoui sitofp uitofp bitcast'.split()
+
+
+class Host(Exception):
+    """A supported ABI or operation is missing."""
+
+
+def match(pattern, text, why):
+    m = re.fullmatch(pattern, text)
+    if not m:
+        raise Host(why)
+    return m.groups()
+
+
+def q(s):
+    # Keep foreign names and relocation spellings out of the Lisp reader.
+    return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def typ(name):
+    return name if name == 'void' or re.fullmatch(SCALAR, name) else q(name)
+
+
+def form(*fields):
+    return '(' + ' '.join(map(str, fields)) + ')'
+
+
+def args(text):
+    """Split a parameter list outside constant expressions and attributes."""
+    if text:
+        depth = 0
+        quoted = False
+        start = 0
+        for i, ch in enumerate(text):
+            if ch == '"':
+                quoted = not quoted
+            elif not quoted:
+                if ch in '([{<':
+                    depth += 1
+                elif ch in ')]}>':
+                    depth -= 1
+                elif not depth and ch == ',':
+                    yield text[start:i].strip()
+                    start = i + 1
+        if quoted or depth:
+            raise Host('unbalanced')
+        yield text[start:].strip()
+
+
+def operand(value):
+    if re.fullmatch(VALUE, value):
+        return
+    raise Host('operand')
+
+
+class Function:
+    def __init__(self, header, body, layouts=None):
+        self.layouts = layouts or {}
+        self.name, = match(r'define .*?(' + GLOBAL + r')\(.*', header, 'name')
+        result, params = match(r'define [^@]*?(' + TYPE + '|void) ' + re.escape(self.name)
+                               + r'\((.*)\)[^()]*\{', header, 'signature')
+        self.result = result
+        self.ids = {}
+        self.types = []
+        for p in args(params):
+            if p == '...':
+                continue
+            ty, name = match(rf'({TYPE}) {ATTR}({REG})', p, 'parameter')
+            self.bind(name, ty)
+        self.nargs = len(self.ids)
+        # Dominance order need not be textual order. Number definitions
+        # once, including loop backedges, before translating operands.
+        self.forward = {v: self.nargs + i for i, v in enumerate(
+            re.findall(r'^  (' + REG + ') = ', body, re.M))}
+        self.blocks = []
+        self.labels = {}
+        self.phis = {}
+        self.meta = []
+        number = 0 if LABEL.fullmatch(body.splitlines()[0]) else 1
+        for line in body.splitlines():
+            if line.strip():
+                md = re.search(r', ![\w.]+ !', line)
+                if md:
+                    self.meta.append(form(number, q(line[md.start():])))
+                number += 1
+        self.effects = set()
+        lines = [] if LABEL.fullmatch(body.splitlines()[0]) else ['0:']
+        self.switches = {}
+        self.handlers = {}
+        raw = iter(body.splitlines())
+        for line in raw:
+            if line.startswith('          '):
+                if not lines:
+                    raise Host('continuation')
+                self.handlers.setdefault(len(lines) - 1, []).append(line.strip())
+                continue
+            if line.startswith('  switch '):
+                parts = []
+                for case in raw:
+                    if case.startswith('  ]'):
+                        break
+                    parts.append(case.strip())
+                else:
+                    raise Host('unterminated-switch')
+                self.switches[len(lines)] = parts
+            lines.append(line)
+        for line in lines:
+            label = LABEL.fullmatch(line)
+            if label:
+                self.labels['%' + label[1]] = len(self.labels)
+        for number, line in enumerate(lines):
+            label = LABEL.fullmatch(line)
+            if label:
+                self.blocks.append((label[1], [], []))
+            elif line.strip():
+                if not self.blocks:
+                    raise Host('entry')
+                code = line.strip()
+                if number in self.switches:
+                    arms = self.switches[number]
+                    ty, arg, dest = match(rf'switch {TYPED}, label ({REG}) \[', code, 'switch')
+                    cases = []
+                    for arm in arms:
+                        v, to = match(rf'{ty} (-?[0-9]+|true|false), label ({REG})', arm, 'switch')
+                        cases.append((q(v), to))
+                    self.blocks[-1][2].append(('case', ty, self.value(arg), dest, cases))
+                    continue
+                md = re.search(r', ![\w.]+ !', code)
+                if md:
+                    code = code[:md.start()]
+                self.instruction(code, self.handlers.get(number, []))
+        if not self.blocks or len(self.blocks) != len(self.labels):
+            raise Host('labels')
+
+    def bind(self, name, ty):
+        if not name or name in self.ids:
+            raise Host('destination')
+        self.ids[name] = len(self.types)
+        self.types.append(form(typ(ty), q(name)))
+        return self.ids[name]
+
+    def value(self, v):
+        if v.startswith('%'):
+            if v not in self.ids:
+                if v not in self.forward:
+                    raise Host('forward-reference')
+                return self.forward[v]
+            return self.ids[v]
+        operand(v)
+        return q(v)
+
+    def edge(self, label, dest):
+        if dest not in self.labels:
+            raise Host('unknown-label')
+        src = '%' + label
+        idx = self.labels[dest]
+        return form(idx, *(self.value(self.phis[p][src]) for p in self.blocks[idx][1]))
+
+    def instruction(self, code, continuation):
+        label, params, out = self.blocks[-1]
+        dst = ''
+        if code.startswith('%'):
+            dst, code = match(rf'({REG}) = (.*)', code, 'assignment')
+        op = code.split()[0]
+        val = self.value
+        if op == 'invoke' and len(continuation) == 1:
+            yes, no = match(rf'to label ({REG}) unwind label ({REG})', continuation[0], op)
+            self.instruction((dst + ' = ' if dst else '') + 'call ' + code[7:], [])
+            out.append(('try', out.pop(), yes, no))
+            return
+        if op == 'landingpad':
+            ty, = match(rf'landingpad ({TYPE})', code, op)
+            clauses = []
+            for clause in continuation:
+                if clause == 'cleanup':
+                    clauses.append('(cleanup)')
+                else:
+                    v, = match(rf'catch ptr ({GLOBAL})', clause, op)
+                    clauses.append(form('catch', val(v)))
+            out.append(form('bind', self.bind(dst, ty), form('landing', *clauses)))
+            return
+        if continuation:
+            raise Host('continuation')
+        if op == 'resume':
+            ty, v = match(rf'resume {TYPED}', code, op)
+            out.append(form('resume', typ(ty), val(v)))
+            return
+        if op == 'indirectbr':
+            addr, dests = match(rf'indirectbr ptr ({VALUE}), \[(.*)\]', code, op)
+            out.append(('dispatch', val(addr), [match(rf'label ({REG})', x, op)[0] for x in args(dests)]))
+            return
+        if op == 'phi':
+            if out:
+                raise Host('late-phi')
+            ty, incoming = match(rf'phi ({TYPE}) (.*)', code, op)
+            slot = self.bind(dst, ty)
+            params.append(slot)
+            self.phis[slot] = {}
+            for item in args(incoming):
+                v, pred = match(rf'\[ (.*), ({REG}) \]', item, op)
+                operand(v)
+                if pred in self.phis[slot] and self.phis[slot][pred] != v:
+                    raise Host('multi-edge')
+                self.phis[slot][pred] = v
+            return
+        if op == 'br':
+            if code.startswith('br label '):
+                out.append(('jump', code[9:]))
+            else:
+                cond, yes, no = match(rf'br i1 ({VALUE}), label ({REG}), label ({REG})', code, op)
+                if yes == no:
+                    raise Host('multi-edge')
+                out.append(('branch', val(cond), yes, no))
+            return
+        if op == 'ret':
+            if code == 'ret void':
+                out.append('(return)')
+            else:
+                ty, v = match(rf'ret ({TYPE}) (.*)', code, op)
+                if ty != self.result:
+                    raise Host('return-type')
+                out.append(form('return', val(v)))
+            return
+        if op == 'unreachable':
+            out.append('(unreachable)')
+            return
+        if op in MATH:
+            flags, ty, a, b = match(rf'{op} {FLAGS}{TYPED}, ({VALUE})', code, op)
+            rhs = form('binary', op, q(flags), val(a), val(b))
+        elif op in CAST:
+            flags, src, v, ty = match(rf'{op} {FLAGS}{TYPED} to ({TYPE})', code, op)
+            rhs = form('cast', op, q(flags), typ(src), val(v))
+        elif op in ('icmp', 'fcmp'):
+            pred, argty, a, b = match(rf'{op} ((?:samesign )?[a-z]+) {TYPED}, ({VALUE})', code, op)
+            ty = argty.split(' x ')[0] + ' x i1>' if argty.startswith('<') else 'i1'
+            rhs = form('compare', op, q(pred), typ(argty), val(a), val(b))
+        elif op in ('freeze', 'fneg'):
+            ty, v = match(rf'{op} {TYPED}', code, op)
+            rhs = form(op, val(v))
+        elif op == 'va_arg':
+            base, ty = match(rf'va_arg ptr ({VALUE}), ({TYPE})', code, op)
+            rhs = form('next-argument', val(base))
+            self.effects.add('write')
+        elif op == 'select':
+            ct, cond, ty, a, other, b = match(rf'select {TYPED}, {TYPED}, {TYPED}', code, op)
+            if ty != other:
+                raise Host('select-type')
+            rhs = form('choose', typ(ct), val(cond), val(a), val(b))
+        elif op == 'getelementptr':
+            flags, elem, rest = match(rf'getelementptr {FLAGS}({TYPE}|\[\d+ x {TYPE}\]|{REG}), (.*)', code, op)
+            base, *indices = args(rest)
+            bt, address = match(rf'(ptr|<\d+ x ptr>) (.*)', base, op)
+            if not indices:
+                raise Host(op)
+            ty = bt
+            offsets = []
+            for index in indices:
+                it, idx = match(rf'(i32|i64|<\d+ x i64>) ({VALUE})', index, op)
+                if it.startswith('<'):
+                    ty = it.replace('i64', 'ptr')
+                offsets.append(form(typ(it), val(idx)))
+            rhs = form('offset', q(flags), q(elem), typ(bt), val(address), *offsets)
+        elif op == 'load':
+            vol, ty, base, align = match(rf'load (volatile )?({TYPE}), ptr (.*), align (\d+)', code, op)
+            rhs = form('read', q(vol or ''), val(base), align)
+            self.effects.add('read')
+        elif op == 'store':
+            vol, ty, data, base, align = match(rf'store (volatile )?{TYPED}, ptr (.*), align (\d+)', code, op)
+            out.append(form('write', q(vol or ''), typ(ty), val(data), val(base), align))
+            self.effects.add('write')
+            return
+        elif op in ('extractvalue', 'insertvalue', 'extractelement', 'insertelement', 'shufflevector'):
+            parts = list(args(code[len(op)+1:]))
+            ty, base = match(TYPED, parts[0], op)
+            item = [typ(ty), val(base)]
+            if op in ('insertvalue', 'insertelement', 'shufflevector'):
+                elem, v = match(TYPED, parts[1], op)
+                item.append(form(typ(elem), val(v)))
+            if op.endswith('value'):
+                for index in parts[2 if op == 'insertvalue' else 1:]:
+                    idx, = match(r'(\d+)', index, op)
+                    item.append(idx)
+                    if op == 'extractvalue':
+                        ty = self.layouts.get(ty, ty)
+                        if ty.startswith('['):
+                            ty = ty.split(' x ', 1)[1][:-1]
+                        elif ty.startswith('{'):
+                            ty = list(args(ty[1:-1]))[int(idx)]
+                        else:
+                            raise Host('record-field')
+            else:
+                it, iv = match(TYPED, parts[-1], op)
+                item.append(form(typ(it), val(iv)))
+                if op == 'extractelement':
+                    ty = ty.split(' x ', 1)[1][:-1]
+                elif op == 'shufflevector':
+                    ty = it.split(' x ', 1)[0] + ' x ' + ty.split(' x ', 1)[1]
+            rhs = form(op, *item)
+        elif op == 'alloca':
+            shape, size, count, align = match(rf'alloca ({TYPE})(?:, (i32|i64) ({VALUE}))?, align (\d+)', code, op)
+            ty = 'ptr'
+            rhs = form('stack', q(shape), align, *([size, val(count)] if size else []))
+            self.effects.add('stack')
+        elif op in ('call', 'tail', 'notail'):
+            tail, prefix, ty, vararg, fn, text, attrs = match(
+                rf'((?:tail |notail )?)call ((?:fastcc )?{ATTR})({TYPE}|void) (\([a-z0-9., ]*\) )?({GLOBAL}|{REG})\((.*)\)( #\d+)?', code, 'call-abi')
+            actual = []
+            for arg in args(text):
+                if re.fullmatch(r'metadata ![0-9]+', arg):
+                    actual.append(form('metadata', q(arg[9:])))
+                    continue
+                at, hints, v = match(rf'({TYPE}) ({ATTR})(.*)', arg, 'call-argument')
+                actual.append(form(typ(at), q(hints), val(v)))
+            rhs = form('invoke', q(tail), q(prefix), q(vararg or ''), val(fn), q(attrs or ''), *actual)
+            self.effects.add('call')
+            if ty == 'void':
+                out.append(form('do', rhs))
+                return
+        else:
+            raise Host(op)
+        out.append(form('bind', self.bind(dst, ty), rhs))
+
+    def source(self):
+        blocks = []
+        for label, params, code in self.blocks:
+            lines = []
+            for item in code:
+                if isinstance(item, str):
+                    lines.append(item)
+                elif item[0] == 'try':
+                    lines.append(form('try', item[1], self.edge(label, item[2]), self.edge(label, item[3])))
+                elif item[0] == 'dispatch':
+                    lines.append(form('dispatch', item[1], *(self.edge(label, d) for d in item[2])))
+                elif item[0] == 'case':
+                    lines.append(form('case', item[1], item[2], self.edge(label, item[3]),
+                                      *(form(v, self.edge(label, to)) for v, to in item[4])))
+                elif item[0] == 'jump':
+                    lines.append(form('jump', self.edge(label, item[1])))
+                else:
+                    lines.append(form('branch', item[1], self.edge(label, item[2]), self.edge(label, item[3])))
+            blocks.append('(block ' + q(label) + ' ' + form(*params) + '\n    '
+                          + '\n    '.join(lines) + ')')
+        return ('(native ' + form(q(self.name), *self.meta) + ' ' + typ(self.result) + ' ' + str(self.nargs)
+                + ' ' + form(*self.types) + '\n  ' + '\n  '.join(blocks) + ')\n')
+
+
+def canonical(line):
+    """Compare every instruction independently of the importer and compiler."""
+    label = LABEL.fullmatch(line)
+    if label:
+        return label[1] + ':'
+    text = line.strip()
+    if ' = phi ' in text:
+        head, values = text.split(' [ ', 1)
+        return head, sorted(args('[ ' + values))
+    return text
+
+
+def checked_body(original, generated):
+    # The only permitted differences are presentation and the order of
+    # incoming phi edges. Reattach host metadata to its exact instruction.
+    before = [line for line in original.splitlines() if line.strip()]
+    if not LABEL.fullmatch(before[0]):
+        before.insert(0, '0:')
+    after = generated.splitlines()
+    if len(before) != len(after):
+        raise ValueError('instruction count changed')
+    for a, b in zip(before, after):
+        if canonical(a) != canonical(b):
+            raise ValueError(f'changed instruction {a!r} -> {b!r}')
+
+
+def verify(original, generated):
+    old, new = list(FUNC.finditer(original)), list(FUNC.finditer(generated))
+    if len(old) != len(new):
+        raise ValueError('function count changed')
+    a = b = 0
+    for left, right in zip(old, new):
+        if original[a:left.start(2)] != generated[b:right.start(2)]:
+            raise ValueError('module declaration changed')
+        try:
+            checked_body(left[2], right[2])
+        except ValueError as e:
+            raise ValueError(f'{left[1]}: {e}') from e
+        a, b = left.end(2), right.end(2)
+    if original[a:] != generated[b:]:
+        raise ValueError('module trailer changed')
+
+
+def translate(compiler, path):
+    path = Path(path)
+    original = path.read_text()
+    source = path.with_suffix('.lisp')
+    target = path.with_suffix('.native.ll')
+    report = path.with_suffix('.tsv')
+    functions = list(FUNC.finditer(original))
+    if len(functions) != len(re.findall(r'^define\b', original, re.M)):
+        raise ValueError(f'unrecognized definition in {path}')
+    layouts = dict(re.findall(r'^(' + REG + r') = type (.+)$', original, re.M))
+    pieces, rows = [], []
+    offset = 0
+    for m in functions:
+        header, body = m.groups()
+        name, = match(r'define .*?(' + GLOBAL + r')\(.*', header, 'name')
+        try:
+            fn = Function(header, body, layouts)
+            text = fn.source()
+        except Host as cause:
+            raise ValueError(f'{path}: cannot translate {name}: {cause}') from cause
+        pieces.append(form('linkage', q(original[offset:m.start(2)])))
+        pieces.append(text)
+        offset = m.end(2)
+        rows.append((path.stem, name, 'lispect', ','.join(sorted(fn.effects)) or 'scalar'))
+    pieces.append(form('linkage', q(original[offset:])))
+    source.write_text('\n'.join(pieces) + '\n')
+    lowered = subprocess.check_output([compiler, source], text=True)
+    verify(original, lowered)
+    target.write_text(lowered)
+    report.write_text(''.join('\t'.join(row) + '\n' for row in rows))
+
+
+if __name__ == '__main__':
+    translate(*sys.argv[1:])
