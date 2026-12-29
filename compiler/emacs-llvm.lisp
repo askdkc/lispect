@@ -118,6 +118,52 @@
              (ml-out c (cat "br label %" loop0)) (ml-out c (cat end ":")) "0"))
           (else (ml-call c env x)))))
 
+; The item dialect permits self recursion only in a result position.
+; Inspect every argument, including the initializers of let* bindings.
+(defun ml-tail-count ((x node) (name str) (tail bool)) i64
+  (if (not (group? x)) 0
+    (let ((op (head x)))
+      (when (= op name) (require tail "DEFUN: non-tail recursion"))
+      (fold (i 0 (size x)) (n (if (= op name) 1 0))
+        (+ n (ml-tail-count (at x i) name
+               (and tail (or (and (= op "if") (>= i 2))
+                             (and (= op "let*") (= i (- (size x) 1)))))))))))
+
+; Lower self calls in tail position to parallel parameter updates.
+; Evaluate every argument before replacing any of the current values.
+(defun ml-tail ((c node) (env node) (x node) (name str) (slots node)) unit
+  (cond
+    ((= (head x) name)
+     (let ((args (node "")))
+       (fold (i 1 (size x)) (k 0) (put args (ml-expr c env (at x i))) 0)
+       (fold (i 0 (size slots)) (k 0)
+         (ml-out c (cat4 "store i64 " (get args i) ", ptr " (get slots i))) 0)
+       (ml-out c "br label %again")))
+    ((= (head x) "if")
+     (let ((yes (ml-id c)) (no (ml-id c)) (test (ml-test c (ml-expr c env (at x 1)))))
+       (ml-out c (cat4 "br i1 " test ", label %" (cat3 yes ", label %" no)))
+       (ml-out c (cat yes ":")) (ml-tail c env (at x 2) name slots)
+       (ml-out c (cat no ":")) (ml-tail c env (at x 3) name slots)))
+    ((= (head x) "let*")
+     (let ((local (copy env)))
+       (each (at x 1) (lambda ((b node)) unit
+         (let ((v (ml-expr c local (at b 1)))) (push! local (one (head b) (node v))))))
+       (fold (i 2 (- (size x) 1)) (k 0) (ml-expr c local (at x i)) 0)
+       (ml-tail c local (at x (- (size x) 1)) name slots)))
+    (else (ml-out c (cat "ret i64 " (ml-expr c env x))))))
+
+(defun ml-tail-loop ((c node) (env node) (d node)) unit
+  (let ((slots (node "")) (scope0 (node "")))
+    (each env (lambda ((p node)) unit
+      (let ((slot (ml-slot c)))
+        (put slots slot)
+        (ml-out c (cat4 "store i64 " (get p 0) ", ptr " slot)))))
+    (ml-out c "br label %again")
+    (ml-out c "again:")
+    (fold (i 0 (size env)) (k 0)
+      (push! scope0 (one (get env i) (node (ml-value c (cat "load i64, ptr " (get slots i)))))) 0)
+    (ml-tail c scope0 (at d 4) (get d 1) slots)))
+
 (defun ml-function ((d node)) unit
   (let* ((env (node "")) (args (node "")) (ops (node ""))
          (c (add (two "0" (node "") (node "")) ops)))
@@ -129,12 +175,15 @@
     (each (at d 2) (lambda ((arg0 node)) unit
       (let ((v (cat "%p_" (head arg0))))
         (put args (cat "i64 " v)) (push! env (one (head arg0) (node v))))))
-    (let ((v (ml-seq c env d 4)))
+    (let ((looping (and (begins (get d 1) "lp_dp_") (= (size d) 5)
+                        (> (ml-tail-count (at d 4) (get d 1) true) 0))))
+      (if looping (ml-tail-loop c env d)
+        (ml-out c (cat "ret i64 " (ml-seq c env d 4))))
       (print (cat4 "define internal i64 @ml_" (get d 1) "("
                    (cat (join args ", ") (if (begins (get d 1) "lp_ts_") ") {" ") alwaysinline {"))))
       (print (join (at c 1) "\n"))
       (print (join (at c 0) "\n"))
-      (print (cat3 "ret i64 " v "\n}")))))
+      (print "}"))))
 
 (defun ml-mark? ((name str)) bool
   (or (= name "lp_grow_mark_stack") (= name "lp_process_mark_stack")

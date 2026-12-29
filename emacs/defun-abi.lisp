@@ -1,6 +1,8 @@
 (linkage "; Leaf operations for the pinned Darwin Lisp_Object layout. Each access
 ; checks the tag at the point of use. No untagged address leaves a leaf.
 declare i64 @dp_positions()
+declare i64 @dp_poll()
+declare void @circular_list(i64) noreturn
 declare void @lp_wrong_list(i64) noreturn
 declare void @lp_wrong_cons(i64) noreturn
 declare void @abort() noreturn
@@ -26,6 +28,29 @@ define internal i64 @dp_bad_cons(i64 %x) alwaysinline {
 (native ("@dp_bad_cons") i64 1 ((i64 "%x"))
   (block "0" ()
     (do (invoke "" "" "" "@lp_wrong_cons" "" (i64 "" 0)))
+    (unreachable)))
+
+(linkage "}
+define internal i64 @dp_cycle(i64 %tail) alwaysinline {
+")
+(native ("@dp_cycle") i64 1 ((i64 "%tail"))
+  (block "0" ()
+    (do (invoke "" "" "" "@circular_list" "" (i64 "" 0)))
+    (unreachable)))
+
+(linkage "}
+define internal i64 @dp_length(i64 %n) alwaysinline {
+")
+(native ("@dp_length") i64 1 ((i64 "%n") (i1 "%ok") (i64 "%bits") (i64 "%value"))
+  (block "0" ()
+    (bind 1 (compare icmp "ule" i64 0 "2305843009213693951"))
+    (branch 1 (1) (2)))
+  (block "valid" ()
+    (bind 2 (binary shl "" 0 "2"))
+    (bind 3 (binary or "" 2 "2"))
+    (return 3))
+  (block "overflow" ()
+    (do (invoke "" "" "" "@abort" ""))
     (unreachable)))
 
 (linkage "}
@@ -72,7 +97,7 @@ define internal ptr @dp_base(i64 %x, i64 %tag) alwaysinline {
     (bind 5 (binary and "" 3 4))
     (branch 5 (1) (2)))
   (block "access" ()
-    (bind 6 (binary and "" 0 "-8"))
+    (bind 6 (binary sub "" 0 1))
     (bind 7 (cast inttoptr "" i64 6))
     (return 7))
   (block "invalid" ()

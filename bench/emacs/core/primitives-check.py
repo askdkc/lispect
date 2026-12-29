@@ -4,6 +4,8 @@ import sys
 
 good = "(defun lp_dp_export_fprobe ((arg item)) item (dp_first arg))"
 cases = [
+    good.replace("dp_first arg", "dp_first (lp_dp_export_fprobe arg)"),
+    good.replace("dp_first arg", "dp_length arg"),
     good.replace("dp_first arg", "dp_first 3"),
     good.replace("dp_first arg", "dp_set_first arg 48"),
     good.replace("dp_first arg", "dp_tag arg"),
@@ -21,3 +23,10 @@ for src in [good, *cases]:
     else:
         assert result.returncode > 0 and not result.stdout and result.stderr, result
 print(f"{len(cases)} invalid primitive signatures and accesses rejected")
+
+walk = """(defun lp_dp_until ((cursor item) (slow item)) item
+  (if (= cursor 0) slow
+    (let* ((next (dp_rest cursor))) (lp_dp_until next cursor))))"""
+ir = subprocess.check_output([sys.argv[1], "defun-ir", "-"], input=walk, text=True)
+assert ir.count("br label %again") == 2 and "call i64 @ml_lp_dp_until" not in ir
+print("Typed tail calls lowered to parameter updates and loop back edges")

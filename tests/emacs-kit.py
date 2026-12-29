@@ -149,6 +149,16 @@ def audit(kit, work, reference=None):
     verify_guards(sort_ir)
     assert "call void @__lispect_span(ptr %local, ptr %local, i64 2048, i64 1, i64 %bytes)" in sort_ir
     dispatch = (build / 'core/lispect-primitives.ll').read_text()
+    if "lp_dp_walk" in (kit / "primitives.lisp").read_text():
+        names = {"_Fsafe_length", "_Fproper_list_p", "_Fmemq", "_Fassq", "_Frassq"}
+        def symbols(flags, obj):
+            output = run("nm", flags, build / "core" / obj, text=True)
+            return {row.split()[-1] for row in output.splitlines() if row.strip()}
+        assert names <= symbols("-gU", "lispect-primitives.o")
+        assert names <= symbols("-u", "fns.o")
+        body = dispatch.split("define internal i64 @ml_lp_dp_walk(", 1)[1].split("\n}", 1)[0]
+        assert "call i64 @ml_lp_dp_walk(" not in body and body.count("br label %again") == 3
+        print("Five Lispect list primitives linked with constant-stack traversal")
     verify_guards(dispatch)
     ordinary, command = dispatch.split("define internal { ptr, i64 } @lp_try_command(", 1)
     assert ordinary.count("call void @__lispect_span(ptr %frame,") == 4
@@ -262,6 +272,8 @@ def audit(kit, work, reference=None):
         expansions = macro_transcript(exe)
         if reference:
             assert macro_transcript(reference) == expansions
+            args = ['-Q', '--batch', '-l', ROOT / 'bench/emacs/core/primitives.el']
+            assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)
             args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
                     build / 'selected.sexp']
             assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)

@@ -10,7 +10,7 @@
      byte-code-function-p interpreted-function-p module-function-p char-or-string-p
      integerp integer-or-marker-p numberp number-or-marker-p floatp threadp mutexp
      condition-variable-p car car-safe cdr cdr-safe setcar setcdr remove-pos-from-symbol)
-    (fns.c identity hash-table-p)
+    (fns.c identity safe-length proper-list-p memq assq rassq hash-table-p)
     (buffer.c overlayp)
     (window.c windowp window-configuration-p)
     (character.c characterp)
@@ -45,6 +45,7 @@
     (dp_symbol item item) (dp_code item item) (dp_positions i64)
     (dp_first item item) (dp_rest item item)
     (dp_set_first item item item) (dp_set_rest item item item)
+    (dp_length item i64) (dp_poll i64) (dp_cycle never item)
     (dp_invalid never) (dp_bad_list never item) (dp_bad_cons never item)
     (dp_rest_marker item) (dp_quote_marker item)
     (dp_invoke_marker item) (dp_args_marker item)
@@ -88,6 +89,28 @@
       (while (< (pos p) (size p)) (push! stmts (cc-stmt p)))
       (cc-block env stmts 0 (node "") 0))))
 
+; Accept only the pinned traversal idioms. In particular, changing a
+; comparator, the returned cell or the quit policy requires a new rule.
+(defun dp-list-body ((fn str) (p node) (env node)) node
+  (let* ((mode (cond ((= fn "Fsafe_length") 0) ((= fn "Fproper_list_p") 1)
+                     ((= fn "Fmemq") 2) ((= fn "Fassq") 3) ((= fn "Frassq") 4) (else -1))))
+    (if (< mode 0) (dp-body p env)
+      (let* ((pattern
+               (cond ((= mode 0) "ptrdiff_t len = 0; FOR_EACH_TAIL_SAFE (list) len++; return make_fixnum (len);")
+                     ((= mode 1) "ptrdiff_t len = 0; Lisp_Object last_tail = object; Lisp_Object tail = object;
+                       FOR_EACH_TAIL_SAFE (tail) { len++; rarely_quit (len); last_tail = XCDR (tail); }
+                       if (!NILP (last_tail)) return Qnil; return make_fixnum (len);")
+                     ((= mode 2) "Lisp_Object tail = list; FOR_EACH_TAIL (tail)
+                       if (EQ (XCAR (tail), elt)) return tail; CHECK_LIST_END (tail, list); return Qnil;")
+                     (else (cat3 "Lisp_Object tail = alist; FOR_EACH_TAIL (tail)
+                       if (CONSP (XCAR (tail)) && EQ (" (if (= mode 3) "XCAR" "XCDR")
+                       " (XCAR (tail)), key)) return XCAR (tail); CHECK_LIST_END (tail, alist); return Qnil;"))))
+             (list0 (cond ((= mode 1) "object") ((>= mode 3) "alist") (else "list")))
+             (key (cond ((< mode 2) "(dp_nil)") ((= mode 2) "elt") (else "key"))))
+        (require (= (join p " ") (join (cc-tokens pattern) " ")) "DEFUN: unsupported list traversal")
+        (at (read-all (cat4 "(lp_dp_walk " (decimal mode) " "
+                       (cat4 key " " (cat4 list0 " " list0 " ") (cat list0 " 2 0)")))) 0)))))
+
 (defun dp-entry ((s str) (name str) (start i64) (out node)) node
   (let* ((prefix (cat3 "\nDEFUN (\"" name "\",")) (a (+ (cc-find s prefix start) (bytes prefix)))
          (brace (+ 1 (cc-find s "\n{" a))) (end (+ 2 (cc-find s "\n}" brace)))
@@ -112,7 +135,7 @@
               (push! args (iv-binding (lower arg0) (node "item")))))
           (require (and (= (cc-look ps) "") (<= minimum maximum) (= maximum (size args))
                         (>= minimum 1) (<= maximum 2)) "DEFUN: ABI mismatch"))))
-    (let* ((body (dp-body (cc-tokens (slice s (+ brace 1) (- end 1))) env))
+    (let* ((body (dp-list-body fn (cc-tokens (slice s (+ brace 1) (- end 1))) env))
            (d (two "(" (node "defun") (node (cat "lp_dp_export_" (lower fn))))))
       (push! d args) (put d "item") (push! d body) (put out (iv-text d)))
     (one (decimal end) (iv-num brace))))
@@ -146,7 +169,13 @@
       (let ((row (at rows i)))
         (if (/= file (head row)) s
           (let ((code (dp-file s row (node ""))))
-            (if (= file "data.c") (cat code (dp-host)) code)))))))
+            (cond ((= file "data.c") (cat code (dp-host)))
+                  ((= file "fns.c") (cat code "
+static_assert (USHRT_WIDTH == 16);
+EMACS_INT dp_poll (void);
+EMACS_INT dp_poll (void) { maybe_quit (); return 0; }
+"))
+                  (else code))))))))
 
 (defun dp-host () str
   "
@@ -178,7 +207,7 @@ AVOID lp_wrong_cons (Lisp_Object x) { wrong_type_argument (Qconsp, x); }
     (print "ret i64 %result\n}")))
 
 (defun dp-ir ((src str)) unit
-  (let ((defs (read-all src)) (ops (read-all "let* if - = /= < <= > >= logand and or shr")))
+  (let ((defs (read-all src)) (ops (read-all "let* if + - = /= < <= > >= logand and or shr")))
     (each (dp-specs) (lambda ((row node)) unit (put ops (head row))))
     (each defs (lambda ((d node)) unit
       (require (and (iv-arity d "defun" 4) (begins (get d 1) "lp_dp_")
@@ -192,7 +221,9 @@ AVOID lp_wrong_cons (Lisp_Object x) { wrong_type_argument (Qconsp, x); }
           (require (or (= (get p 1) "item") (and (not exported) (= (get p 1) "i64")))
                    "DEFUN: invalid argument type"))))
       (put ops (get d 1))))
-    (each defs (lambda ((d node)) unit (ml-check-op (at d 4) ops)))
+    (each defs (lambda ((d node)) unit
+      (ml-check-op (at d 4) ops)
+      (ml-tail-count (at d 4) (get d 1) true) (progn0)))
     (each (nm-check-module src "defun") (lambda ((d node)) unit
       (ml-function d)
       (when (begins (get d 1) "lp_dp_export_") (dp-export d))))))

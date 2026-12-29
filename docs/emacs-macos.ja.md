@@ -184,6 +184,14 @@ tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
 ディレクトリを指定します。生成するのは本体のオブジェクト群です。アプリ全体の構築には
 上記の `cross all` を使ってください。
 
+### リスト走査の移植
+
+`fns.c` の `safe-length`、`proper-list-p`、`memq`、`assq`、`rassq` は
+[型付きの Lispect](../emacs/primitives.lisp) で走査します。変換時に元のループと比較式を
+照合し、定義をキットの `primitives.lisp` に生成します。末尾再帰はループに変換されます。
+割り込みの確認とエラー通知には Emacs 本体の機能を使います。以前のキットを使うと
+元の実装が残るため、切り替える場合はソースからキットを再生成してください。
+
 ### 低水準 Lispect のメモリ検査
 
 `lispect-unit` は関数ごとにスタック領域と、`malloc`、`xmalloc`、`xzalloc`、

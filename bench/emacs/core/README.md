@@ -94,7 +94,7 @@ pairs. Changing the guard or loop body disables the optimization.
 The host still provides list and vector conversion, symbol constants,
 the dynamic binding depth, Lisp calls and unwind machinery in this ABI.
 
-The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 53
+The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 58
 selected subrs in eight translation units. It retains the declarations,
 registration records and help text, and replaces their C bodies with
 prototypes. The compiler writes the translated functions to
@@ -103,6 +103,21 @@ prototypes. The compiler writes the translated functions to
 closed set of operations and emits a separate LLVM module. The link
 uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
 that the host objects import those definitions and the app exports them.
+
+Five list subrs share a typed traversal. The frontend matches the
+iteration, comparison and return expressions in `fns.c`. It rejects
+changes to those patterns. Lispect lowers tail calls to parallel
+parameter updates and a loop. The traversal preserves the checkpoint
+schedule of the host's cycle detector, including the reported cycle
+cell. `safe-length` never polls for quit. `proper-list-p` polls every
+65,536 elements. `memq`, `assq` and `rassq` use the normal iterator's
+poll schedule and pass the original list to the dotted-tail error.
+
+Run `Emacs -Q --batch -l bench/emacs/core/list-walk.el` to time these
+subrs. Each row reports the median milliseconds for 21 samples, each
+with 20 traversals of 100,000 cells. The three searches use a missing
+key. The [differential test](primitives.el) separately checks dotted
+tails, cycles, positions and identity of successful results.
 
 The [layout operations](../../../emacs/defun-abi.lisp) check tags
 before field accesses. Pseudovector codes are extracted from the pinned

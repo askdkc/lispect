@@ -4,10 +4,14 @@
 #include <setjmp.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 typedef uint64_t V;
 enum { T = 48 };
 static jmp_buf error_exit;
-static int positions;
+static int positions, polls;
+static V cycle;
+V dp_poll(void) { ++polls; return 0; }
+_Noreturn void circular_list(V tail) { cycle = tail; longjmp(error_exit, 3); }
 V dp_positions(void) { return positions; }
 _Noreturn void lp_wrong_list(V x) { assert(x == 2); longjmp(error_exit, 1); }
 _Noreturn void lp_wrong_cons(V x) { assert(x == 0); longjmp(error_exit, 2); }
@@ -23,7 +27,37 @@ extern V Fcar(V), Fcdr(V), Fcar_safe(V), Fcdr_safe(V), Fsetcar(V,V), Fsetcdr(V,V
 extern V Feq(V,V), Fsymbolp(V), Fremove_pos_from_symbol(V), Fcharacterp(V,V);
 extern V Fbyte_code_function_p(V), Finterpreted_function_p(V), Fintegerp(V);
 extern V Fvectorp(V), Fmultibyte_string_p(V);
+extern V Fsafe_length(V), Fproper_list_p(V), Fmemq(V,V), Fassq(V,V), Frassq(V,V);
+static void check_walk(void) {
+  enum { N = 262144 };
+  V (*cells)[2] = calloc(N, sizeof *cells);
+  assert(cells);
+  V list = 0;
+  for (int i = 0; i < N; i++) {
+    cells[i][0] = 2;
+    cells[i][1] = list;
+    list = (V)cells[i] | 3;
+  }
+  assert(Fsafe_length(list) == 4*N + 2 && polls == 0);
+  assert(Fproper_list_p(list) == 4*N + 2 && polls == 4);
+  polls = 0;
+  assert(!Fmemq(T, list) && polls == 18);
+  V pair[2] = {T, 2}, entry = (V)pair | 3;
+  cells[0][0] = entry;
+  assert(Fmemq(entry, list) == ((V)cells[0] | 3));
+  assert(Fassq(T, list) == entry && Frassq(2, list) == entry);
+  cells[0][1] = 2;
+  assert(!Fproper_list_p(list) && Fsafe_length(list) == 4*N + 2);
+  cells[0][1] = list;
+  assert(!Fproper_list_p(list) && Fsafe_length(list) == 4*(2*N - 2 + N) + 2);
+  assert(Fassq(T, list) == entry);
+  int err = setjmp(error_exit);
+  if (!err) { Fmemq(T, list); assert(0); }
+  assert(err == 3 && cycle == ((V)cells[1] | 3));
+  free(cells);
+}
 int main(void) {
+  check_walk();
   V pair[4] = {99, T, 0, 101}, cell = (V)(pair+1) | 3;
   assert(Fcar(cell) == T && Fcdr(cell) == 0);
   assert(Fsetcar(cell,cell) == cell && Fsetcdr(cell,T) == T);

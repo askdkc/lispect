@@ -47,3 +47,36 @@
   (if (/= (dp_tag x) 5) -1
     (let* ((h (dp_header x)))
       (if (= (logand h 4611686018427387904) 0) -2 (logand (shr h 24) 63)))))
+
+; FOR_EACH_TAIL and FOR_EACH_TAIL_SAFE share Brent's cycle detector.
+; Mode 0 counts safely, 1 checks properness, 2 searches for a member,
+; 3 searches association keys and 4 searches association values.
+(defun lp_dp_list_hit ((mode i64) (cell item) (key item)) i64
+  (if (< mode 2) 0
+    (let* ((v (dp_first cell)))
+      (if (= mode 2) (lp_dp_eq v key)
+        (if (/= (lp_dp_consp v) 0)
+            (lp_dp_eq (if (= mode 3) (dp_first v) (dp_rest v)) key)
+          0)))))
+
+; The checkpoint moves at lengths 2, 6, 14, ... . Beyond 65534 the
+; iterator also polls once per 65536 steps between checkpoints.
+(defun lp_dp_walk ((mode i64) (key item) (original item) (tail item)
+                   (slow item) (limit i64) (n i64)) item
+  (if (= (lp_dp_consp tail) 0)
+      (if (= mode 0) (dp_length n)
+        (if (= mode 1) (if (= tail 0) (dp_length n) (dp_nil))
+          (if (= tail 0) (dp_nil) (dp_bad_list original))))
+    (if (/= (lp_dp_list_hit mode tail key) 0)
+        (if (= mode 2) tail (dp_first tail))
+      (let* ((len (+ n 1))
+             (before (if (and (= mode 1) (= (logand len 65535) 0)) (dp_poll) 0))
+             (next (dp_rest tail))
+             (after (if (and (> mode 1) (or (= len limit) (= (logand len 65535) 65534)))
+                        (dp_poll) 0)))
+        (if (= len limit)
+            (lp_dp_walk mode key original next next (+ (+ limit limit) 2) len)
+          (if (= next slow)
+              (if (= mode 0) (dp_length len)
+                (if (= mode 1) (dp_nil) (dp_cycle next)))
+            (lp_dp_walk mode key original next slow limit len)))))))

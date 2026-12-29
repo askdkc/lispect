@@ -11,8 +11,9 @@
     condition-variable-p hash-table-p overlayp windowp window-configuration-p
     characterp processp obarrayp treesit-parser-p treesit-node-p treesit-compiled-query-p))
 (defconst lp-all (append lp-predicates
-                        '(eq identity car car-safe cdr cdr-safe setcar setcdr remove-pos-from-symbol)))
-(cl-assert (= 53 (length (delete-dups (copy-sequence lp-all)))))
+                        '(eq identity car car-safe cdr cdr-safe setcar setcdr remove-pos-from-symbol
+                          safe-length proper-list-p memq assq rassq)))
+(cl-assert (= 58 (length (delete-dups (copy-sequence lp-all)))))
 (dolist (name lp-all)
   (let ((subr (symbol-function name)))
     (cl-assert (subrp subr))
@@ -66,4 +67,36 @@
           (cl-assert (eq v (lp-direct 'car-safe pair)))
           (lp-direct 'setcdr pair nil)))
     (delete-process proc)))
-(princ "\n53 primitive registrations, dynamic calls, errors and mutations passed\n")
+;; Compare both the observable count and the exact offending list cell.
+(dolist (size '(1 2 3 5 6 7 14 15 30 31 61 62 63 257 65534 65535 65536 131071))
+  (let* ((xs (make-list size 'a)) (last (last xs)))
+    (cl-assert (= size (lp-direct 'safe-length xs) (lp-direct 'proper-list-p xs)))
+    (setcdr last 'dotted)
+    (cl-assert (= size (lp-direct 'safe-length xs)))
+    (cl-assert (null (lp-direct 'proper-list-p xs)))
+    (dolist (fn '(memq assq rassq))
+      (condition-case err
+          (progn (lp-direct fn 'missing xs) (error "Missed dotted tail"))
+        (wrong-type-argument
+         (cl-assert (and (eq (cadr err) 'listp) (eq (caddr err) xs))))))
+    (dolist (start (list 0 (/ size 2) (1- size)))
+      (setcdr last (nthcdr start xs))
+      (cl-assert (null (lp-direct 'proper-list-p xs)))
+      (prin1 (list size start (lp-direct 'safe-length xs)))
+      (dolist (fn '(memq assq rassq))
+        (condition-case err
+            (progn (lp-direct fn 'missing xs) (error "Missed cycle"))
+          (circular-list
+           (prin1 (cl-loop for i below size for p = xs then (cdr p)
+                           when (eq p (cadr err)) return i)))))
+      (setcdr last nil))))
+(dolist (enabled '(nil t))
+  (let* ((symbols-with-pos-enabled enabled)
+         (key 'lp-needle) (position (position-symbol key 42))
+         (entry (cons position position)) (tail (list position entry))
+         (list (cons 'skip tail)))
+    (cl-assert (eq (lp-direct 'memq key list) (and enabled tail)))
+    (dolist (fn '(assq rassq))
+      (cl-assert (eq (lp-direct fn key list) (and enabled entry)))
+      (cl-assert (eq (lp-direct fn position list) entry)))))
+(princ "\n58 primitive registrations, dynamic calls, errors and mutations passed\n")
