@@ -201,7 +201,7 @@ V comp_unit;
 (defun en-lambda ((child node) (ps node)) str
   (let* ((u (at child 9)) (idx (+ 2 (size (at u 4)))))
     (when (= (size ps) 2) (put ps ""))
-    (put ps "nil") (put ps "")
+    (when (= (size ps) 3) (put ps "nil") (put ps ""))
     (put (at u 4) (en-label child))
     (when (en-wide-fixed ps)
       (en-limit-arguments child ps (cat3 "d_reloc[" (decimal idx) "]")))

@@ -391,15 +391,24 @@
       (let ((b (copy (at env i))))
         (set-at! b 0 (node (cat3 "a[" (decimal i) "]"))) (push! inner b) 0))
     (let* ((ps (em-params child inner (at x 1))) (spec (at x start))
-           (command (and (en-mode f) (en-captured-mode) (= (head x) "internal-make-closure")
-                         (= (head spec) "interactive")))
+           (converted (and (en-mode f) (en-captured-mode) (= (head x) "internal-make-closure")))
+           (command (and converted (= (head spec) "interactive")))
            (v (em-seq child inner x (if command (+ 1 start) start))))
       (when command
-        (unless (or (= (size spec) 1)
-                    (and (= (size spec) 2)
-                         (or (= (get spec 1) "nil") (begins (get spec 1) "\""))))
-          (em-reject f "closure-interactive"))
-        (put ps (if (= (size spec) 1) "nil" (get spec 1))))
+        (cond
+          ((= (size spec) 1) (put ps "nil"))
+          ((/= (size spec) 2) (em-reject f "closure-interactive") (progn0))
+          ((group? (at spec 1))
+           ; Resolve the argument thunk before assigning the command slot.
+           (put ps "") (put ps "nil") (put ps "")
+           (put ps (en-interactive child (at spec 1))))
+          ((or (= (get spec 1) "nil") (begins (get spec 1) "\""))
+           (put ps (get spec 1)))
+          (else (em-reject f "closure-interactive") (progn0))))
+      (when (and converted (begins (get x 3) "\""))
+        (when (= (size ps) 2) (put ps ""))
+        (when (= (size ps) 3) (put ps "nil") (put ps ""))
+        (set-at! ps 3 (at x 3)))
       (em-line child (cat3 "return " v ";"))
       (unless (en-mode f) (put (at f 7) (em-emit-fn child id)))
       (let ((fn (if (en-mode f) (em-save f (en-lambda child ps))
@@ -414,7 +423,9 @@
 ; in order, as the hidden prefix of the native function's argument list.
 (defun em-closure ((f node) (env node) (x node)) str
   (let ((captured (node "")))
-    (if (not (and (>= (size x) 5) (= (get x 3) "nil")
+    (if (not (and (>= (size x) 5)
+                  (or (= (get x 3) "nil")
+                      (and (en-captured-mode) (= (size (at x 2)) 0) (begins (get x 3) "\"")))
                   (or (group? (at x 2)) (= (get x 2) "nil")) (<= (size (at x 2)) 128)))
       (em-reject f "closure-layout")
       (progn
