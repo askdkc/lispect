@@ -13,7 +13,7 @@ Lispect は静的型付きの Lisp コンパイラです。AI エージェント
 curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
 ```
 
-新しいターミナルで `lispect` を実行すると対話モード（REPL）が始まります。`:quit` で終了します。Linux でコードを実行するには Clang が必要です。
+新しいターミナルで `lispect` を実行すると対話モード（REPL）が始まります。`(quit)` または `:quit` で終了します。Linux でコードを実行するには Clang が必要です。
 
 ## macOS で Emacs をビルド
 

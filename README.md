@@ -13,7 +13,7 @@ The next agent may never see the original conversation. If its changes break the
 curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
 ```
 
-In a new terminal, run `lispect` to start the REPL. Type `:quit` to exit. Running code on Linux requires Clang.
+In a new terminal, run `lispect` to start the REPL. Type `(quit)` or `:quit` to exit. Running code on Linux requires Clang.
 
 ## Build Emacs on macOS
 

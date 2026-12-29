@@ -7,7 +7,7 @@ Run this command in the extracted folder.
 ./install.sh
 ```
 
-新しいターミナルで `lispect` が使えます。
-Open a new terminal to use `lispect`.
+新しいターミナルで `lispect` を起動し、`(quit)` または `:quit` で終了します。
+Run `lispect` in a new terminal. Type `(quit)` or `:quit` to exit.
 
 [詳細 / Guide](docs/arm64.md)

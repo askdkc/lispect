@@ -3,6 +3,8 @@
 Extract the entire archive and keep its headers with the compiler.
 Only run programs you trust. Lispect programs can launch subprocesses.
 
+Type `(quit)` or `:quit` to exit the REPL.
+
 ## Linux
 
 Install the latest release with one command.

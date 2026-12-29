@@ -85,6 +85,8 @@ esac
     else
         codesign --verify --strict ./lispect
         test "$(./lispect --version)" = "lispect $version"
+        printf '(quit)\n:help\n' | ./lispect > "$tmp/repl.log" 2>&1
+        test ! -s "$tmp/repl.log"
         # Exercise both entry points outside the archive without a checkout.
         (
             export HOME="$tmp/home"

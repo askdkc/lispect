@@ -69,6 +69,11 @@ def main():
         root = verify / name
         cli = root / COMPILER
         check(root, reported, cli, '--version')
+        repl = subprocess.run([cli], cwd=root, input='(quit)\n:help\n', text=True,
+                              capture_output=True, check=True, timeout=30)
+        if repl.stdout or repl.stderr:
+            raise SystemExit(f'Expected a silent REPL exit: {repl.stdout!r} {repl.stderr!r}')
+        print('REPL (quit) passed')
         check(root, '42', cli, 'eval', '(+ 20 22)')
         check(root, 'verified 10 obligations', cli, 'verify', 'examples/verified.lisp')
         check(verify, '42', cli if WINDOWS else root / 'bin/lispect',
