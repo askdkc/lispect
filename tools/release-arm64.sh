@@ -1,7 +1,8 @@
 #!/bin/sh
-# Developer ID by default. The explicit CI mode keeps the ad hoc signature.
+# Developer ID by default. The CI previews keep their ad hoc signatures.
 # Run at repository root after make test-arm64.
 set -eu
+scripts=$(cd "$(dirname "$0")" && pwd)
 if [ "${1-}" = --cross ]; then
     runner="$PWD/target/linux-vm/runner"
     version=$("$runner" target/arm64/lispect --version | awk '{print $2}')
@@ -32,17 +33,21 @@ case "${1-}" in
     codesign --verify --strict "$dir/lispect"
     codesign -dvv "$dir/lispect" 2>&1 | grep -i adhoc
     ;;
-  "")
+  --notarized)
+    "$scripts/macos-signature.sh" "$dir/lispect"
+    test "$(shasum -a 256 "$dir/lispect" | cut -d' ' -f1)" = "${LISPECT_SIGNED_SHA256:?missing notarized digest}"
+    codesign --verify --strict --check-notarization "$dir/lispect"
+    ;;
+  ""|--notarize)
     codesign --force --options runtime --timestamp --identifier "$identifier" \
         --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
-    codesign --verify --strict "$dir/lispect"
-    details=$(codesign -dvvv "$dir/lispect" 2>&1)
-    printf '%s\n' "$details" | grep -Fx "Identifier=$identifier"
-    printf '%s\n' "$details" | grep '^Authority=Developer ID Application:'
-    printf '%s\n' "$details" | grep '^Timestamp='
-    printf '%s\n' "$details" | grep 'flags=.*runtime'
+    if [ "${1-}" = --notarize ]; then
+        "$scripts/notarize-macos.sh" "$dir/lispect"
+    else
+        "$scripts/macos-signature.sh" "$dir/lispect"
+    fi
     ;;
-  *) echo "usage: $0 [--ad-hoc|--cross]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--ad-hoc|--cross|--notarize|--notarized]" >&2; exit 2 ;;
 esac
 (
     cd "$tmp"
@@ -50,6 +55,7 @@ esac
     mkdir verify
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
+    cmp "$dir/lispect" ./lispect
     if [ "${1-}" = --cross ]; then
         export LISPECT_RUNTIME_DIR="$PWD/compiler"
         test "$("$runner" ./lispect --version)" = "lispect $version"

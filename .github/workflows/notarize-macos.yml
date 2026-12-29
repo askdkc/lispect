@@ -1,0 +1,95 @@
+name: Notarize macOS
+
+on:
+  push:
+    branches: [ci/macos-notarization]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag with a locally Developer ID signed macOS archive
+        required: true
+        type: string
+      verify_only:
+        description: Check the Developer ID signature without sending anything to Apple
+        type: boolean
+        default: true
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  policy-tests:
+    if: github.ref == 'refs/heads/ci/macos-notarization'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check rejection paths with simulated Apple tools
+        run: tests/macos-notary.sh
+
+  notarize:
+    # Manual calls only read the normal release file. Tag calls build from source.
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.tag != '') ||
+      (github.ref_type == 'tag' && inputs.tag == '')
+    runs-on: macos-latest
+    timeout-minutes: 50
+    environment: macos-signing
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Require a release revision from main
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          git merge-base --is-ancestor "refs/tags/$TAG^{commit}" origin/main
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$GITHUB_SHA"
+          fi
+      - name: Verify the locally signed release archive
+        if: github.ref_type == 'branch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="lispect-${TAG#v}-macos-arm64.tar.gz"
+          mkdir -p target/arm64
+          gh release download "$TAG" -p "$archive" -p "$archive.sha256" -D target/arm64
+          (cd target/arm64 && shasum -a 256 "$archive" | cmp - "$archive.sha256")
+          tools/check-signed-archive.sh "$TAG" "target/arm64/$archive" target/arm64/lispect
+      - name: Build the tagged compiler without signing credentials
+        if: github.ref_type == 'tag'
+        run: |
+          test "$(uname -m)" = arm64
+          make arm64
+          test "$(target/arm64/lispect --version)" = "lispect ${TAG#v}"
+      - name: Sign in a temporary keychain
+        id: sign
+        if: github.ref_type == 'tag'
+        env:
+          MACOS_P12_BASE64: ${{ secrets.MACOS_P12_BASE64 }}
+          MACOS_P12_PASSWORD: ${{ secrets.MACOS_P12_PASSWORD }}
+        run: tools/sign-macos-ci.sh target/arm64/lispect
+      - name: Submit the CLI and verify the online ticket
+        if: github.ref_type == 'tag' || !inputs.verify_only
+        env:
+          NOTARY_KEY_BASE64: ${{ secrets.NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER_ID: ${{ secrets.NOTARY_ISSUER_ID }}
+        run: tools/notarize-macos.sh target/arm64/lispect
+      - name: Package the exact notarized executable and test it
+        if: github.ref_type == 'tag'
+        env:
+          LISPECT_SIGNED_SHA256: ${{ steps.sign.outputs.digest }}
+        run: tools/release-arm64.sh --notarized
+      - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
+        with:
+          name: approved-macos-arm64
+          path: target/release-arm64/lispect-*.tar.gz*
+          if-no-files-found: error
+          retention-days: 7
