@@ -1,0 +1,79 @@
+name: Linux x86-64 self-host
+
+on:
+  push:
+    branches: [ci/linux-self-host]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CC: clang
+      LISPECT_RUNTIME_DIR: ${{ github.workspace }}/compiler
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check the runner and install the solver
+        run: |
+          uname -a
+          test "$(uname -sm)" = "Linux x86_64"
+          clang --version
+          if ! command -v z3; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends z3
+          fi
+          z3 --version
+      - name: Bootstrap from the checked-in seed on Linux
+        run: |
+          sha256sum --check bootstrap/lispect-arm64.sha256
+          make linux-x86_64
+          tools/lispect check examples/closures.lisp
+          tools/lispect emit-c compiler/lispect.lisp > target/x86_64/bootstrap.c
+          test -s target/x86_64/bootstrap.c
+      - name: Rebuild twice and compare generated C and native executables
+        run: |
+          make selfhost HOST=target/x86_64/lispect
+          sha256sum target/x86_64/bootstrap.c target/selfhost/{next,rebuilt}.c
+          cmp target/x86_64/bootstrap.c target/selfhost/next.c
+          cmp target/selfhost/next.c target/selfhost/rebuilt.c
+          file target/x86_64/lispect target/selfhost/{next,lispect}
+          sha256sum target/selfhost/{next,lispect}
+          cmp target/selfhost/next target/selfhost/lispect
+      - name: Verify each generation and exercise native processes
+        run: |
+          expect() {
+            local expected="$1" actual
+            shift
+            actual=$("$@")
+            printf '%s => %s\n' "$*" "$actual"
+            test "$actual" = "$expected"
+          }
+          for compiler in target/x86_64/lispect target/selfhost/next target/selfhost/lispect; do
+            expect 42 "$compiler" eval '(+ 20 22)'
+            expect 'verified 10 obligations' "$compiler" verify examples/verified.lisp
+            expect 'process ok' "$compiler" run tests/windows-process.lisp
+            expect 'solver ok' "$compiler" run tests/windows-process.lisp solver
+          done
+          expect 42 target/selfhost/lispect run examples/closures.lisp
+          expect $'2\n1\nGo!' target/selfhost/lispect run examples/script.lisp 2
+          if target/selfhost/lispect verify examples/rejected/overflow.lisp 2>target/overflow.log; then
+            echo 'Expected the invalid theorem to fail' >&2
+            exit 1
+          fi
+          grep -F E_PROOF target/overflow.log
+          make test-hosted
+      - name: Exercise the ARM64 seed through the Linux runner
+        run: |
+          make target/linux-vm/runner WIN_OUT=target/linux-vm ROSETTA_HOST=target/selfhost/lispect
+          gzip -dc bootstrap/lispect-arm64.gz > target/seed.arm64
+          runner=target/linux-vm/runner
+          "$runner" target/seed.arm64 check examples/closures.lisp
+          test "$("$runner" target/seed.arm64 eval '(+ 20 22)')" = 42
+          test "$("$runner" target/seed.arm64 verify examples/verified.lisp)" = 'verified 10 obligations'
+          test "$("$runner" target/seed.arm64 run tests/windows-process.lisp)" = 'process ok'
