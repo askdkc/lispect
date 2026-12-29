@@ -147,7 +147,21 @@ V comp_unit;
 (defun en-small ((i i64)) bool
   (and (>= i -2305843009213693952) (<= i 2305843009213693951)))
 (defun en-attach ((f node) (u node) (base str)) unit
-  (push! f u) (put f base) (push! f (node "")))
+  (push! f u) (put f base) (push! f (node "")) (push! f (node "")))
+; Capture the original compiler's special variables in the generated
+; code. A mutable flag set by top_level_run is lost on dump relocation.
+(defun en-declaration ((f node) (form node)) unit
+  (fold (i 1 (size form)) (n 0)
+    (let ((clause (at form i)))
+      (when (= (head clause) "lispect-special")
+        (fold (j 1 (size clause)) (k 0)
+          (let ((name (get clause j)))
+            (require (and (em-name? name) (not (found (lookup (at f 3) name))))
+                     "invalid dynamic local declaration")
+            (put (at f 12) name) 0))) 0))
+  (progn0))
+(defun en-special ((f node) (name str)) bool
+  (found (lookup (at f 12) name)))
 (defun en-label ((f node)) str (cat "lp_" (get f 8)))
 (defun en-function ((f node) (ps node)) str
   (let ((names (node "")) (values (node "")) (out (node "")))
@@ -427,8 +441,8 @@ static int lp_preloaded(V sym,V unit_file){
     (each (at f 1) (lambda ((entry node)) unit
       (let* ((s (tag entry)) (i (+ base (pos (at entry 0)))) (v (cat3 "POOL[" (decimal i) "]")))
         (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat (en-read u s) ");")))
-        ; Library capture has already ruled out special parameters and
-        ; locals in the original byte compilation environment. A later
+        ; Library capture has already classified special locals and
+        ; ruled out special parameters in the byte compilation environment. A later
         ; defvar in an unrelated package must not change their scope.
         (when (and (not (en-library-mode)) (> (size entry) 1))
           (en-start u (cat4 "dynamic_slot[" (decimal i) "]=!!F1(941," (cat v ");"))))
@@ -661,9 +675,11 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-local-bind ((f node) (env node) (name str) (value str) (counter str)) unit
   (if (not (em-name? name)) (progn (em-reject f "binding") (progn0))
     (let* ((sym (em-ref f name)) (entry (lookup (at f 1) name))
-           (flag (cat3 "dynamic_slot[" (decimal (+ (integer (get f 10)) (pos (at entry 0)))) "]"))
+           (flag (cond ((en-special f name) "1")
+                       ((en-library-mode) "0")
+                       (else (cat3 "dynamic_slot[" (decimal (+ (integer (get f 10)) (pos (at entry 0)))) "]"))))
            (local (em-slot f)))
-      (put entry "dynamic")
+      (unless (or (en-special f name) (en-library-mode)) (put entry "dynamic"))
       (em-line f (cat4 "if(" flag "){R(12,void(*)(V,V))(" (cat4 sym "," value ");")))
       (em-line f (cat4 "++" counter ";" (cat local "=NIL;}else{")))
       (em-set f local (if (found (at f 6)) (em-two f "cons" value "NIL") value))
@@ -1001,7 +1017,8 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-owned-let ((f node) (env node) (x node)) str
   (if (not (and (not (found (at f 6))) (or (= (size x) 3) (= (size x) 4))
                 (= (size (at x 1)) 1) (= (size (at (at x 1) 0)) 2)
-                (em-name? (head (at (at x 1) 0))) (en-primitive? f "cons")))
+                (em-name? (head (at (at x 1) 0)))
+                (not (en-special f (head (at (at x 1) 0)))) (en-primitive? f "cons")))
     (en-locals f env x)
     (let* ((p (at (at x 1) 0)) (name (head p)) (rhs (at p 1))
            (pair (and (= (size x) 3) (iv-arity rhs "cons" 2)

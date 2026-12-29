@@ -22,7 +22,9 @@
       text)))
 
 (defun lispect--expanded-form (signature name args body)
-  (let* ((env (append (mapcar #'car byte-compile--known-dynamic-vars) byte-compile--seen-defvars))
+  (let* ((env byte-compile-bound-variables)
+         (lispect--functions byte-compile-function-environment)
+         (lispect--specials nil)
          (doc (and (cdr body) (stringp (car body)) (pop body)))
          (spec (when (eq (car-safe (car body)) 'interactive) (pop body))))
     (when (and signature (lispect-name-p name)
@@ -33,6 +35,7 @@
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
       (when spec (push (lispect-command-form signature) body))
+      (setq body (lispect-with-specials body))
       (when args (setq doc (help-add-fundoc-usage doc args)))
       (let ((print-escape-newlines t) (print-escape-control-characters t)
             (print-length nil) (print-level nil) (print-quoted nil))

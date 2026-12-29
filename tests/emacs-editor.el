@@ -1,6 +1,7 @@
 ;;; -*- lexical-binding: t; -*-
 ;; Check command behavior against this Emacs's own preloaded native code.
 (require 'cl-lib)
+(load (expand-file-name "emacs-unit-path.el" (file-name-directory load-file-name)) nil t t)
 (require 'replace)
 (let* ((original-count (symbol-function 'count-words))
        (original-search (symbol-function 'how-many))
@@ -10,7 +11,7 @@
   (load suite nil t t)
   (cl-assert (equal expected-form (interactive-form 'back-to-indentation)))
   (dolist (fn '(back-to-indentation how-many count-words delete-horizontal-space))
-    (cl-assert (file-equal-p suite (native-comp-unit-file (subr-native-comp-unit (symbol-function fn))))))
+    (cl-assert (lispect-test-same-path-p suite (native-comp-unit-file (subr-native-comp-unit (symbol-function fn))))))
   (with-temp-buffer
     (insert "    abc")
     (call-interactively #'back-to-indentation)

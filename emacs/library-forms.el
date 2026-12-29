@@ -7,10 +7,24 @@
        (string-match-p "\\`[a-zA-Z_+*/<>=~%-][a-zA-Z0-9_+*/<>=~%:.-]*\\'" (symbol-name s))))
 
 (defun lispect-binding-p (s env)
-  ;; A dynamic binding flag in an ELN's static storage does not survive
-  ;; pdump.  Only admit lexical variables without an enclosing binding.
+  ;; Parameters must still be lexical. Dynamic lets carry an explicit
+  ;; declaration so their kind survives dump relocation.
   (and (lispect-name-p s) (not (memq s '(nil t)))
        (not (special-variable-p s)) (not (memq s env))))
+
+(defvar lispect--specials nil)
+(defvar lispect--functions nil)
+
+(defun lispect-local-p (s env)
+  (when (and (lispect-name-p s) (not (memq s '(nil t))))
+    (when (and (or (special-variable-p s) (memq s env)) (not (memq s lispect--specials)))
+      (push s lispect--specials))
+    t))
+
+(defun lispect-with-specials (body)
+  (if lispect--specials
+      (cons (list 'declare (cons 'lispect-special (reverse lispect--specials))) body)
+    body))
 
 (defun lispect-literal-p (x)
   (or (fixnump x) (lispect-name-p x) (keywordp x)
@@ -55,9 +69,9 @@
       (and (proper-list-p (cadr x))
            (seq-every-p
             (lambda (b)
-              (if (symbolp b) (lispect-binding-p b env)
+              (if (symbolp b) (lispect-local-p b env)
                 (and (proper-list-p b) (<= 1 (length b) 2)
-                     (lispect-binding-p (car b) env) (funcall check (cadr b)))))
+                     (lispect-local-p (car b) env) (funcall check (cadr b)))))
             (cadr x))
            (seq-every-p check (cddr x))))
      ((eq (car x) 'setq)
@@ -73,7 +87,8 @@
                           (seq-every-p check branch))) (cdr x)))
      ((or (memq (car x) '(if and or progn prog1 while save-excursion save-current-buffer save-restriction))
           (and (lispect-name-p (car x))
-               (fboundp (car x)) (not (macrop (car x)))
                (not (special-form-p (car x)))
-               (not (autoloadp (symbol-function (car x))))))
+               (or (byte-code-function-p (cdr (assq (car x) lispect--functions)))
+                   (and (fboundp (car x)) (not (macrop (car x)))
+                        (not (autoloadp (symbol-function (car x))))))))
       (seq-every-p check (cdr x))))))

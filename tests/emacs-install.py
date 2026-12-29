@@ -31,6 +31,8 @@ with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
     if libraries.is_file():
         subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-library.el").resolve(),
                         libraries], cwd=root, check=True)
+        subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-special.el").resolve()],
+                       cwd=root, check=True)
     invalid = root / "broken"
     app_link = invalid / "Lispect.app"
     (invalid / "editor").mkdir(parents=True)

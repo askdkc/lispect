@@ -4,6 +4,7 @@
 
 (defun lispect-definition (name fn)
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
+        (lispect--specials nil)
         (signature (lispect-signature fn))
         (doc (and (> (length fn) 4) (aref fn 4))))
     (when (and (lispect-name-p name) signature
@@ -20,6 +21,7 @@
           ;; Keep argument names in the same form as byte-compile-lambda.
           (when args (setq doc (help-add-fundoc-usage doc args)))
           (when (nth 1 signature) (push (lispect-command-form signature) body))
+          (setq body (lispect-with-specials body))
           (list name (file-relative-name source (car load-path)) signature
                 (cons 'defun (cons name (cons args (if doc (cons doc body) body))))))))))
 

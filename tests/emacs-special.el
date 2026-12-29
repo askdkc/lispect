@@ -1,0 +1,47 @@
+;;; emacs-special.el --- Check dynamic scope in the dump and lazy units -*- lexical-binding: t; -*-
+
+(require 'cl-lib)
+(require 'cl-seq)
+(require 'comint)
+(when (fboundp 'lispect--fn)
+  (dolist (s '(clipboard-kill-region comint-clear-buffer cl-member))
+    (cl-assert (subr-native-elisp-p (symbol-function s)) nil "%s was not compiled" s)))
+
+;; Observe the dynamic environment from another function, without
+;; reading or modifying the actual clipboard or a live process.
+(let ((select-enable-clipboard nil)
+      (comint-buffer-maximum-size 871))
+  (cl-letf (((symbol-function 'kill-region)
+             (lambda (&rest _)
+               (garbage-collect)
+               (list select-enable-clipboard comint-buffer-maximum-size)))
+            ((symbol-function 'comint-truncate-buffer)
+             (lambda (&rest _) (clipboard-kill-region 1 2))))
+    (cl-assert (equal (comint-clear-buffer) '(t 0)))
+    (cl-assert (equal (clipboard-kill-region 1 2) '(t 871)))
+    (cl-assert (null select-enable-clipboard))
+    (cl-assert (= comint-buffer-maximum-size 871))
+    (cl-letf (((symbol-function 'kill-region)
+               (lambda (&rest _)
+                 (throw 'escape (list select-enable-clipboard comint-buffer-maximum-size)))))
+      (cl-assert (equal (catch 'escape (comint-clear-buffer)) '(t 0))))
+    (cl-assert (null select-enable-clipboard))
+    (cl-assert (= comint-buffer-maximum-size 871))
+    (cl-letf (((symbol-function 'kill-region)
+               (lambda (&rest _)
+                 (signal 'error (list select-enable-clipboard comint-buffer-maximum-size)))))
+      (cl-assert (equal (condition-case err (comint-clear-buffer) (error err))
+                        '(error t 0))))
+    (cl-assert (null select-enable-clipboard))
+    (cl-assert (= comint-buffer-maximum-size 871))))
+
+;; Nested keyword dispatch uses dynamic compiler temporaries in cl-seq.
+(let ((items '((1 . a) (2 . b) (3 . c))))
+  (cl-assert (eq (cl-member 2 items :test #'= :key #'car) (cdr items)))
+  (cl-assert (eq (cl-member 2 items :test-not #'/= :key #'car) (cdr items)))
+  (cl-assert (eq (cl-member 'c items :key
+                            (lambda (pair)
+                              (cl-member 7 '(6 7) :test #'=)
+                              (cdr pair)))
+                 (cddr items))))
+(princ "Nested native dynamic bindings, GC, throw and error restoration passed\n")

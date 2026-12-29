@@ -1,10 +1,11 @@
 ;;; -*- lexical-binding: t; -*-
 (require 'cl-lib)
+(load (expand-file-name "emacs-unit-path.el" (file-name-directory load-file-name)) nil t t)
 (let* ((units (file-name-as-directory (expand-file-name (pop command-line-args-left))))
        (selection (pop command-line-args-left))
        (count 0)
        (system-dir (expand-file-name "../.." units)))
-  (cl-assert (file-equal-p system-dir (car (last native-comp-eln-load-path))))
+  (cl-assert (lispect-test-same-path-p system-dir (car (last native-comp-eln-load-path))))
   (with-temp-buffer
     (insert-file-contents selection)
     (while (not (eobp))
@@ -12,7 +13,9 @@
              (name (car row)) (fn (symbol-function name))
              (expected (expand-file-name (format "lispect-preload-%03d.eln" (/ count 100)) units)))
         (cl-assert (and (subrp fn) (subr-native-elisp-p fn)) nil "%s is not native" name)
-        (cl-assert (file-equal-p expected (native-comp-unit-file (subr-native-comp-unit fn))))
+        (let ((actual (native-comp-unit-file (subr-native-comp-unit fn))))
+          (cl-assert (lispect-test-same-path-p expected actual) nil
+                     "%s loaded from %s, expected %s" name actual expected))
         (cl-assert (equal (list (func-arity fn) (interactive-form fn) (command-modes fn)) (nth 2 row)))
         (cl-assert (string-suffix-p (concat "/" (cadr row) "c") (symbol-file name 'defun)))
         (cl-incf count))

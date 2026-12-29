@@ -1,5 +1,6 @@
 ;;; emacs-library.el --- Check lazy loading and relocation -*- lexical-binding: t; -*-
 (require 'cl-lib)
+(load (expand-file-name "emacs-unit-path.el" (file-name-directory load-file-name)) nil t t)
 (let* ((manifest (pop command-line-args-left))
        (dir (expand-file-name (concat comp-native-version-dir "/lispect/")
                               (car (last native-comp-eln-load-path))))
@@ -39,7 +40,7 @@
           (cl-incf commands))
         (when (eq (cdar expected) 'many) (cl-incf variadic))
         (cl-assert (equal (subr-name fn) (format "lp_%s" slot)))
-        (cl-assert (file-equal-p (expand-file-name (format "lib-%d.eln" id) dir)
+        (cl-assert (lispect-test-same-path-p (expand-file-name (format "lib-%d.eln" id) dir)
                                  (native-comp-unit-file (subr-native-comp-unit fn))))
         (cl-assert (= slot (gethash id seen 0)))
         (puthash id (1+ slot) seen)
