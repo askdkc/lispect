@@ -80,6 +80,28 @@ def audit_loop_guards(ir):
     return count
 
 
+def audit_closure_edge(kit, build):
+    """Verify both the patched evaluator and rejection before emission."""
+    unit = ROOT / "target/arm64/lispect-unit"
+    edge = ROOT / "emacs/closure-dispatch.lisp"
+    source = kit / "core/eval.lisp"
+    generated = run(unit, source, edge)
+    assert generated == (build / "core/eval.native.ll").read_bytes()
+    assert b"call { ptr, i64 } @lp_try_closure(" in generated
+    original = source.read_text()
+    with tempfile.TemporaryDirectory() as tmp:
+        bad = Path(tmp) / "eval.lisp"
+        for before, after in [
+                ("(jump (14 34 22))", "(jump (14 22 34))"),
+                ('(bind 33 (offset "inbounds nuw " "i8" ptr 18 (i64 "24")))',
+                 '(bind 33 (offset "inbounds nuw " "i8" ptr 18 (i64 "16")))'),
+                ('("@funcall_lambda"', '("@other_lambda"')]:
+            assert before in original
+            bad.write_text(original.replace(before, after))
+            result = subprocess.run([unit, bad, edge], capture_output=True)
+            assert result.returncode and not result.stdout and b"closure" in result.stderr
+
+
 def audit(kit, work, reference=None):
     build = work / 'build'
     contents = work / 'Lispect.app/Contents'
@@ -114,6 +136,10 @@ def audit(kit, work, reference=None):
             selected += len(re.findall(rb'^  %lp\.base\.\d+ = select i1 ', ir, re.M))
             guarded_joins += ir.count(b'call void @__lispect_span(ptr %lp.base.')
         inputs[group] = set(names)
+    dispatch = (build / 'core/lispect-primitives.ll').read_text()
+    verify_guards(dispatch)
+    assert dispatch.count("call void @__lispect_span(ptr %frame,") == 3
+    audit_closure_edge(kit, build)
     assert all(guards.values()), guards
     assert loop_guards, "No guarded loop-carried pointers"
     print(f"Bounds checks on {loop_guards} loop-carried addresses")
@@ -184,6 +210,8 @@ def audit(kit, work, reference=None):
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-expanded.el',
                   cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',
+                  cwd=tmp, text=True).strip())
+        print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-closure-dispatch.el',
                   cwd=tmp, text=True).strip())
         subprocess.run([sys.executable, ROOT / 'tests/emacs-sites.py', exe], cwd=tmp, check=True)
         subprocess.run([sys.executable, ROOT / 'tests/emacs-closures.py',

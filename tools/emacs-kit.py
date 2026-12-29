@@ -134,11 +134,17 @@ def port_objects(kit, work):
     for op, data, backend, obj in [
             ("sort-ir", (ROOT / "emacs/timsort.lisp").read_bytes(), "sort", "lispect-sort"),
             ("defun-ir", (ROOT / "emacs/primitives.lisp").read_bytes() + b"\n" +
-             (kit / "primitives.lisp").read_bytes(), "defun", "lispect-primitives")]:
+             (kit / "primitives.lisp").read_bytes() + b"\n" +
+             (ROOT / "emacs/closure.lisp").read_bytes(), "defun", "lispect-primitives")]:
         ir = work / (obj + ".ll")
         with ir.open("xb") as dest:
             run(tool, op, "-", input=data, stdout=dest)
             dest.write((ROOT / "compiler" / f"emacs-{backend}.ll").read_bytes())
+            if backend == "defun":
+                dispatch = subprocess.check_output(
+                    [BIN / "lispect-unit", ROOT / "emacs/closure-abi.lisp"])
+                IMPORT["without_spans"](dispatch.decode())
+                dest.write(dispatch)
         run("clang", "-arch", "arm64", "-O3", "-Wno-override-module", "-Xclang",
             "-llvm-verify-each", "-x", "ir", "-c", ir, "-o", work / (obj + ".o"))
 
@@ -681,7 +687,9 @@ def rebuild(kit, dest, jobs):
     dest.mkdir(parents=True, exist_ok=False)
     shutil.copytree(kit / "Contents", dest / "Lispect.app/Contents")
     for group in ("core", "gnu", "helpers"):
-        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs)
+        edge = ROOT / "emacs/closure-dispatch.lisp" if group == "core" else None
+        REBUILD['rebuild'](BIN / "lispect-unit", kit / group, dest / "build" / group, jobs,
+                           closure_dispatch=edge)
     link(kit, dest, config["link"])
     dump(kit, dest, jobs)
 

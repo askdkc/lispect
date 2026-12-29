@@ -15,7 +15,7 @@ def objects(directory):
     return names
 
 
-def rebuild(compiler, source, dest, jobs):
+def rebuild(compiler, source, dest, jobs, *, closure_dispatch=None):
     names = objects(source)
     if not 1 <= jobs <= 64:
         raise ValueError("expected 1..64 jobs")
@@ -26,7 +26,10 @@ def rebuild(compiler, source, dest, jobs):
         stem = name[:-2]
         ir = dest / (stem + ".native.ll")
         with ir.open("xb") as output:
-            subprocess.run([compiler, source / (stem + ".lisp")], stdout=output, check=True)
+            cmd = [compiler, source / (stem + ".lisp")]
+            if closure_dispatch and name == "eval.o":
+                cmd.append(closure_dispatch)
+            subprocess.run(cmd, stdout=output, check=True)
         # The kit has no original C or LLVM module to compare against.
         # Check the emitted guards and their targets before invoking clang.
         verify_guards(ir.read_text())

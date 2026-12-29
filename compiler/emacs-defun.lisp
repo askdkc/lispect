@@ -46,6 +46,9 @@
     (dp_first item item) (dp_rest item item)
     (dp_set_first item item item) (dp_set_rest item item item)
     (dp_invalid never) (dp_bad_list never item) (dp_bad_cons never item)
+    (dp_rest_marker item) (dp_quote_marker item)
+    (dp_invoke_marker item) (dp_args_marker item)
+    (dp_inner_table item) (dp_inner_lookup item item item) (dp_native_p item item)
     (dp_nil item) (dp_true item)"))
 
 (defun dp-macros () node

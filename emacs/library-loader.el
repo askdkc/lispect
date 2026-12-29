@@ -98,18 +98,21 @@
     (unless fn (error "Unknown Lispect closure %S" key))
     fn))
 
+(defun lispect--invoke-native (state args)
+  ;; Portable entry for a cold key, an oversized invocation, or a
+  ;; bootstrap Emacs. The native dispatcher recognizes this exact form.
+  (apply (lispect--resolve-inner (aref state 0))
+         (append (substring state 1) args)))
+
 (defun lispect--partial (fn &rest captures)
-  ;; The native implementation of apply-partially uses this constructor
-  ;; itself. A direct forwarding form avoids recursively calling it.
   (let ((key (gethash fn lispect--inner-keys)))
     (unless key (error "Unregistered Lispect closure"))
     (if (interactive-form fn)
         (apply #'lispect--documented fn nil '(&rest lispect--args) nil captures)
       (make-interpreted-closure
        '(&rest lispect--args)
-       (list (append (list 'apply (list 'lispect--resolve-inner (list 'quote key)))
-                     (mapcar (lambda (value) (list 'quote value)) captures)
-                     '(lispect--args)))
+       (list (list 'lispect--invoke-native
+                   (list 'quote (vconcat (list key) captures)) 'lispect--args))
        '(t)))))
 
 (defun lispect--documented (fn doc args mutable &rest captures)
