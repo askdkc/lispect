@@ -109,6 +109,17 @@ source = """;;; -*- lexical-binding: t; -*-
   (when (featurep 'xemacs) (make-local-hook 'lp-hook))
   (let ((i 0))
     (list (cl-typep (progn (setq i (1+ i)) n) 'lp-minute) i)))
+(defun lp-doc-instance (x)
+  (lambda (y &optional z)
+    (:documentation (format "Instance %s." x))
+    (interactive "p")
+    (list x y z (called-interactively-p 'any))))
+(defun lp-partial (fun &rest args)
+  (lambda (&rest args2) (apply fun (append args args2))))
+(eval-and-compile (require 'kmacro))
+(defun lp-counter (start)
+  (oclosure-lambda (kmacro (keys [65]) (counter start) (format "%02d")) (n)
+    (setq counter (+ counter n))))
 (defun lp-documented ()
   (lambda (arg) "Return twice ARG." (interactive "p") (* 2 arg)))
 (defun lp-prompts (x)
@@ -180,6 +191,15 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                            (lp-commands 6))
                    (funcall (car (lp-commands 19)) 8)
                    (mapcar #'lp-validate '(-1 0 25 59 60 nil "0"))
+                   (let ((first (lp-doc-instance 9)) (next (lp-doc-instance 14)))
+                     (garbage-collect)
+                     (list (documentation first t) (documentation next t)
+                           (func-arity first) (call-interactively first) (funcall next 2 3)))
+                   (let ((f (lp-counter 6)))
+                     (setf (kmacro--counter f) 12)
+                     (garbage-collect)
+                     (list (oclosure-type f) (kmacro--keys f) (funcall f 4) (kmacro--counter f)))
+                   (funcall (apply-partially #'+ 41) 1)
                    (let ((cmd (lp-documented)))
                      (list (documentation cmd t) (interactive-form cmd) (call-interactively cmd)))
                    (let ((commands (lp-prompts 42)))
@@ -224,7 +244,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
-        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-reuse', 'lp-pair', 'lp-ten', 'lp-wide', 'lp-shared']
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-doc-instance', 'lp-partial', 'lp-counter', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-reuse', 'lp-pair', 'lp-ten', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -236,11 +256,11 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(compile_cmd, cwd=tmp, env=env, check=True)
     expected = subprocess.check_output([*cmd, "-l", original.with_suffix('.elc'), "--eval",
                                         exercise], env=env, cwd=tmp)
-    load = """(defvar lp-\\#$ 9) (defvar lp-invocations 0) (let ((lispect--loading (list 1)))
+    load = """(require 'kmacro) (defvar lp-\\#$ 9) (defvar lp-invocations 0) (let ((lispect--loading (list 1)))
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-reuse lp-pair lp-ten lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-doc-instance lp-partial lp-counter lp-documented lp-prompts lp-grid! lp-reuse lp-pair lp-ten lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))
@@ -249,6 +269,7 @@ with tempfile.TemporaryDirectory() as tmp:
     load = "(progn " + load + '(unless (subr-native-elisp-p (lp-plain)) (error "Not native")))'
 
     load = """(progn """ + load + """
+      (defalias 'apply-partially (symbol-function 'lp-partial))
       (unless (and (subr-native-elisp-p (car (lp-pair))) (subr-native-elisp-p (cdr (lp-pair))))
         (error "Expected native getter and setter"))
       (let ((argfn (cadr (cadr (interactive-form 'lp-computed)))))
@@ -325,7 +346,7 @@ with tempfile.TemporaryDirectory() as tmp:
                            (read (current-buffer)))))
       (garbage-collect)
       (prin1 (list (funcall next) (funcall next))))"""
-    subprocess.run([*cmd, "--eval", save], cwd=tmp, env=env, check=True)
+    subprocess.run([*cmd, *runtime, "--eval", save], cwd=tmp, env=env, check=True)
     assert b"#<subr " not in (work / 'counter.sexp').read_bytes()
-    assert subprocess.check_output([*cmd, "--eval", restore], cwd=tmp, env=env) == b"(1 2)"
+    assert subprocess.check_output([*cmd, *runtime, "--eval", restore], cwd=tmp, env=env) == b"(1 2)"
 print("Native counter state restored in a fresh Emacs process")

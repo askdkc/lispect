@@ -435,23 +435,34 @@
                     (em-save f (en-lambda child ps)))
                   (em-value f (cat4 "e->make_function(e," (get ps 0) ","
                        (cat4 (get ps 1) ",f" id ",NULL,k)"))))))
-        (if (= (size env) 0) fn
-          (progn (put actuals fn)
-            (each env (lambda ((b node)) unit (put actuals (get b 0))))
-            (em-call f (if (and (en-mode f) (en-captured-mode))
-                           "lispect--partial" "apply-partially") actuals)))))))
+        (let ((documented (and converted (iv-arity (at x 3) ":lispect-doc" 2))))
+          (if (and (= (size env) 0) (not documented)) fn
+            (progn (put actuals fn)
+              (when documented
+                (put actuals (tag env))
+                (put actuals (em-ref f (iv-text (at x 1))))
+                (put actuals (em-ref f (iv-text (at (at x 3) 2)))))
+              (each env (lambda ((b node)) unit (put actuals (get b 0))))
+              (em-call f (cond (documented "lispect--documented")
+                               ((and (en-mode f) (en-captured-mode)) "lispect--partial")
+                               (else "apply-partially")) actuals))))))))
 ; cconv already boxes mutable variables. Pass the actual Lisp values,
 ; in order, as the hidden prefix of the native function's argument list.
 (defun em-closure ((f node) (env node) (x node)) str
   (let ((captured (node "")))
     (if (not (and (>= (size x) 5)
                   (or (= (get x 3) "nil")
+                      (and (en-captured-mode) (iv-arity (at x 3) ":lispect-doc" 2))
                       (and (en-captured-mode) (= (size (at x 2)) 0) (begins (get x 3) "\"")))
                   (or (group? (at x 2)) (= (get x 2) "nil")) (<= (size (at x 2)) 128)))
       (em-reject f "closure-layout")
       (progn
         (each (at x 2) (lambda ((expr node)) unit
           (push! captured (one "#closed" (node (em-save f (em-expr f env expr)))))))
+        ; cconv evaluates the documentation in the enclosing scope,
+        ; after the captures. Keep it separate from the indexed prefix.
+        (when (iv-arity (at x 3) ":lispect-doc" 2)
+          (set-tag! captured (em-save f (em-expr f env (at (at x 3) 1)))))
         (em-lambda f captured x)))))
 (defun em-closed-ref ((f node) (env node) (x node)) str
   (if (not (and (= (size x) 2) (integer? (get x 1)))) (em-reject f "closure-index")

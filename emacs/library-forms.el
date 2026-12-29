@@ -159,6 +159,36 @@
                           (lispect--normalize
                            (list 'function (byte-run-strip-symbol-positions write-fn)) nil)))))))))
 
+(defun lispect--mutable-slots (doc captures)
+  ;; OClosure puts public slots first, in declaration order. Mutable
+  ;; slots are boxed by cconv and must stay visible to external writers.
+  (when (and (eq (car-safe doc) 'quote) (symbolp (cadr doc)) (cadr doc))
+    (let ((class (and (fboundp 'oclosure--class-p) (cl--find-class (cadr doc))))
+          (i 0) slots)
+      (unless (and class (oclosure--class-p class)) (throw 'lispect--collision nil))
+      (dolist (slot (oclosure--class-slots class))
+        (when (oclosure--slot-mutable-p slot)
+          (unless (eq (nth i captures) (cl--slot-descriptor-name slot))
+            (throw 'lispect--collision nil))
+          (push i slots))
+        (setq i (1+ i)))
+      (nreverse slots))))
+
+(defun lispect--slot-access (x slots)
+  ;; The public Emacs environment holds (name . value) cells. Redirect
+  ;; only direct cconv box operations. Reject escaping or nested boxes.
+  (cond
+   ((or (not (consp x)) (memq (car x) '(quote function))) x)
+   ((eq (car x) 'internal-make-closure) (throw 'lispect--collision nil))
+   ((and (eq (car x) 'internal-get-closed-var) (memq (cadr x) slots))
+    (throw 'lispect--collision nil))
+   ((and (memq (car x) '(car-safe setcar))
+         (eq (car-safe (cadr x)) 'internal-get-closed-var)
+         (memq (cadadr x) slots))
+    (cons (if (eq (car x) 'setcar) 'setcdr 'cdr-safe)
+          (cons (cadr x) (mapcar (lambda (e) (lispect--slot-access e slots)) (cddr x)))))
+   (t (mapcar (lambda (e) (lispect--slot-access e slots)) x))))
+
 (defun lispect--normalize (x bindings)
   (cond
    ((symbolp x)
@@ -211,8 +241,16 @@
     ;; The capture expressions belong to the parent, the body gets
     ;; its own indexed environment. Never substitute across that edge.
     (let* ((captures (mapcar (lambda (e) (lispect--normalize e bindings)) (nth 2 x)))
-           (normalized (lispect--normalize-function (cadr x) (or (nthcdr 4 x) (list nil)) nil)))
-      (append (list (car x) (car normalized) captures (nth 3 x)) (cdr normalized))))
+           (doc (lispect--normalize (nth 3 x) bindings))
+           (slots (lispect--mutable-slots doc captures))
+           (body (or (nthcdr 4 x) (list nil)))
+           (body (if slots (mapcar (lambda (e) (lispect--slot-access e slots)) body) body))
+           (literal (and (cdr body) (stringp (car body)) (pop body)))
+           (normalized (lispect--normalize-function (cadr x) body nil)))
+      (when (and literal (not doc))
+        (setq doc (if (cadr x) (help-add-fundoc-usage literal (cadr x)) literal)))
+      (append (list (car x) (car normalized) captures
+                    (and doc (list :lispect-doc doc slots))) (cdr normalized))))
    ((and lispect--converted (eq (car x) 'catch)
          (eq (car-safe (cadr x)) 'quote) (length= (cadr x) 2)
          (symbolp (cadadr x)) (not (eq (cadadr x) (intern-soft (symbol-name (cadadr x))))))
@@ -224,8 +262,15 @@
               lispect--catch-tags)
         (setq lispect--local-id (1+ lispect--local-id)))
       (cons 'catch (mapcar (lambda (e) (lispect--normalize e bindings)) (cdr x)))))
+   ;; The byte compiler folds integerp on a quoted literal. Such dead
+   ;; branches can refer to functions defined later in the source file.
+   ((and lispect--converted (eq (car x) 'if) (>= (length x) 3)
+         (eq (car-safe (cadr x)) 'integerp) (length= (cadr x) 2)
+         (eq (car-safe (cadadr x)) 'quote) (length= (cadadr x) 2))
+    (lispect--normalize (if (integerp (cadr (cadadr x))) (nth 2 x)
+                          (cons 'progn (nthcdr 3 x))) bindings))
    ((and lispect--converted (eq (car x) 'macroexp--funcall-if-compiled)
-         (length= x 2) (eq (car-safe (cadr x)) 'quote))
+         (length= x 2) (or (eq (car-safe (cadr x)) 'quote) (closurep (cadr x))))
     ;; The byte compiler already ran this diagnostic and emitted nil.
     nil)
    ((and lispect--converted
@@ -375,7 +420,11 @@
          (and (if rest (= (length rest) 2)
                 (<= (- (length args) (if (memq '&optional args) 1 0)) 127))
               (seq-every-p (lambda (s) (or (memq s '(&optional &rest))
-                                           (lispect-binding-p s env))) args)))))
+                                           (lispect-binding-p s env)
+                                           ;; byte-compile-make-lambda-lexenv places
+                                           ;; every converted parameter on the stack.
+                                           (and lispect--converted (lispect-name-p s)
+                                                (not (memq s '(nil t)))))) args)))))
 
 (defun lispect-signature (fn)
   (let ((spec (interactive-form fn)) (modes (command-modes fn)))
@@ -431,7 +480,11 @@
              (spec (when (eq (car-safe (car body)) 'interactive) (pop body))))
         (and lispect--converted (>= (length x) 5)
              (or (null (nth 3 x))
-                 (and (null captures) (stringp (nth 3 x)) (lispect-literal-p (nth 3 x))))
+                 (and (null captures) (stringp (nth 3 x)) (lispect-literal-p (nth 3 x)))
+                 (and (eq (car-safe (nth 3 x)) :lispect-doc) (length= (nth 3 x) 3)
+                      (funcall check (cadr (nth 3 x)))
+                      (seq-every-p (lambda (i) (and (natnump i) (< i (length captures))))
+                                   (nth 2 (nth 3 x)))))
              (lispect-arguments-p (cadr x) env)
              (proper-list-p captures) (<= (length captures) 128)
              (seq-every-p check captures)

@@ -8,8 +8,8 @@
         (lispect--inline-getters t)
         (signature (lispect-signature fn)) command normalized
         (doc (and (> (length fn) 4) (aref fn 4))))
-    ;; Capturing native functions use this Emacs function for partial
-    ;; application. Compiling it in terms of itself would recurse.
+    ;; Use the cconv expansion for apply-partially so its body receives
+    ;; the same indexed captures as other compiled library functions.
     (when (and (not (eq name 'apply-partially)) (lispect-name-p name) signature
                (<= (length fn) 6) (or (= (length fn) 3) (null (aref fn 3)))
                (memq t env) (seq-every-p #'symbolp env)

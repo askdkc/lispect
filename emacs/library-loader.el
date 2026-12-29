@@ -98,19 +98,46 @@
     (unless fn (error "Unknown Lispect closure %S" key))
     fn))
 
-(defun lispect--call-inner (key &rest args)
-  (apply (lispect--resolve-inner key) args))
-
 (defun lispect--partial (fn &rest captures)
+  ;; The native implementation of apply-partially uses this constructor
+  ;; itself. A direct forwarding form avoids recursively calling it.
   (let ((key (gethash fn lispect--inner-keys)))
     (unless key (error "Unregistered Lispect closure"))
-    (let ((spec (interactive-form fn)))
-      (if (not spec)
-          (apply #'apply-partially #'lispect--call-inner key captures)
-        ;; Forward the interactive call directly to the native body.
-        ;; An ordinary apply-partially wrapper loses that information.
-        (cconv--interactive-helper
-         (lambda (&rest args)
-           (apply (if (called-interactively-p 'any) #'funcall-interactively #'funcall)
-                  (lispect--resolve-inner key) (append captures args)))
-         (cadr spec))))))
+    (if (interactive-form fn)
+        (apply #'lispect--documented fn nil '(&rest lispect--args) nil captures)
+      (make-interpreted-closure
+       '(&rest lispect--args)
+       (list (append (list 'apply (list 'lispect--resolve-inner (list 'quote key)))
+                     (mapcar (lambda (value) (list 'quote value)) captures)
+                     '(lispect--args)))
+       '(t)))))
+
+(defun lispect--documented (fn doc args mutable &rest captures)
+  ;; The native body is shared. Emacs reads documentation and OClosure
+  ;; fields from a per-instance closure object. Keep just a forwarding
+  ;; form there and resolve the native entry by its serializable key.
+  (let ((key (gethash fn lispect--inner-keys))
+        (spec (interactive-form fn))
+        (i 0) (index 0) (parameters args) env prefix positional tail)
+    (unless key (error "Unregistered Lispect closure"))
+    (dolist (value captures)
+      (let (name)
+        (while (or (not name) (special-variable-p name) (memq name args))
+          (setq name (intern (format "lispect--slot-%d" i)) i (1+ i)))
+        (if (memq index mutable)
+            (let ((binding (cons name (car value))))
+              (push binding env)
+              (push (list 'quote binding) prefix))
+          (push (cons name value) env)
+          (push name prefix))
+        (setq index (1+ index))))
+    (while args
+      (let ((arg (pop args)))
+        (cond ((eq arg '&rest) (setq tail (pop args)))
+              ((not (eq arg '&optional)) (push arg positional)))))
+    (let ((call (append (list (if tail 'apply 'funcall)
+                              '(if (called-interactively-p 'any)
+                                   (function funcall-interactively) (function funcall))
+                              (list 'lispect--resolve-inner (list 'quote key)))
+                        (nreverse prefix) (nreverse positional) (when tail (list tail)))))
+      (make-interpreted-closure parameters (list call) (nconc (nreverse env) '(t)) doc spec))))

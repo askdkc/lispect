@@ -45,7 +45,7 @@
                (name (and (gethash file files) sym)))
           (unless (and sym (fboundp sym))
             (push (car fields) unbound))
-          (when (and name (not (eq name 'apply-partially)) (not (gethash name seen)))
+          (when (and name (not (gethash name seen)))
             (let ((row (list name file (car (read-from-string (nth 3 fields))))))
               (when (lispect-preload-match-p row)
                 (puthash name t seen)
