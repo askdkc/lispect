@@ -166,9 +166,12 @@ The [stateful Common Lisp image](docs/cl-image.md) now uses a
 and an in-process ARM64 compiler. The image compiles dynamic forms on
 demand and reports unsupported operations as errors.
 Build it with `make cl-image`
-and run `target/arm64/lispect-cl tests/cl-image/start.cl`. For the supported
-ahead-of-time subset, use `make sbcl-program`. See the [ANSI results and
-execution-only comparison](bench/sbcl/README.md) for scope and failures.
+and run `target/arm64/lispect-cl tests/cl-image/start.cl`.
+On macOS ARM64, `lispect-cl` passed **all 21,951 ANSI Common Lisp tests**
+in the pinned suite. See the [verification record](docs/ansi-compat-checkpoint.md#2026-12-28-045351-jst--verified-2195121951)
+for the suite revision and test inventory.
+For the supported ahead-of-time subset, use `make sbcl-program`. See the
+[execution benchmarks](bench/sbcl/README.md) for comparisons with SBCL.
 
 The [experimental ELN target](docs/emacs-native.md) supports a specific
 Apple silicon build of Emacs 31.1.90. See [editor measurements](bench/emacs/native/README.md)
