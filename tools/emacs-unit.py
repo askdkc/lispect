@@ -5,6 +5,7 @@ Every function body must translate. The generated .lisp contains the ABI
 envelope and can be compiled without the checkout or the original IR.
 """
 from pathlib import Path
+import hashlib
 import re
 import subprocess
 import sys
@@ -400,11 +401,36 @@ def checked_body(original, generated):
     if len(before) != len(after):
         raise ValueError('instruction count changed')
     for a, b in zip(before, after):
+        # The bounds checker removes poison-producing flags on derived
+        # addresses. No other operand or annotation may change.
+        if ' = getelementptr ' in a and a != b:
+            a = re.sub(r' = getelementptr (?:inbounds )?(?:nuw )?', ' = getelementptr ', a, count=1)
         if canonical(a) != canonical(b):
             raise ValueError(f'changed instruction {a!r} -> {b!r}')
 
 
+# Pin the entire private helper emitted by eu-runtime. Validate the
+# instrumentation separately from the round trip of original instructions.
+SPAN_HASH = '771fba91230f25eb19bd0a80b3dfa7b0580c77eeed82cc4f7069f91e327e5da4'
+SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
+                       rf'(?:, i64 (?:{REG}|-?\d+)){{3}}\)\n', re.M)
+
+
+def without_spans(generated):
+    if '@__lispect_span' not in generated:
+        return generated
+    start = generated.find('\ndeclare void @llvm.ubsantrap(i8 immarg)\n')
+    end = generated.find('\n}\n', start) + 3
+    if start < 0 or hashlib.sha256(generated[start:end].encode()).hexdigest() != SPAN_HASH:
+        raise ValueError('unexpected bounds helper')
+    clean, count = SPAN_CALL.subn('', generated[:start] + generated[end:])
+    if not count or '@__lispect_span' in clean:
+        raise ValueError('malformed bounds call')
+    return clean
+
+
 def verify(original, generated):
+    generated = without_spans(generated)
     old, new = list(FUNC.finditer(original)), list(FUNC.finditer(generated))
     if len(old) != len(new):
         raise ValueError('function count changed')

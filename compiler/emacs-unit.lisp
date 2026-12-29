@@ -231,7 +231,7 @@
         (when (/= (get address 1) "?")
           (let ((offset (pos (at address 1))))
             (require (and (>= offset 0) (or (< extent 0)
-                          (and (< offset extent) (<= width (- extent offset)))))
+                          (if (< width 0) (<= offset extent) (and (< offset extent) (<= width (- extent offset))))))
                      "unit: memory access outside allocation")))
         (eu-event address block "use")))))
 (defun eu-call-memory ((slots node) (block i64) (x node)) unit
@@ -318,7 +318,7 @@
     (let ((b (eu-address slots (at values i))))
       (if (and (found a) (= (tag a) (tag b)))
         (if (= (get a 1) (get b 1)) a (two (tag a) (at a 0) (node "?"))) (missing)))))
-(defun eu-memory ((f node)) unit
+(defun eu-memory ((f node)) node
   (let ((slots (node "")) (owners (node "")) (joins (node "")) (graph (node "")) (pending (node "")))
     (each (at f 4) (lambda ((s node)) unit (push! slots (missing)) (push! joins (node ""))))
     (fold (i 5 (size f)) (k 0)
@@ -329,6 +329,7 @@
             (when (= (head s) "bind")
               (let* ((id (at s 1)) (x (at s 2)) (owner (eu-allocation x)))
                 (cond ((found owner)
+                       (push! owner x)
                        (push! owners (copy owner))
                        (set-at! slots (pos id) (two (tag id) owner (node "0"))))
                       ((or (= (head x) "offset") (= (head x) "cast") (= (head x) "choose")
@@ -369,11 +370,118 @@
                    (require (/= (tag (at a 0)) "stack") "unit: returning stack address")
                    (eu-event a block "use"))))
               (else (progn0))) 0)) 0))
-    (each owners (lambda ((owner node)) unit (eu-lifetime graph owner)))))
+    (each owners (lambda ((owner node)) unit (eu-lifetime graph owner))) slots))
 
-(defun eu-compile ((f node)) unit
+; Guards use the actual accessed address. Do not assert inbounds/nuw
+; on derived addresses before the guard: an out-of-range GEP would
+; otherwise produce poison and LLVM could discard the check.
+(defun eu-runtime () str
+  "
+declare void @llvm.ubsantrap(i8 immarg)
+define private void @__lispect_span(ptr %base, ptr %address, i64 %count, i64 %stride, i64 %bytes) alwaysinline nounwind {
+entry:
+  %b = ptrtoint ptr %base to i64
+  %p = ptrtoint ptr %address to i64
+  %offset = sub i64 %p, %b
+  %n = zext i64 %count to i128
+  %s = zext i64 %stride to i128
+  %total = mul i128 %n, %s
+  %fits = icmp ule i128 %total, 18446744073709551615
+  %size = trunc i128 %total to i64
+  %nonnull = icmp ne ptr %base, null
+  %ordered = icmp uge i64 %p, %b
+  %inside = icmp ule i64 %offset, %size
+  %remaining = sub i64 %size, %offset
+  %short = icmp ule i64 %bytes, %remaining
+  %a = and i1 %fits, %nonnull
+  %c = and i1 %ordered, %inside
+  %d = and i1 %a, %c
+  %valid = and i1 %d, %short
+  %empty = icmp eq i64 %bytes, 0
+  %ok = or i1 %valid, %empty
+  br i1 %ok, label %done, label %fail
+fail:
+  call void @llvm.ubsantrap(i8 18)
+  unreachable
+done:
+  ret void
+}
+")
+(defun eu-size-arg ((f node) (x node) (i i64)) str
+  (let ((a (at x i)))
+    (if (= (head a) "i64") (eu-value f "i64" (at a 2)) "")))
+(defun eu-extent ((f node) (owner node)) str
+  (let* ((n (get owner 0)) (x (at owner 2)) (fn (eu-callee x))
+         (count (cond ((>= (integer n) 0) n)
+                      ((= (head x) "stack")
+                       (if (and (= (size x) 5) (= (get x 3) "i64"))
+                         (eu-value f "i64" (at x 4)) ""))
+                      (else (eu-size-arg f x 6))))
+         (stride (cond ((>= (integer n) 0) "1")
+                       ((= (head x) "stack") (decimal (eu-width (eu-text (at x 1)))))
+                       ((or (= fn "@calloc") (= fn "@xcalloc")) (eu-size-arg f x 7))
+                       (else "1"))))
+    (if (or (= count "") (= stride "") (= stride "-1")) "" (cat3 count ", i64 " stride))))
+(defun eu-span ((f node) (slots node) (p node) (width str) (guards node)) unit
+  (let ((a (eu-address slots p)))
+    (when (and (found a) (/= width "") (/= width "0"))
+      (let* ((owner (at a 0)) (release (= width "free"))
+             (size (if release "1, i64 1" (eu-extent f owner))))
+        (when (and (/= size "")
+                   (or (= (get a 1) "?")
+                       (and (not release)
+                            (or (< (pos (at owner 0)) 0) (not (dialect-digits? width))
+                                (begins width "-") (> (bytes width) 16)))))
+          (put guards (cat4 "  call void @__lispect_span(ptr " (eu-value f "ptr" a) ", ptr "
+                       (cat4 (eu-value f "ptr" p) ", i64 " size
+                             (cat3 ", i64 " (if release "1" width) ")")))))))))
+(defun eu-guards ((f node) (slots node) (s node)) node
+  (let* ((guards (node "")) (op (head s))
+         (x (if (= op "bind") (at s 2) (if (= op "do") (at s 1) (missing))))
+         (fn (eu-callee x)))
+    (cond ((= op "write")
+           (let ((w (eu-width (eu-ty (at s 2)))))
+             (when (> w 0) (eu-span f slots (at s 4) (decimal w) guards))))
+          ((= (head x) "read")
+           (let ((w (eu-width (eu-ty (at (eu-slot f (at s 1)) 0)))))
+             (when (> w 0) (eu-span f slots (at x 2) (decimal w) guards))))
+          ((or (= fn "@llvm.memcpy.p0.p0.i64") (= fn "@llvm.memmove.p0.p0.i64")
+               (= fn "@llvm.memset.p0.i64"))
+           (let ((width (eu-size-arg f x 8)))
+             (eu-span f slots (at (at x 6) 2) width guards)
+             (unless (= fn "@llvm.memset.p0.i64")
+               (eu-span f slots (at (at x 7) 2) width guards))))
+          ((or (= fn "@free") (= fn "@xfree"))
+           (eu-span f slots (at (at x 6) 2) "free" guards))
+          (else (progn0)))
+    guards))
+; Keep host metadata indexed by original physical line, including
+; multiline landing pads and switches. Prefix calls after reattachment.
+(defun eu-instrument ((f node) (slots node) (sites node) (out node) (lines node) (runtime node)) unit
+  (let ((index (node "0")) (line (node "0")))
+    (each sites (lambda ((site node)) unit
+      (let* ((s (at site 0)) (x (if (= (head s) "bind") (at s 2) (missing)))
+             (plain (and (= (head x) "offset") (/= (eu-text (at x 1)) "")
+                         (found (at slots (pos (at s 1))))))
+             (guards (eu-guards f slots s)))
+        (when (or plain (> (size guards) 0))
+          (while (< (pos index) (pos site))
+            (let ((text (get out (pos index))))
+              (move line (fold (j 0 (bytes text)) (n (+ 1 (pos line)))
+                           (if (= (byte-at text j) 10) (+ 1 n) n))))
+            (move index (+ 1 (pos index))))
+          (let ((old (get lines (pos line))))
+            (if plain
+              (let ((prefix (cat3 "  " (eu-text (at (eu-slot f (at s 1)) 1)) " = getelementptr ")))
+                (require (begins old prefix) "unit: address annotation mismatch")
+                (set-at! lines (pos line)
+                  (node (cat prefix (slice old (+ (bytes prefix) (bytes (eu-text (at x 1)))) (bytes old))))))
+              (progn (set-tag! runtime "yes")
+                     (set-at! lines (pos line) (node (cat3 (join guards "\n") "\n" old))))))))))))
+
+(defun eu-compile ((f node) (runtime node)) unit
   (require (and (= (head f) "native") (> (size f) 5)) "unit: expected native function")
-  (let ((incoming (node "")) (ends (node "")) (out (node "")) (next (iv-num (eu-num (at f 3)))))
+  (let ((incoming (node "")) (ends (node "")) (sites (node "")) (out (node "")) (next (iv-num (eu-num (at f 3)))))
     (require (and (>= (pos next) 0) (<= (pos next) (size (at f 4)))) "unit: argument count")
     (fold (i 5 (size f)) (k 0)
       (let ((b (at f i)) (row (node "")))
@@ -392,6 +500,7 @@
             (put out (cat4 "  " (eu-text (at slot 1)) " = phi "
                            (cat3 (eu-type (eu-ty (at slot 0))) " " (join values ", ")))) 0))
         (fold (j 3 (- (size b) 1)) (z 0)
+          (push! sites (one (decimal (size out)) (at b j)))
           (put out (cat "  " (eu-statement f next (at b j)))) 0)
         (let ((term (at b (- (size b) 1))))
           (when (= (head term) "try")
@@ -400,12 +509,12 @@
                             (eu-define f next (at call 1)) (missing)))
                    (ty (if (found lhs) (eu-ty (at lhs 0)) "void"))
                    (text (eu-call f ty rhs)))
+              (push! sites (one (decimal (size out)) call))
               (require (begins text "call ") "unit: invalid exceptional call")
               (put out (cat4 "  " (if (found lhs) (cat (eu-text (at lhs 1)) " = ") "")
                          "invoke " (slice text 5 (bytes text))))))
           (put out (if (= (head term) "try") (get ends (- i 5)) (cat "  " (get ends (- i 5))))) 0)))
     (require (= (pos next) (size (at f 4))) "unit: undefined register")
-    (eu-memory f)
     ; Attach host annotations after all edges have been rebuilt. The
     ; ABI envelope contains declarations, globals and metadata only.
     (let* ((notes (at f 1)) (lines (split-lines (cat (join out "\n") "\n"))))
@@ -414,9 +523,20 @@
           (require (and (> line0 k) (< line0 (size lines))) "unit: metadata outside function")
           (set-at! lines line0 (node (cat (get lines line0) (eu-text (at note 1)))))
           line0))
+      (eu-instrument f (eu-memory f) sites out lines runtime)
       (print (join lines "\n")))))
 
-(each (read-all (read-file (arg 0))) (lambda ((f node)) unit
-  (if (= (head f) "linkage")
-    (progn (arity f 1) (write (eu-text (at f 1))))
-    (eu-compile f))))
+(let ((runtime (node "")) (forms (read-all (read-file (arg 0)))))
+  (fold (i 0 (size forms)) (k 0)
+    (let ((f (at forms i)))
+      (if (= (head f) "linkage")
+        (progn
+          (arity f 1)
+          ; ThinLTO summaries must remain at the end of the module.
+          (let ((text (eu-text (at f 1))))
+            (if (and (found runtime) (= i (- (size forms) 1)))
+              (progn
+                (require (begins text "}") "unit: missing function trailer")
+                (write "}") (write (eu-runtime)) (write (slice text 1 (bytes text))))
+              (write text))))
+        (eu-compile f runtime)) 0)))

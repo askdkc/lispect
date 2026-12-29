@@ -156,3 +156,88 @@ exit:
 memory(heap + loop + done, dead)
 memory(loop.replace("again:\n", "again:\n" + heap) + done)
 print("Allocation bounds, address escape, branch and loop lifetimes passed")
+
+guarded = """source_filename = "bounds.c"
+declare ptr @malloc(i64)
+declare void @free(ptr)
+declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1 immarg)
+define i8 @checked(i64 %i) {
+entry:
+  %p = alloca [8 x i8], align 8
+  %q = getelementptr inbounds [8 x i8], ptr %p, i64 0, i64 %i
+  store volatile i8 42, ptr %q, align 1
+  %v = load volatile i8, ptr %q, align 1
+  ret i8 %v
+}
+define void @copy_bytes(i64 %n, i64 %i) {
+entry:
+  %p = alloca [8 x i8], align 8
+  %q = alloca [16 x i8], align 8
+  %dest = getelementptr inbounds i8, ptr %q, i64 %i
+  call void @llvm.memcpy.p0.p0.i64(ptr %dest, ptr %p, i64 %n, i1 true)
+  ret void
+}
+define void @heap_bytes(i64 %n, i64 %i) {
+entry:
+  %p = call ptr @malloc(i64 %n)
+  %q = getelementptr inbounds i8, ptr %p, i64 %i
+  store volatile i8 7, ptr %q, align 1
+  call void @free(ptr %p)
+  ret void
+}
+define void @drop(i64 %i) {
+entry:
+  %p = call ptr @malloc(i64 32)
+  %q = getelementptr inbounds i8, ptr %p, i64 %i
+  call void @free(ptr %q)
+  ret void
+}
+"""
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    ir = root / "guards.ll"
+    ir.write_text(guarded)
+    driver["translate"](str(compiler), ir)
+    native = root / "guards.native.ll"
+    code = native.read_text()
+    assert code.count("call void @__lispect_span(") == 6
+    assert "getelementptr inbounds" not in code
+    for changed in [code.replace("icmp ule", "icmp uge", 1),
+                    code.replace("ptr %q, i64 8, i64 1", "ptr %q, i32 8, i64 1", 1),
+                    code.replace("store volatile i8 42", "store volatile i8 43")]:
+        try:
+            driver["verify"](guarded, changed)
+        except ValueError:
+            continue
+        raise AssertionError("accepted changed instrumentation or instruction")
+    (root / "main.c").write_text("""
+#include <assert.h>
+#include <stdlib.h>
+#include <signal.h>
+extern unsigned char checked(long);
+extern void copy_bytes(long, long), heap_bytes(long, long), drop(long);
+static void trapped(int signal_number) { _Exit(72); }
+int main(int argc, char **argv) {
+  signal(SIGTRAP, trapped);
+  signal(SIGILL, trapped);
+  switch (atoi(argv[1])) {
+  case 0: assert(checked(0) == 42 && checked(7) == 42);
+          copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0); break;
+  case 1: checked(-1); break;
+  case 2: checked(8); break;
+  case 3: copy_bytes(9,0); break;
+  case 4: copy_bytes(8,9); break;
+  case 5: copy_bytes(-1,0); break;
+  case 6: heap_bytes(8,8); break;
+  case 7: drop(1); break;
+  }
+  return 0;
+}
+""")
+    for opt in ["-O0", "-O3"]:
+        subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
+                        native, "main.c", "-o", "probe"], cwd=root, check=True)
+        for case in range(8):
+            result = subprocess.run([root / "probe", str(case)], cwd=root)
+            assert result.returncode == (72 if case else 0), (opt, case, result)
+print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")

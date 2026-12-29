@@ -25,14 +25,26 @@ def audit(kit, work, reference=None):
         with f.open('rb') as inp:
             assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
     inputs = {}
+    guards = {}
     for group in ('core', 'gnu', 'helpers'):
         names = (kit / group / 'objects.txt').read_text().splitlines()
         assert names and len(set(names)) == len(names)
         assert names == (build / group / 'objects.txt').read_text().splitlines()
+        guards[group] = 0
         for name in names:
             assert (kit / group / Path(name).with_suffix('.lisp')).is_file()
             assert (build / group / name).stat().st_size
+            ir = (build / group / Path(name).with_suffix('.native.ll')).read_bytes()
+            calls = ir.count(b'call void @__lispect_span(')
+            assert ir.count(b'define private void @__lispect_span(') == int(calls > 0)
+            guards[group] += calls
         inputs[group] = set(names)
+    assert all(guards.values()), guards
+    # On arm64 llvm.ubsantrap(18) lowers to BRK 0x5512. LLVM can prove
+    # checks redundant and merge failure blocks, so counts can differ.
+    traps = len(re.findall(rb'\bbrk\s+#0x5512\b', run('otool', '-tvV', exe)))
+    assert traps, "No bounds failure sites survived in the linked executable"
+    print(f"Span checks before optimization {guards}, linked ARM64 trap sites {traps}")
     archive = run('ar', '-t', build / 'libgnu.a', text=True).splitlines()
     assert {f for f in archive if f.endswith('.o')} == inputs['gnu']
     link = (build / 'link.map').read_text()
