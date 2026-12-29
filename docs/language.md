@@ -66,7 +66,7 @@ theorem  ::= (defthm name signature [(requires boolean)] boolean)
 macro    ::= (defmacro name (parameter-name*) backquoted-template)
 ```
 
-In source files and `eval`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../README.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
+In source files and `eval`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../GUIDE.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
 
 Parameters are unique within a signature. Locals infer their types from initializers. Calls have fixed arity and evaluate arguments once from left to right before entry. A function body must match its return type. Every clause is optional and may appear once, before the first body expression.
 

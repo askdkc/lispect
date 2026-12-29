@@ -1,0 +1,13 @@
+# Lispect · macOS 13+ · Apple silicon
+
+展開したフォルダで次のコマンドを実行してください。
+Run this command in the extracted folder.
+
+```sh
+./install.sh
+```
+
+新しいターミナルで `lispect` が使えます。
+Open a new terminal to use `lispect`.
+
+[詳細 / Guide](docs/arm64.md)

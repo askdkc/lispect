@@ -1,19 +1,14 @@
-# Lispect 0.13 for Apple silicon
+# Lispect for Apple silicon
 
-## Install the macOS command
+## Install on macOS 13 or later
 
-On Apple silicon with macOS 13 or later, open the unpacked package directory
-containing `install.sh` and paste this block into zsh.
+Run this in the extracted macOS folder.
 
 ```sh
 ./install.sh
-export PATH="$HOME/.local/bin:$PATH"
-lispect eval '(+ 20 22)'
 ```
 
-You should see `42`. The installer copies the package to
-`~/.local/share/lispect/releases` and links `~/.local/bin/lispect` to its launcher.
-You can move or delete the unpacked directory. The installer adds the PATH setting to `~/.zshrc` once.
+Open a new terminal to use `lispect`.
 
 ## Build Emacs
 

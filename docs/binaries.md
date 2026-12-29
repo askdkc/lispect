@@ -5,10 +5,15 @@ Only run programs you trust. Lispect programs can launch subprocesses.
 
 ## Linux
 
-Add the extracted `bin` directory to PATH. Its launcher sets
-`LISPECT_RUNTIME_DIR` to the bundled `compiler` directory and starts
-the static x86-64 executable at the archive root. Install Clang to build
-or run programs and Z3 for proofs.
+Install the latest release with one command.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
+```
+
+If you already extracted this archive, run `./install.sh` here instead.
+Open a new terminal. Install Clang to build or run programs and Z3 for proofs.
+To test directly from the archive, run these commands in the extracted folder.
 
 ```sh
 ./bin/lispect eval '(+ 20 22)'

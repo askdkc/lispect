@@ -20,4 +20,4 @@ line='export PATH="$HOME/.local/bin:$PATH"'
 if ! grep -Fqx "$line" "$profile" 2>/dev/null; then
     printf '\n%s\n' "$line" >> "$profile"
 fi
-echo "Installed $bin/lispect"
+echo "Installed $bin/lispect. Open a new terminal to use lispect."

@@ -18,7 +18,8 @@ dir="$tmp/$name"
 mkdir -p "$dir/compiler" "$dir/tools" "$dir/tests" "$dir/docs"
 cp target/arm64/lispect "$dir/lispect"
 cp compiler/lispect.lisp "$dir/compiler/"
-cp docs/arm64.md "$dir/README.md"
+cp docs/macos-install.md "$dir/README.md"
+cp docs/arm64.md "$dir/docs/"
 cp LICENSE "$dir/"
 cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
 cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
@@ -87,6 +88,10 @@ esac
             ./install.sh
             ./install.sh
             test "$(grep -c 'local/bin' "$HOME/.zshrc")" = 1
+            # A fresh zsh must find the installed command without a manual PATH edit.
+            PATH=/usr/bin:/bin:/usr/sbin:/sbin ZDOTDIR="$HOME" /bin/zsh -ic \
+                '[[ "$(command -v lispect)" == "$HOME/.local/bin/lispect" ]] && lispect --version' \
+                | grep -Fx "lispect $version"
             export PATH="$HOME/.local/bin:$PATH"
             mkdir -p "$tmp/source/src" "$tmp/source/lisp" "$tmp/lispect-emacs31"
             touch "$tmp/source/src/alloc.c"
