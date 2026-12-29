@@ -14,6 +14,11 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        env:
+          # Keep multiline Lisp strings byte-identical to the release source.
+          GIT_CONFIG_COUNT: '1'
+          GIT_CONFIG_KEY_0: core.autocrlf
+          GIT_CONFIG_VALUE_0: 'false'
         with:
           persist-credentials: false
       - name: Install Zig and Z3 in the runner temp directory
@@ -44,7 +49,7 @@ jobs:
         shell: pwsh
         run: |
           if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') { throw "Expected x86-64" }
-          python tools/bootstrap-linux.py
+          python tools/bootstrap-hosted.py
           if ($LASTEXITCODE) { throw "Bootstrap failed" }
           Copy-Item compiler/lispect.lisp,examples/closures.lisp,examples/script.lisp,examples/verified.lisp,examples/rejected/overflow.lisp,tests/windows-process.lisp,tests/rosetta-windows.ps1 target/windows/
           Set-Location target/windows
@@ -54,3 +59,24 @@ jobs:
         shell: pwsh
         working-directory: target/windows
         run: .\rosetta-windows.ps1 -CompilerOnly -SelfHost
+      - name: Run the ARM64 compiler on Windows through Rosetta.exe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -c "import gzip,pathlib; pathlib.Path('target/windows/seed.arm64').write_bytes(gzip.open('bootstrap/lispect-arm64.gz').read())"
+          python tools/rosetta-dispatch.py > target/windows/rosetta-dispatch.inc
+          .\target\windows\lispect.exe emit-c compiler/rosetta.lisp > target/windows/driver.c
+          & $env:LISPECT_ZIG cc -target x86_64-windows-gnu -municode -s -std=c11 -O2 -Icompiler -Itarget/windows -include compiler/rosetta-vm.h target/windows/driver.c -o target/windows/Rosetta.exe
+          Set-Location target/windows
+          function Test-Guest([string[]]$Command, [string]$Expected) {
+            $result = & .\Rosetta.exe seed.arm64 @Command
+            if ($LASTEXITCODE -ne 0 -or ($result -join '|') -cne $Expected) {
+              throw "Unexpected ARM64 compiler result for $Command ($LASTEXITCODE) $result"
+            }
+            Write-Host "PASS Rosetta.exe seed.arm64 $Command -> $Expected"
+          }
+          Test-Guest @('check', 'closures.lisp') 'typechecked'
+          Test-Guest @('eval', '(+ 20 22)') '42'
+          Test-Guest @('verify', 'verified.lisp') 'verified 10 obligations'
+          Test-Guest @('run', 'windows-process.lisp') 'process ok'

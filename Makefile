@@ -106,9 +106,9 @@ windows-kit: windows-x86_64 $(ARM_OUT)/lispect
 	  $(WIN_OUT)/closures.exe $(WIN_OUT)/closures.arm64 $(WIN_OUT)/script.arm64 \
 	  $(WIN_OUT)/mix.arm64 tests/rosetta-windows.ps1 docs/windows.md LICENSE
 
-target/x86_64/lispect: tools/bootstrap-linux.py tools/rosetta.py compiler/rosetta.h \
+target/x86_64/lispect: tools/bootstrap-hosted.py tools/rosetta.py compiler/rosetta.h \
                         compiler/lispect.h $(SOURCE) bootstrap/lispect-arm64.gz bootstrap/lispect-arm64.sha256
-	python3 tools/bootstrap-linux.py
+	python3 tools/bootstrap-hosted.py
 
 test-hosted:
 	$(OUT)/lispect verify examples/higher-order.lisp
