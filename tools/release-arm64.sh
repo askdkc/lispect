@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build a Developer ID distribution, retaining the original local compiler.
+# Developer ID by default. The explicit CI mode keeps the ad hoc signature.
 # Run at repository root after make test-arm64.
 set -eu
 version=$(target/arm64/lispect --version | awk '{print $2}')
@@ -21,14 +21,23 @@ cp tests/vision.lisp tests/vision.json "$dir/tests/"
 cp docs/mlx.md docs/reasoning.md docs/validation.md "$dir/docs/"
 mkdir -p "$dir/skills"
 cp -R skills/lispect-reasoning "$dir/skills/"
-codesign --force --options runtime --timestamp --identifier "$identifier" \
-    --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
-codesign --verify --strict "$dir/lispect"
-details=$(codesign -dvvv "$dir/lispect" 2>&1)
-printf '%s\n' "$details" | grep -Fx "Identifier=$identifier"
-printf '%s\n' "$details" | grep '^Authority=Developer ID Application:'
-printf '%s\n' "$details" | grep '^Timestamp='
-printf '%s\n' "$details" | grep 'flags=.*runtime'
+case "${1-}" in
+  --ad-hoc)
+    codesign --verify --strict "$dir/lispect"
+    codesign -dvv "$dir/lispect" 2>&1 | grep -i adhoc
+    ;;
+  "")
+    codesign --force --options runtime --timestamp --identifier "$identifier" \
+        --sign "${LISPECT_SIGN_IDENTITY:-Developer ID Application}" "$dir/lispect"
+    codesign --verify --strict "$dir/lispect"
+    details=$(codesign -dvvv "$dir/lispect" 2>&1)
+    printf '%s\n' "$details" | grep -Fx "Identifier=$identifier"
+    printf '%s\n' "$details" | grep '^Authority=Developer ID Application:'
+    printf '%s\n' "$details" | grep '^Timestamp='
+    printf '%s\n' "$details" | grep 'flags=.*runtime'
+    ;;
+  *) echo "usage: $0 [--ad-hoc]" >&2; exit 2 ;;
+esac
 (
     cd "$tmp"
     COPYFILE_DISABLE=1 tar -czf "$name.tar.gz" "$name"
