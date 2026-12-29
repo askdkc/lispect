@@ -181,8 +181,21 @@ V comp_unit;
   (let* ((u (at child 9)) (idx (+ 2 (size (at u 4)))))
     (put ps "") (put ps "nil") (put ps "")
     (put (at u 4) (en-label child))
+    ; The Emacs ABI uses MANY above eight positional slots, including
+    ; hidden captures. Its dispatcher checks only the minimum in that
+    ; case, so enforce the fixed maximum before executing the body.
+    (when (and (en-many ps) (/= (get ps 1) "emacs_variadic_function"))
+      (let* ((signal (em-ref child "signal")) (wrong (em-ref child "wrong-number-of-arguments"))
+             (check (cat4 "if(n>" (get ps 1) "){FN(3,"
+                     (cat4 signal "," wrong (cat3 ",MANY(1125,2,d_reloc[" (decimal idx)
+                       "],FIX(n)));return NIL;}"))))
+             (lines (one "" (node check))))
+        (each (at child 0) (lambda ((line node)) unit (push! lines line)))
+        (set-at! child 0 lines)))
     (put (at u 1) (en-function child ps))
     (en-start u (cat (en-register u "" (en-label child) ps idx) ";"))
+    (when (en-library-mode)
+      (en-start u (cat4 "FN(2," (en-read u "lispect--collect-inner") ",d_reloc[" (cat (decimal idx) "]);"))))
     (cat3 "d_reloc[" (decimal idx) "]")))
 (defun en-slow ((f node) (op str) (args node)) str
   (em-entry (at f 2) op)
@@ -403,7 +416,11 @@ static int lp_preloaded(V sym,V unit_file){
         (cond
           ((= op "save-excursion") (em-line f "R(3,void(*)(void))();"))
           ((= op "save-restriction") (em-line f "R(5,void(*)(void))();"))
-          (unwind (em-line f (cat3 "R(11,void(*)(V))(" (en-thunk f env x 2 "") ");")))
+          (unwind
+            ; cconv emits an already-closed function for the cleanup.
+            (let ((cleanup (if (and (en-library-mode) (= (size x) 4) (= (get x 2) ":fun-body"))
+                               (em-expr f env (at x 3)) (en-thunk f env x 2 ""))))
+              (em-line f (cat3 "R(11,void(*)(V))(" cleanup ");"))))
           ((= op "save-match-data")
            (let* ((old (em-call f "match-data" (node "")))
                   (quoted (em-two f "list" (em-ref f "quote") old))

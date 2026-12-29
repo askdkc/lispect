@@ -30,6 +30,7 @@
 
 (defun lispect--expanded-form (signature name args body)
   (let* ((env byte-compile-bound-variables)
+         (lispect--converted t)
          (lispect--functions byte-compile-function-environment)
          (lispect--specials nil)
          (doc (and (cdr body) (stringp (car body)) (pop body)))

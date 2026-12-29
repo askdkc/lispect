@@ -67,3 +67,15 @@
       (prin1 (ring-member ring needle)) (terpri))))
 (dolist (case '(("a" "abc") ("ab" "aa-b") ("zz" "xy") ("あ" "いあ") ("ax" "abc/x")))
   (prin1 (completion--flex-cost (car case) (cadr case) t)) (terpri))
+
+;; The first callback captures nothing. The second updates a shared
+;; result through map--merge, including a GC in the callback.
+(require 'map)
+(when (fboundp 'lispect--fn)
+  (dolist (name '(map-nested-elt map--merge))
+    (cl-assert (subr-native-elisp-p (symbol-function name)))))
+(dolist (keys '((a b 1) (a c) (a b 0)))
+  (prin1 (map-nested-elt '((a (b . [17 23]))) keys 'missing)) (terpri))
+(let ((out (map-merge-with 'alist (lambda (a b) (garbage-collect) (+ a b))
+                           '((a . 1) (b . 2)) '((a . 3) (c . 5)) '((b . 11)))))
+  (prin1 (mapcar (lambda (key) (map-elt out key)) '(a b c))) (terpri))

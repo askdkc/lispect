@@ -373,6 +373,8 @@ def dump(kit, dest, jobs):
     run("codesign", "--verify", "--deep", "--strict", app)
     run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", units,
         build / "selected.sexp")
+    run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tools/emacs-inventory.el",
+        lib, build / "selected.sexp", build / "definitions.tsv")
 
 
 def rebuild(kit, dest, jobs):

@@ -1,4 +1,5 @@
 """Audit a rebuilt Darwin Emacs against a source kit, with no upstream checkout."""
+from collections import Counter
 from pathlib import Path
 import re
 import subprocess
@@ -109,6 +110,18 @@ def audit(kit, work, reference=None):
     units, = (contents / 'Frameworks/native-lisp').glob('*/preloaded')
     assert len((build / 'selected.sexp').read_text().splitlines()) >= 1000
     with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp, 'definitions.tsv')
+        run(exe, '-Q', '--batch', '-l', ROOT / 'tools/emacs-inventory.el',
+            bytecode, build / 'selected.sexp', report, cwd=tmp)
+        assert report.read_bytes() == (build / 'definitions.tsv').read_bytes()
+        counts = Counter()
+        for line in report.read_text().splitlines():
+            kind, file, name = line.split('\t', 2)
+            assert file in sources and name
+            counts[kind] += 1
+        assert counts['library'] == len((build / 'libraries.tsv').read_text().splitlines())
+        assert counts['preloaded'] + counts['dump-only'] == len((build / 'selected.sexp').read_text().splitlines())
+        print("Top-level definitions", dict(counts))
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
                   build / 'libraries.tsv', cwd=tmp, text=True).strip())
@@ -116,6 +129,8 @@ def audit(kit, work, reference=None):
                   cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',
                   cwd=tmp, text=True).strip())
+        subprocess.run([sys.executable, ROOT / 'tests/emacs-closures.py',
+                        ROOT / 'target/arm64/lispect-emacs', exe], cwd=tmp, check=True)
         if reference:
             args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
                     build / 'selected.sexp']

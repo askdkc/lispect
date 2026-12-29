@@ -134,8 +134,8 @@ tools/lispect emacs install target/rebuilt31 "$HOME/Applications/Lispect Emacs 3
 対応済みの式だけを使う関数を `emacs/preload.lisp` が選び、Lispect の
 `eln-strict` でコンパイルします。
 
-31.1.90 の検証環境では文字列処理、ファイル名処理、ウィンドウ操作など 2,641 関数を
-27 個の ELN にまとめました。これらは `-Q` でも有効です。対象一覧は
+31.1.90 の検証環境では文字列処理、ファイル名処理、ウィンドウ操作など 2,911 関数を
+30 個の ELN にまとめました。これらは `-Q` でも有効です。対象一覧は
 `build/selected.sexp` に残ります。起動後に各関数のネイティブコードの所在、
 引数の数、対話指定、コマンドの対象モード、元のライブラリへの参照を検査します。
 起動時に有効になる編集コマンド 9 個は別の ELN に入ります。
@@ -145,11 +145,11 @@ tools/lispect emacs install target/rebuilt31 "$HOME/Applications/Lispect Emacs 3
 `rebuild` はバイトコンパイル時に展開された関数と、対応する `defalias` の
 位置、長さ、ハッシュを記録します。初期化済みライブラリを除き、対応する関数を
 ライブラリごとに `eln-library-batch` でコンパイルします。31.1.90 の検証では
-1,381 ライブラリの 37,752 関数が対象です。`build/libraries.tsv` には定義位置と
+1,397 ライブラリの 44,543 関数が対象です。`build/libraries.tsv` には定義位置と
 引数・対話指定・対象モードを記録します。
 
-起動時の関数には対話コマンド 554 件と可変長引数の関数 66 件、起動後のライブラリには
-それぞれ 7,470 件と 1,487 件が含まれます。これらの分類には重複があります。
+起動時の関数には対話コマンド 592 件と可変長引数の関数 72 件、起動後のライブラリには
+それぞれ 9,057 件と 1,726 件が含まれます。これらの分類には重複があります。
 `interactive` の指定が空または固定の文字列の場合は、引数を読み取るプロンプトと
 対象モードを引き継ぎます。実行時に式を評価する対話指定は元の形式を維持します。
 `setq`、`while`、`save-excursion`、`save-current-buffer`、`save-restriction`
@@ -168,12 +168,41 @@ tools/lispect emacs install target/rebuilt31 "$HOME/Applications/Lispect Emacs 3
 元の値を復元します。`tests/emacs-special.el` では、ダンプから復元した関数と
 ライブラリの関数を入れ子で呼び、GC、通常の復帰、例外、`throw` の各経路を確認します。
 
+### 無名関数とクロージャ
+
+ライブラリの変換時には、Emacs の `cconv` が生成した `internal-make-closure` と
+`internal-get-closed-var` を Lispect でコンパイルします。捕捉した値を元の順序で渡し、
+変数の参照番号はコンパイル時に検査します。複数の関数が同じ変数を書き換える場合は、
+Emacs が用意したセルを共有します。`unwind-protect` では、すでに関数に変換された
+後始末を Emacs の巻き戻し処理に登録します。
+
+外側の変数を捕捉する場合、関数本体はネイティブコードで、引数を束ねる部分は
+Emacs の `apply-partially` に依存します。ライブラリのクロージャにはユニット番号と
+エントリー名を持たせ、同一ビルドの子プロセスから関数を引き直せるようにします。
+別ビルド間での保存形式の互換性は保証しません。`tests/emacs-closures.py` で
+変数の共有、名前の隠蔽、GC、後始末、引数の数、子プロセスへの引き継ぎを検査します。
+
+### 配布用ファイルの検証
+
 配布用の `.elc` では、対象の関数本体を元の定義位置で `lispect--fn` に置き換えます。
 置換範囲のハッシュを照合し、後続の説明文へのオフセットと初期化処理の順序を保ちます。
 最初の対象関数が定義される時点で、同梱の `native-lisp/<版>/lispect/lib-*.eln` を
 読み込みます。関数は匿名のネイティブ関数として保持されるので、デバッガなどでは
 内部名が表示されることがあります。`.elc` はこのアプリのローダーと ELN に依存します。
 未対応の定義は引き続き元の形式で動作します。
+
+`build/definitions.tsv` は、配布先の `.elc` を実行せずに読み、トップレベルの
+`defalias` と起動時の一覧を照合した結果です。列は分類、ソースの相対パス、定義名です。
+`library` は遅延読み込み、`preloaded` はダンプ側でネイティブ化した定義、
+`dump-only` はダンプにあって単独のバイトコード定義に対応しなかった関数です。
+`bytecode` はこれらを除いた直接のバイトコード関数で、今回の検証では 6,853 件でした。
+`macro` と `other` は別に集計します。初期化時に式を実行して作られる関数や、
+関数の内部の無名関数の総数を示す一覧ではありません。
+
+```sh
+cut -f1 target/rebuilt31/build/definitions.tsv | sort | uniq -c
+awk -F '\t' '$1=="bytecode" {print $2}' target/rebuilt31/build/definitions.tsv | sort | uniq -c | sort -rn
+```
 
 同じ版の標準 Emacs がある場合は、`tests/emacs-kit.py` の第 3 引数にその実行ファイルを
 指定すると、起動時に読み込む対象関数の引数の数、対話コマンドかどうか、空白と改行を正規化した
@@ -183,6 +212,14 @@ tools/lispect emacs install target/rebuilt31 "$HOME/Applications/Lispect Emacs 3
 含みません。NUL を含む生成済み Unicode 表は `UNIDATA` として記録し、元のデータをアプリに残します。
 混在モードの ELN は検証用として作業ディレクトリに置きます。全 Elisp のネイティブ化や
 外部ライブラリの排除は完了していません。
+
+元の Emacs 31.1.90 のソースがある場合は、次のコマンドで上流の ERT を 26 組実行できます。
+第 3 引数には、ログを保存する新しいディレクトリを指定します。書き込みが必要な
+マクロ展開テストの入力は一時ディレクトリにコピーして使います。
+
+```sh
+python3 tests/emacs-upstream.py "$src" target/rebuilt31/Lispect.app/Contents/MacOS/Emacs target/rebuilt31-ert
+```
 
 ## アプリをインストールする
 

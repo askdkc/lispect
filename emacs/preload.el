@@ -8,7 +8,9 @@
         (lispect--inline-getters t)
         (signature (lispect-signature fn))
         (doc (and (> (length fn) 4) (aref fn 4))))
-    (when (and (lispect-name-p name) signature
+    ;; Capturing native functions use this Emacs function for partial
+    ;; application. Compiling it in terms of itself would recurse.
+    (when (and (not (eq name 'apply-partially)) (lispect-name-p name) signature
                (<= (length fn) 6) (or (= (length fn) 3) (null (aref fn 3)))
                (memq t env) (seq-every-p #'symbolp env)
                (lispect-arguments-p args env)

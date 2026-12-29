@@ -1,0 +1,118 @@
+"""Compare captured library closures with the original Emacs bytecode."""
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+root = Path(__file__).resolve().parent.parent
+compiler, emacs = (Path(s).resolve() for s in sys.argv[1:])
+source = """;;; -*- lexical-binding: t; -*-
+(defun lp-factory (n)
+  (list (lambda () n)
+        (lambda (x) (setq n (+ n x)))
+        (lambda (x) (lambda () (+ x n)))))
+(defun lp-shadow (x)
+  (let ((f (lambda () x)))
+    (let ((x (1+ x))) (list f (lambda () x)))))
+(defun lp-clean (body cleanup n)
+  (let ((v (1+ n)))
+    (unwind-protect (funcall body v)
+      (funcall cleanup v))))
+(defun lp-add (n)
+  (lambda (x &optional y &rest more) (list (+ n x) y more)))
+(defun lp-plain () (lambda (x) (1+ x)))
+(defun lp-wide (a b c d e f g h)
+  (lambda (i &optional j) (list a b c d e f g h i j)))
+(defun lp-shared (x)
+  (lambda (next)
+    (catch 'out
+      (garbage-collect)
+      (if next (throw 'out (setq x next)) x))))
+"""
+exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
+       (nested (funcall (nth 2 a) 7)) (shadow (lp-shadow 27))
+       (wide (lp-wide 1 2 3 4 5 6 7 8))
+       (adder (lp-add 5)) (shared (lp-shared 'first)) (cleaned nil)
+       (cleanup (lambda (x) (push x cleaned))))
+  (garbage-collect)
+  (let ((result (list (funcall (car a)) (funcall (cadr a) 3) (funcall (car b))
+                      (funcall nested) (funcall (car a)) (mapcar #'funcall shadow)
+                      (funcall adder 4) (funcall adder 4 5 6 7)
+                      (funcall (lp-plain) 9)
+                      (funcall wide 9) (funcall wide 9 10)
+                      (condition-case err (funcall wide 9 10 11)
+                        (wrong-number-of-arguments (car err)))
+                      (funcall shared nil) (funcall shared 'second) (funcall shared nil)
+                      (lp-clean #'1+ cleanup 4)
+                      (catch 'escape (lp-clean (lambda (_) (throw 'escape 'done)) cleanup 6))
+                      (condition-case err (lp-clean (lambda (_) (error "stop")) cleanup 8)
+                        (error (car err))))))
+    (garbage-collect)
+    (prin1 (list result cleaned (funcall nested)))))"""
+with tempfile.TemporaryDirectory() as tmp:
+    work = Path(tmp)
+    env = dict(os.environ, HOME=tmp, LISPECT_TREE=tmp, LISPECT_SITES=str(work / "sites.tsv"))
+    original = work / "fixture.el"
+    original.write_text(source)
+    cmd = [emacs, "-Q", "--batch", "--eval", "(setq native-comp-jit-compilation nil)"]
+    subprocess.run([*cmd, "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile",
+                    original], env=env, cwd=tmp, check=True)
+    rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
+    assert [r[1] for r in rows] == ['lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-plain', 'lp-wide', 'lp-shared']
+    forms = work / "converted.el"
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
+    assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
+    target = work / "converted.eln"
+    compile_cmd = [compiler, "eln-library", forms, target, "--emacs=" + str(emacs)]
+    subprocess.run(compile_cmd, cwd=tmp, env=env, check=True)
+    expected = subprocess.check_output([*cmd, "-l", original.with_suffix('.elc'), "--eval",
+                                        exercise], env=env, cwd=tmp)
+    load = """(let ((lispect--loading (list 1)))
+      (load (expand-file-name "converted.eln") nil t t)
+      (let ((functions (reverse (cdr lispect--loading))))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-plain lp-wide lp-shared))
+          (let ((fn (pop functions)))
+            (unless (subr-native-elisp-p fn) (error "Expected native code"))
+            (defalias sym fn)))))
+    """
+    # A noncapturing lambda can be returned directly as a native subr.
+    load = "(progn " + load + '(unless (subr-native-elisp-p (lp-plain)) (error "Not native")))'
+
+    actual = subprocess.check_output([*cmd, "--eval", load, "--eval", exercise], env=env, cwd=tmp)
+    assert expected == actual, (expected, actual)
+    for bad in ['(internal-get-closed-var 0)',
+                '(internal-make-closure (arg) (x) nil (internal-get-closed-var 1))',
+                '(internal-make-closure nil (x) nil (internal-get-closed-var -1))',
+                '(internal-make-closure nil (x) nil (internal-get-closed-var "0"))']:
+        forms.write_text(f";;; -*- lexical-binding: t; -*-\n(defun bad (x) {bad})\n")
+        result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
+        assert result.returncode > 0 and b"closure-index" in result.stderr, result
+    # Lispect limits the capture vector to 128 entries.
+    too_many = " ".join(["x"] * 129)
+    forms.write_text(f";;; -*- lexical-binding: t; -*-\n"
+                     f"(defun bad (x) (internal-make-closure nil ({too_many}) nil nil))\n")
+    result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
+    assert result.returncode > 0 and b"closure-layout" in result.stderr, result
+    print("Shared closure cells, nesting, cleanup, GC and invalid indices passed")
+
+    # comp--final prints its context, including generated counters, into
+    # a child process's input. A native address cannot cross this boundary.
+    save = """(progn
+      (require 'comp)
+      (unless (subr-native-elisp-p (symbol-function 'comp--gen-counter))
+        (error "Counter factory was not compiled"))
+      (let ((next (comp--gen-counter)) (print-circle t) (print-escape-newlines t)
+            (print-length nil) (print-level nil) (coding-system-for-write 'utf-8-emacs-unix))
+        (unless (= 0 (funcall next)) (error "Bad initial counter"))
+        (with-temp-file "counter.sexp" (prin1 next (current-buffer)))))"""
+    restore = """(let ((next (with-temp-buffer
+                           (let ((coding-system-for-read 'utf-8-emacs-unix))
+                             (insert-file-contents "counter.sexp"))
+                           (read (current-buffer)))))
+      (garbage-collect)
+      (prin1 (list (funcall next) (funcall next))))"""
+    subprocess.run([*cmd, "--eval", save], cwd=tmp, env=env, check=True)
+    assert b"#<subr " not in (work / 'counter.sexp').read_bytes()
+    assert subprocess.check_output([*cmd, "--eval", restore], cwd=tmp, env=env) == b"(1 2)"
+print("Native counter state restored in a fresh Emacs process")

@@ -334,28 +334,50 @@
 ; The host owns the cons cells, so captured values survive the module call
 ; without keeping environment-local emacs_value handles in native memory.
 (defun em-lambda ((f node) (env node) (x node)) str
-  (if (or (/= (head x) "lambda") (< (size x) 3) (not (group? (at x 1)))
-          (not (found (at f 6))) (> (size env) 128)) (em-reject f "closure")
-    (let* ((id (cat4 (get f 8) "_" (tag f) "_l")) (child (em-frame id))
-           (inner (node "")) (actuals (node "")))
-      (fold (i 1 5) (j 0) (set-at! child i (at f i)) 0)
-      (when (en-mode f)
-        (en-attach child (at f 9) (get f 10))
-        (set-at! child 12 (at f 12)))
-      (set-tag! (at child 6) "cells")
-      (fold (i 0 (size env)) (j 0)
-        (let ((b (copy (at env i))))
-          (set-at! b 0 (node (cat3 "a[" (decimal i) "]"))) (push! inner b) 0))
-      (let* ((ps (em-params child inner (at x 1))) (v (em-seq child inner x 2)))
-        (em-line child (cat3 "return " v ";"))
-        (unless (en-mode f) (put (at f 7) (em-emit-fn child id)))
-        (let ((fn (if (en-mode f) (em-save f (en-lambda child ps))
-                    (em-value f (cat4 "e->make_function(e," (get ps 0) ","
-                         (cat4 (get ps 1) ",f" id ",NULL,k)"))))))
-          (if (= (size env) 0) fn
-            (progn (put actuals fn)
-              (each env (lambda ((b node)) unit (put actuals (get b 0))))
-              (em-call f "apply-partially" actuals))))))))
+  (let ((converted (and (en-mode f) (= (head x) "internal-make-closure"))))
+    (if (or (and (not converted) (or (/= (head x) "lambda") (not (found (at f 6)))))
+            (< (size x) (if converted 5 3))
+            (not (or (group? (at x 1)) (= (get x 1) "nil")))
+            (> (size env) 128)) (em-reject f "closure")
+      (em-lambda-body f env x (if converted 4 2)))))
+(defun em-lambda-body ((f node) (env node) (x node) (start i64)) str
+  (let* ((id (cat4 (get f 8) "_" (tag f) "_l")) (child (em-frame id))
+         (inner (node "")) (actuals (node "")))
+    (fold (i 1 5) (j 0) (set-at! child i (at f i)) 0)
+    (when (en-mode f)
+      (en-attach child (at f 9) (get f 10))
+      (set-at! child 12 (at f 12)))
+    (set-tag! (at child 6) "cells")
+    (fold (i 0 (size env)) (j 0)
+      (let ((b (copy (at env i))))
+        (set-at! b 0 (node (cat3 "a[" (decimal i) "]"))) (push! inner b) 0))
+    (let* ((ps (em-params child inner (at x 1))) (v (em-seq child inner x start)))
+      (em-line child (cat3 "return " v ";"))
+      (unless (en-mode f) (put (at f 7) (em-emit-fn child id)))
+      (let ((fn (if (en-mode f) (em-save f (en-lambda child ps))
+                  (em-value f (cat4 "e->make_function(e," (get ps 0) ","
+                       (cat4 (get ps 1) ",f" id ",NULL,k)"))))))
+        (if (= (size env) 0) fn
+          (progn (put actuals fn)
+            (each env (lambda ((b node)) unit (put actuals (get b 0))))
+            (em-call f (if (and (en-mode f) (en-library-mode))
+                           "lispect--partial" "apply-partially") actuals)))))))
+; cconv already boxes mutable variables. Pass the actual Lisp values,
+; in order, as the hidden prefix of the native function's argument list.
+(defun em-closure ((f node) (env node) (x node)) str
+  (let ((captured (node "")))
+    (if (not (and (>= (size x) 5) (= (get x 3) "nil")
+                  (or (group? (at x 2)) (= (get x 2) "nil")) (<= (size (at x 2)) 128)))
+      (em-reject f "closure-layout")
+      (progn
+        (each (at x 2) (lambda ((expr node)) unit
+          (push! captured (one "#closed" (node (em-save f (em-expr f env expr)))))))
+        (em-lambda f captured x)))))
+(defun em-closed-ref ((f node) (env node) (x node)) str
+  (if (not (and (= (size x) 2) (integer? (get x 1)))) (em-reject f "closure-index")
+    (let ((i (pos (at x 1))))
+      (if (and (>= i 0) (< i (size env)) (= (get env i) "#closed"))
+        (em-save f (get (at env i) 0)) (em-reject f "closure-index")))))
 (defun em-pattern ((f node) (env node) (test node) (val str)) str
   (let ((s (tag test)))
     (cond ((or (= s "_") (= s "t")) "TRUE")
@@ -403,6 +425,8 @@
       ((em-frame-full f) (em-reject f "frame-size"))
       ((not (group? x)) (em-atom f env (tag x)))
       ((= n 0) "NIL")
+      ((and (en-mode f) (= op "internal-make-closure")) (em-closure f env x))
+      ((and (en-mode f) (= op "internal-get-closed-var")) (em-closed-ref f env x))
       ((= op "lambda") (em-lambda f env x))
       ((and (iv-arity x "function" 1) (group? (at x 1))) (em-lambda f env (at x 1)))
       ((or (iv-arity x "quote" 1) (and (iv-arity x "function" 1) (not (group? (at x 1)))))
