@@ -9,6 +9,19 @@ work = Path(sys.argv[1]).resolve()
 tool = Path("tools/lispect").resolve()
 with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
     root = Path(tmp)
+    source = root / "emacs-source"
+    source.mkdir()
+    env = dict(os.environ, HOME=str(root))
+    default = root / "Applications/Lispect Emacs 31.app"
+    auto = [tool, "emacs", "install"]
+    missing = subprocess.run(auto, cwd=source, env=env, capture_output=True)
+    assert missing.returncode and b"emacs cross all" in missing.stderr
+    assert not default.exists()
+    (root / "lispect-emacs31").symlink_to(work, target_is_directory=True)
+    subprocess.run(auto, cwd=source, env=env, check=True)
+    assert (default / "Contents/MacOS/Emacs").is_file()
+    again = subprocess.run(auto, cwd=source, env=env, capture_output=True)
+    assert again.returncode and b"Existing paths" in again.stderr
     app = root / "Applications/Lispect Emacs.app"
     cmd = [tool, "emacs", "install", work, app]
     subprocess.run(cmd, check=True)

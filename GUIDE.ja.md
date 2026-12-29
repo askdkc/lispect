@@ -110,10 +110,10 @@ lispect emacs cross all "$EMACS_SOURCE"
 ```
 
 ビルド後に Emacs のソースディレクトリから次を実行すると、編集コマンドを同梱して
-インストールします。既存のアプリは上書きしません。
+`~/Applications/Lispect Emacs 31.app` にインストールします。既存のアプリは上書きしません。
 
 ```sh
-lispect emacs install ../lispect-emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+lispect emacs install
 ```
 
 `make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする

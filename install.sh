@@ -14,6 +14,20 @@ install_package() {
     if [[ $platform == macos-arm64 ]]; then
         (cd "$src" && cp -R lispect LICENSE README.md Makefile bench bootstrap compiler docs emacs skills tests tools "$dest/")
         launcher=tools/lispect
+        # The published 0.13.2 launcher requires both paths. Keep its signed
+        # compiler intact and supply the defaults until the next release.
+        if [[ ${3:-} == v0.13.2 ]]; then
+            launcher=tools/lispect-cli
+            cat > "$dest/$launcher" <<'LAUNCHER'
+#!/bin/sh
+set -eu
+if [ "$#" -eq 2 ] && [ "$1" = emacs ] && [ "$2" = install ]; then
+    set -- "$@" ../lispect-emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+fi
+exec "$(dirname "$(realpath "$0")")/lispect" "$@"
+LAUNCHER
+            chmod 755 "$dest/$launcher"
+        fi
     else
         (cd "$src" && cp -R lispect bin compiler examples LICENSE README.md rosetta "$dest/")
         launcher=bin/lispect
@@ -100,7 +114,7 @@ main() {
     if [[ $platform == macos-arm64 ]]; then
         codesign --verify --strict -R='anchor apple generic and identifier "jp.co.clickeys.lispect" and certificate leaf[subject.OU] = "A5ADGHS2V7" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$src/lispect"
     fi
-    install_package "$src" "$platform"
+    install_package "$src" "$platform" "$tag"
 }
 
 main online

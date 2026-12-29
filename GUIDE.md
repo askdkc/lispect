@@ -131,13 +131,13 @@ EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
 lispect emacs cross all "$EMACS_SOURCE"
 ```
 
-To install the app, run this from the Emacs source directory after the build.
+Run this from the Emacs source directory to install `~/Applications/Lispect Emacs 31.app`.
 
 ```sh
-lispect emacs install ../lispect-emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+lispect emacs install
 ```
 
-Choose a fresh work directory and destination. The app loads nine
+For custom paths, use `lispect emacs install WORK DEST.app`. The app loads nine
 strictly compiled editor commands on ordinary startup. The full ELN
 tree, including test resources, stays in the work directory. The port
 still requires the host C and Objective-C toolchain for initial import.

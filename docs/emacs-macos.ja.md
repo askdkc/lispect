@@ -8,9 +8,10 @@ Command Line Tools と Homebrew を用意します。Emacs 31.1.90 のソース�
 ```sh
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 lispect emacs cross all
+lispect emacs install
 ```
 
-作業先はソースの隣の `lispect-emacs31` です。本体の検証に成功した作業先では ELN 生成を再開できます。
+作業先はソースの隣の `lispect-emacs31` です。インストール先は `~/Applications/Lispect Emacs 31.app` です。
 別のディレクトリからは `lispect emacs cross all "$EMACS_SOURCE"` と指定できます。
 以下は Lispect のソースリポジトリから作業する場合の手順です。
 
@@ -169,14 +170,6 @@ tools/lispect emacs cross all "$EMACS_SOURCE" target/emacs31 6
 
 ```sh
 tools/emacs-cross eln "$EMACS_SOURCE" target/emacs31
-```
-
-D-Bus 対応版で `E_ABI` が出た場合は、元の Emacs ソースディレクトリから
-次を実行します。v0.13.2 以降では、検証済みの本体があれば ELN 生成から再開します。
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
-lispect emacs cross all
 ```
 
 `eln/manifest.tsv` には各ファイルの直接コンパイル件数と Emacs 側で評価する件数が残ります。

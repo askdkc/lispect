@@ -109,6 +109,8 @@ esac
             for cli in "$tmp/verify/$name/lispect" lispect; do
                 "$cli" emacs cross all > "$tmp/out" 2>&1 && exit 1
                 grep -q 'Use a fresh WORK directory' "$tmp/out"
+                "$cli" emacs install > "$tmp/out" 2>&1 && exit 1
+                grep -q 'Expected Lispect.app and editor/commands.eln' "$tmp/out"
             done
             cd "$(dirname "$(realpath "$HOME/.local/bin/lispect")")/.."
             make emacs-core emacs-module

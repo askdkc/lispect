@@ -19,12 +19,13 @@ extracted Emacs source directory. Use paths without spaces.
 ```sh
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 lispect emacs cross all
+lispect emacs install
 ```
 
-This builds both apps, compares them and generates ELNs in
-`lispect-emacs31` beside the source. If an earlier D-Bus build stopped at
-`E_ABI`, upgrade Lispect and rerun the same command. It checks the existing
-app and resumes ELN generation. Use a fresh work directory for a new core. From another directory,
+The build uses `lispect-emacs31` beside the source. The install command creates
+`~/Applications/Lispect Emacs 31.app` and stops if that path already exists.
+
+From another directory,
 pass just the source path instead.
 
 ```sh

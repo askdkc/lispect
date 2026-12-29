@@ -82,7 +82,13 @@ def install(work, dest):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
-        raise SystemExit("usage: lispect emacs install WORK DEST.app")
-    destination = Path(sys.argv[2]).expanduser()
-    install(Path(sys.argv[1]).resolve(), destination.parent.resolve() / destination.name)
+    if len(sys.argv) == 1:
+        # Match cross all's default sibling directory, even through a symlink.
+        work = Path.cwd().parent / "lispect-emacs31"
+        destination = Path.home() / "Applications/Lispect Emacs 31.app"
+    elif len(sys.argv) == 3:
+        work = Path(sys.argv[1]).expanduser()
+        destination = Path(sys.argv[2]).expanduser()
+    else:
+        raise SystemExit("usage: lispect emacs install [WORK DEST.app]")
+    install(work.resolve(), destination.parent.resolve() / destination.name)
