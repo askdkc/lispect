@@ -35,6 +35,15 @@
         (cl-incf count))
       (forward-line 1)))
   (princ (format "%d preloaded Lispect definitions verified\n" count))
+  (dolist (sym '(lispect--collect lispect--fn lispect--macro lispect--remember-inlines
+                 lispect--bind-inlines lispect--read-inlines lispect--compiler-function
+                 lispect--collect-inner lispect--resolve-inner lispect--invoke-native
+                 lispect--partial lispect--invoke-command lispect--documented))
+    (let ((fn (symbol-function sym)))
+      (cl-assert (native-comp-function-p fn) nil "Interpreted runtime function %s" sym)
+      (cl-assert (lispect-test-same-path-p
+                  (expand-file-name "lispect-runtime.eln" units)
+                  (native-comp-unit-file (subr-native-comp-unit fn))))))
   (garbage-collect)
   (dolist (name '(back-to-indentation forward-to-indentation ignore always user-error))
     (cl-assert (subr-native-elisp-p (symbol-function name))))

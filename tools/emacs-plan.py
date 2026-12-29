@@ -33,9 +33,22 @@ def preload_units(build):
     return rows
 
 
+def runtime_names(build):
+    source = (build / "library-loader.el").read_text()
+    names = re.findall(r'^\(defun ([^\s()]+) ', source, re.M)
+    if (not names or len(names) != len(set(names))
+            or any(not name.startswith("lispect--") for name in names)):
+        raise ValueError("Missing, duplicate or unexpected Lispect runtime functions")
+    return names
+
+
 def units(build):
     """Read slot order from the capture manifests, not a directory glob."""
     rows = preload_units(build)
+    hook = build / "site-load.el"
+    if hook.exists() and "lispect-runtime.eln" in hook.read_text():
+        rows[build / "lispect-runtime.el"] = [
+            ("library-loader.el", name, False) for name in runtime_names(build)]
     for line in (build / 'libraries.tsv').read_text().splitlines():
         owner, name, unit, slot, _, _, sig = line.split('\t')
         src = build / 'libraries' / f'lib-{int(unit)}.el'

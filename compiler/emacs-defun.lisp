@@ -48,6 +48,9 @@
     (dp_invalid never) (dp_bad_list never item) (dp_bad_cons never item)
     (dp_rest_marker item) (dp_quote_marker item)
     (dp_invoke_marker item) (dp_args_marker item)
+    (dp_optional_marker item) (dp_called_marker item) (dp_any_marker item)
+    (dp_function_marker item) (dp_lambda_marker item)
+    (dp_command_marker item) (dp_list_marker item)
     (dp_inner_table item) (dp_inner_lookup item item item) (dp_native_p item item)
     (dp_nil item) (dp_true item)"))
 
@@ -175,7 +178,7 @@ AVOID lp_wrong_cons (Lisp_Object x) { wrong_type_argument (Qconsp, x); }
     (print "ret i64 %result\n}")))
 
 (defun dp-ir ((src str)) unit
-  (let ((defs (read-all src)) (ops (read-all "let* if = /= < <= > >= logand and or shr")))
+  (let ((defs (read-all src)) (ops (read-all "let* if - = /= < <= > >= logand and or shr")))
     (each (dp-specs) (lambda ((row node)) unit (put ops (head row))))
     (each defs (lambda ((d node)) unit
       (require (and (iv-arity d "defun" 4) (begins (get d 1) "lp_dp_")

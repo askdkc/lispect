@@ -372,6 +372,46 @@ def append_captured(build, candidates, source):
             selected.write(row + "\n")
 
 
+def prepare_runtime(build, env):
+    """Compile the loader through the same verified capture pipeline."""
+    source = build / "library-loader.el"
+    shutil.copy2(ROOT / "emacs/library-loader.el", source)
+    with tempfile.TemporaryDirectory(dir=build) as tmp:
+        work = Path(tmp)
+        sites = work / "sites"
+        sites.mkdir()
+        copy = work / source.name
+        shutil.copy2(source, copy)
+        run(build / "core/bootstrap-emacs", "-Q", "--batch", "--eval",
+            "(setq native-comp-jit-compilation nil)", "-l", ROOT / "emacs/library-capture.el",
+            "-f", "batch-byte-compile", copy, cwd=work,
+            env=dict(env, EMACSLOADPATH=str(build / "lisp"), LISPECT_TREE=str(work),
+                     LISPECT_SITES=str(sites / "runtime.tsv")))
+        rows = capture_sites(work).get(source.name, [])
+        expected = PLAN["runtime_names"](build)
+        if [row[3] for row in rows] != expected:
+            raise ValueError("Incomplete Lispect loader capture")
+        raw = copy.with_suffix(".elc").read_bytes()
+        forms = [verified_site(raw, source.name, row) for row in rows]
+        PLAN["save"](build / "lispect-runtime.el",
+                     ";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
+
+
+def write_site_load(build, path, units):
+    with (build / "site-load.el").open("x") as out:
+        out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
+        out.write('  (load (expand-file-name "../library-loader.el") nil t t)\n')
+        # The bootstrap collector registers the runtime's first nested
+        # lambdas. Use a separate negative ID so preload keys stay stable.
+        out.write('  (let ((lispect--loading (list -1000000)))\n'
+                  f'    (load (expand-file-name "../{path}/lispect-runtime.eln") nil nil t))\n')
+        out.write("  (lispect--remember-inlines)\n")
+        for index, rel in enumerate(units, 1):
+            out.write(f'  (let ((lispect--loading (list -{index})))\n'
+                      f'    (load (expand-file-name "../{rel}") nil nil t))\n')
+        out.write("  (lispect--bind-inlines))\n")
+
+
 def prepare_preloads(build, env):
     # Loading a real native unit during pdump also lets Emacs relocate
     # the system ELN directory against the installed binary at startup.
@@ -412,17 +452,8 @@ def prepare_preloads(build, env):
         source = build / (unit + ".el")
         source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(chunk) + "\n")
         units.append(path / (unit + ".eln"))
-    shutil.copy2(ROOT / "emacs/library-loader.el", build / "library-loader.el")
-    with (build / "site-load.el").open("x") as out:
-        out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
-        out.write('  (load (expand-file-name "../library-loader.el") nil t t)\n')
-        out.write("  (lispect--remember-inlines)\n")
-        # Negative IDs identify dumped closures and cannot collide with
-        # the nonnegative library IDs used by lispect--fn.
-        for index, rel in enumerate(units, 1):
-            out.write(f'  (let ((lispect--loading (list -{index})))\n'
-                      f'    (load (expand-file-name "../{rel}") nil nil t))\n')
-        out.write("  (lispect--bind-inlines))\n")
+    prepare_runtime(build, env)
+    write_site_load(build, path, units)
     print(f"Prepared {len(definitions)} preload definitions", flush=True)
     return version
 

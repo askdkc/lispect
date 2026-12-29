@@ -198,7 +198,9 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                    (let ((f (lp-counter 6)))
                      (setf (kmacro--counter f) 12)
                      (garbage-collect)
-                     (list (oclosure-type f) (kmacro--keys f) (funcall f 4) (kmacro--counter f)))
+                     (let ((copy (oclosure--copy f '(nil t nil) [66] 20 "%d")))
+                       (list (oclosure-type f) (kmacro--keys f) (funcall f 4) (kmacro--counter f)
+                             (funcall copy 3) (kmacro--counter copy) (kmacro--counter f))))
                    (funcall (apply-partially #'+ 41) 1)
                    (let ((cmd (lp-documented)))
                      (list (documentation cmd t) (interactive-form cmd) (call-interactively cmd)))
@@ -278,6 +280,14 @@ with tempfile.TemporaryDirectory() as tmp:
     actual = subprocess.check_output([*cmd, *runtime, "--eval", load, "--eval", exercise],
                                      env=env, cwd=tmp)
     assert expected == actual, (expected, actual)
+    if not runtime:
+        # The same transcript must be produced even when every attempt
+        # to evaluate the command forwarding form raises an error.
+        reject = """(fset 'lispect--invoke-command
+                           (lambda (&rest _) (error "Command unexpectedly interpreted")))"""
+        direct = subprocess.check_output([*cmd, "--eval", load, "--eval", reject,
+                                          "--eval", exercise], env=env, cwd=tmp)
+        assert direct == expected, (expected, direct)
     # A dump-only private helper is neither a global definition nor an
     # on-demand library slot. Check operand evaluation and lexical scope.
     helper = work / "inline.el"
@@ -348,5 +358,10 @@ with tempfile.TemporaryDirectory() as tmp:
       (prin1 (list (funcall next) (funcall next))))"""
     subprocess.run([*cmd, *runtime, "--eval", save], cwd=tmp, env=env, check=True)
     assert b"#<subr " not in (work / 'counter.sexp').read_bytes()
+    if not runtime:
+        restore = """(progn
+          (fset 'lispect--invoke-native (lambda (&rest _) (error "Interpreted cold call")))
+          (fset 'lispect--invoke-command (lambda (&rest _) (error "Interpreted cold command")))
+          """ + restore + ")"
     assert subprocess.check_output([*cmd, *runtime, "--eval", restore], cwd=tmp, env=env) == b"(1 2)"
 print("Native counter state restored in a fresh Emacs process")

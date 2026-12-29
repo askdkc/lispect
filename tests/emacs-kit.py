@@ -138,7 +138,9 @@ def audit(kit, work, reference=None):
         inputs[group] = set(names)
     dispatch = (build / 'core/lispect-primitives.ll').read_text()
     verify_guards(dispatch)
-    assert dispatch.count("call void @__lispect_span(ptr %frame,") == 3
+    ordinary, command = dispatch.split("define internal { ptr, i64 } @lp_try_command(", 1)
+    assert ordinary.count("call void @__lispect_span(ptr %frame,") == 4
+    assert command.count("call void @__lispect_span(ptr %frame,") == 7
     audit_closure_edge(kit, build)
     assert all(guards.values()), guards
     assert loop_guards, "No guarded loop-carried pointers"

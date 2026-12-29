@@ -27,6 +27,9 @@ with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
         units, = (app / "Contents/Frameworks/native-lisp").glob("*/preloaded")
         subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-preload.el").resolve(),
                         units, selection], cwd=root, check=True)
+    if (work / "build/lispect-runtime.el").is_file():
+        subprocess.run([binary, "-Q", "--batch", "-l",
+                        Path("tests/emacs-closure-dispatch.el").resolve()], cwd=root, check=True)
     libraries = work / "build/libraries.tsv"
     if libraries.is_file():
         subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-library.el").resolve(),

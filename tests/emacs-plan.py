@@ -119,4 +119,18 @@ with tempfile.TemporaryDirectory() as tmp:
     selection.write_text(original + f'({setter} "lp.el" ((2 . 2) nil nil))\n')
     preload.write_text(header + f"(defun p () 1)\n(defun {setter} (v x) (setcar x v))\n")
     plan['check'](b, 2)
-print("Multi-error preflight, dependency invalidation and selective retry passed")
+    # The native loader has its own preload unit, separate from the
+    # upstream inventory. Omitting a helper must fail before linking.
+    (b / "site-load.el").write_text('(load "preloaded/lispect-runtime.eln")\n')
+    (b / "library-loader.el").write_text("(defun lispect--fn (n) n)\n")
+    runtime = b / "lispect-runtime.el"
+    assert plan["units"](b)[runtime] == [("library-loader.el", "lispect--fn", False)]
+    expect_error(compile_all)
+    assert "lispect-runtime.el" in report.read_text()
+    runtime.write_text(header + "(defun lispect--wrong () 0)\n")
+    expect_error(compile_all)
+    assert "definition order" in report.read_text()
+    runtime.write_text(header + "(defun lispect--fn (n) n)\n")
+    plan["check"](b, 2)
+    assert not report.read_bytes()
+print("Multi-error preflight, loader coverage, dependency invalidation and selective retry passed")

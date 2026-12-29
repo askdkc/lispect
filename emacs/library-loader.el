@@ -4,7 +4,7 @@
 (defvar lispect--loading nil)
 
 (defun lispect--collect (name fn)
-  (unless (and lispect--loading (symbolp name) (subr-native-elisp-p fn))
+  (unless (and lispect--loading (symbolp name) (native-comp-function-p fn))
     (error "Invalid Lispect library registration %s" name))
   (setcdr lispect--loading (cons fn (cdr lispect--loading))))
 
@@ -64,7 +64,7 @@
 (defun lispect--compiler-function (name)
   (let* ((fn (symbol-function name)) (key (bare-symbol name))
          (pair (gethash key lispect--dump-inlines)))
-    (cond ((not (subr-native-elisp-p fn)) fn)
+    (cond ((not (native-comp-function-p fn)) fn)
           ((eq (car pair) fn) (cdr pair))
           (t
            (unless lispect--library-inlines
@@ -80,7 +80,7 @@
 (defvar lispect--inner-functions (make-hash-table :test #'equal))
 
 (defun lispect--collect-inner (fn)
-  (unless (and (integerp (car lispect--loading)) (subr-native-elisp-p fn))
+  (unless (and (integerp (car lispect--loading)) (native-comp-function-p fn))
     (error "Invalid Lispect inner function"))
   (let ((key (cons (car lispect--loading) (subr-name fn))))
     (puthash fn key lispect--inner-keys)
@@ -115,22 +115,39 @@
                    (list 'quote (vconcat (list key) captures)) 'lispect--args))
        '(t)))))
 
+(defun lispect--invoke-command (state interactivep prefix positional tail)
+  ;; Portable path for a restored key or a call outside the stack limits.
+  ;; A mutable field is passed as a getter so even an OClosure copy
+  ;; resolves the cell in its own environment, never the original one.
+  (let ((i 1) (args prefix))
+    (while args
+      (let ((slot (aref state i)))
+        (when slot
+          (let ((cell (assq slot (aref (car args) 2))))
+            (unless cell (error "Missing Lispect closure field %s" slot))
+            (setcar args cell))))
+      (setq args (cdr args) i (1+ i)))
+    (apply (if interactivep #'funcall-interactively #'funcall)
+           (lispect--resolve-inner (aref state 0)) (append prefix positional tail))))
+
 (defun lispect--documented (fn doc args mutable &rest captures)
-  ;; The native body is shared. Emacs reads documentation and OClosure
-  ;; fields from a per-instance closure object. Keep just a forwarding
-  ;; form there and resolve the native entry by its serializable key.
+  ;; Store the layout in the body, but the values in the ordinary Emacs
+  ;; environment. OClosure copies share code and replace the environment.
   (let ((key (gethash fn lispect--inner-keys))
         (spec (interactive-form fn))
+        (state (make-vector (1+ (length captures)) nil))
         (i 0) (index 0) (parameters args) env prefix positional tail)
     (unless key (error "Unregistered Lispect closure"))
+    (aset state 0 key)
     (dolist (value captures)
       (let (name)
         (while (or (not name) (special-variable-p name) (memq name args))
           (setq name (intern (format "lispect--slot-%d" i)) i (1+ i)))
         (if (memq index mutable)
-            (let ((binding (cons name (car value))))
-              (push binding env)
-              (push (list 'quote binding) prefix))
+            (progn
+              (aset state (1+ index) name)
+              (push (cons name (car value)) env)
+              (push (list 'function (list 'lambda nil name)) prefix))
           (push (cons name value) env)
           (push name prefix))
         (setq index (1+ index))))
@@ -138,9 +155,8 @@
       (let ((arg (pop args)))
         (cond ((eq arg '&rest) (setq tail (pop args)))
               ((not (eq arg '&optional)) (push arg positional)))))
-    (let ((call (append (list (if tail 'apply 'funcall)
-                              '(if (called-interactively-p 'any)
-                                   (function funcall-interactively) (function funcall))
-                              (list 'lispect--resolve-inner (list 'quote key)))
-                        (nreverse prefix) (nreverse positional) (when tail (list tail)))))
+    (let ((call (list 'lispect--invoke-command (list 'quote state)
+                      '(called-interactively-p 'any)
+                      (cons 'list (nreverse prefix))
+                      (cons 'list (nreverse positional)) tail)))
       (make-interpreted-closure parameters (list call) (nconc (nreverse env) '(t)) doc spec))))

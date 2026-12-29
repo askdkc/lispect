@@ -342,9 +342,21 @@ Emacs が用意したセルを共有します。`unwind-protect` では、すで
 `funcall_lambda` に追加する [Lispect の分岐](../emacs/closure-dispatch.lisp) で
 [引数と本体の形式](../emacs/closure.lisp) を検査します。登録済みのネイティブ関数が
 見つかれば、捕捉値と呼び出し側の引数を順にコピーし、転送用フォームの評価を省きます。
-[呼び出し用の配列](../emacs/closure-abi.lisp) は関数自身を含めて最大 257 ワードです。
-捕捉値と実引数はそれぞれ 128 個までです。上限超過時、キーが未登録のとき、
-対話用や動的な文書を伴うクロージャーでは Emacs の評価経路を使います。
+動的な文書や対話指定を持つ関数では、仮引数と転送式を照合し、呼び出し時の環境から
+捕捉値を取得します。変更可能な OClosure のフィールドには、そのインスタンスのセルを渡します。
+`called-interactively-p` が真の場合は `funcall-interactively` を経由するため、
+呼び出し元がキーボードマクロや対話コマンドの場合も Emacs の判定を保ちます。
+
+[呼び出し用の配列](../emacs/closure-abi.lisp) は通常の関数で最大 257 ワード、
+対話呼び出しの判定を伴う場合で最大 258 ワードです。捕捉値は最大 128 個です。
+実引数が 128 個を超える場合は、末尾の 1 ワードに Emacs のリストを渡し、
+`Fapply` が展開します。リストの確保と GC は引き続き発生します。
+ローダーの 13 関数も `lispect-runtime.eln` でネイティブ化します。
+保存済みのキーが未登録なら、ローダーが対象ユニットを読み込みます。
+転送式の引数順、捕捉する変数名、環境の長さが一致しない場合は、
+Emacs の通常の評価処理に戻ります。引数の不足や超過も通常の評価処理で報告します。
+起動ファイルはローダーの初期定義を読み込んでから、ネイティブ版に切り替えます。
+ローダー用の ELN は上流の関数とマクロ 55,777 件の集計には含めません。
 元の実引数の領域が有効であることは Emacs の呼び出し規約に依存します。
 `apply-partially` 自身も変換できるよう、生成処理から `apply-partially` への依存を外しました。
 クロージャにはユニット番号とエントリー名を持たせ、同一ビルドの子プロセスから
@@ -359,6 +371,14 @@ Emacs が用意したセルを共有します。`unwind-protect` では、すで
 
 ```sh
 target/rebuilt31/Lispect.app/Contents/MacOS/Emacs -Q --batch -l bench/emacs/core/closure-call.el
+```
+
+対話呼び出しの測定では `cconv--interactive-helper` が作ったコマンドを
+`call-interactively` で実行し、同じ形式で 1 万回ずつ 7 回の結果を表示します。
+どちらの測定でも関数の作成と初回のライブラリ読み込みは測定区間から除外します。
+
+```sh
+target/rebuilt31/Lispect.app/Contents/MacOS/Emacs -Q --batch -l bench/emacs/core/command-call.el
 ```
 
 ### 配布用ファイルの検証
