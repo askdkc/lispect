@@ -298,8 +298,14 @@ sync-arm64:
 .PHONY: arm64 bootstrap-arm64 selfhost-arm64 test-arm64 stress-gc-arm64
 arm64: $(ARM_OUT)/lispect
 
+ifdef LISPECT_PREBUILT
+$(ARM_OUT)/lispect: $(LISPECT_PREBUILT)
+	mkdir -p $(ARM_OUT)
+	ln -sf "$(abspath $<)" "$@"
+else
 $(ARM_OUT)/lispect: $(NATIVE_INPUTS) Makefile
 	$(MAKE) bootstrap-arm64
+endif
 
 bootstrap-arm64: check-kernel
 	mkdir -p $(ARM_OUT)
@@ -626,7 +632,7 @@ build-emacs-core: test-emacs-core
 	  { echo 'Choose a fresh CORE_WORK for a new build' >&2; exit 1; }; \
 	export PATH="/opt/homebrew/opt/texinfo/bin:/opt/homebrew/bin:$$PATH"; \
 	export SDKROOT="$$(xcrun --show-sdk-path)" HOMEBREW_NO_AUTO_UPDATE=1; \
-	export CPPFLAGS="-I/opt/homebrew/include" LDFLAGS="-L/opt/homebrew/lib"; \
+	export CPPFLAGS="-I/opt/homebrew/include" LDFLAGS="-L/opt/homebrew/lib -L/opt/homebrew/lib/gcc/current"; \
 	cp -R "$(EMACS_SOURCE)" "$$work/src"; cd "$$work/src"; \
 	./autogen.sh > ../autogen.log 2>&1; \
 	./configure --with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls \

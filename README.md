@@ -16,6 +16,21 @@ uses [NEON instructions for eligible numeric loops](docs/arm64.md#numeric-optimi
 and can use [Metal](docs/metal.md) and [MLX](docs/mlx.md) for GPU workloads.
 [See the single-threaded comparison with hand-written C](#benchmarks).
 
+## Install the macOS command
+
+On Apple silicon with macOS 13 or later, open the unpacked [package](https://github.com/askdkc/lispect/releases/tag/v0.13.0) directory
+containing `install.sh` and paste this block into zsh.
+
+```sh
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+lispect eval '(+ 20 22)'
+```
+
+You should see `42`. The installer copies the package to
+`~/.local/share/lispect/releases` and links `~/.local/bin/lispect` to its launcher.
+You can move or delete the unpacked directory. The installer adds the PATH setting to `~/.zshrc` once.
+
 ## Build the current compiler
 
 On an Apple silicon Mac with macOS 13 or later and
@@ -113,13 +128,28 @@ for Apple silicon. The [core comparison](bench/emacs/core/README.md) describes
 the selected Emacs 31.1.90 kernels, build steps, and measurements of
 rendering, input, garbage collection and local subprocess I/O.
 
-To build a stock reference and the Lispect port, check both, compile
-the Elisp tree and install a new app on Apple silicon, run the following
-from the Lispect checkout with a trusted Emacs 31.1.90 source tree.
+The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
+With Command Line Tools and Homebrew installed, run this inside the
+extracted Emacs source directory. Use paths without spaces.
 
 ```sh
-tools/lispect emacs cross all /path/to/emacs-emacs-31.1.90 target/emacs31
-tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+lispect emacs cross all
+```
+
+This builds both apps, compares them and generates ELNs in a new
+`lispect-emacs31` directory next to the source. From another directory,
+pass just the source path instead.
+
+```sh
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+lispect emacs cross all "$EMACS_SOURCE"
+```
+
+To install the app, run this from the Emacs source directory after the build.
+
+```sh
+lispect emacs install ../lispect-emacs31 "$HOME/Applications/Lispect Emacs 31.app"
 ```
 
 Choose a fresh work directory and destination. The app loads nine
@@ -132,7 +162,7 @@ the configured build machine. Use a matching Lispect checkout and
 the same Darwin toolchain and libraries for the rebuild.
 
 ```sh
-tools/lispect emacs export target/emacs31 target/kit31
+tools/lispect emacs export "$EMACS_SOURCE/../lispect-emacs31" target/kit31
 tools/lispect emacs rebuild target/kit31 target/rebuilt31
 python3 tests/emacs-kit.py target/kit31 target/rebuilt31
 ```
@@ -186,9 +216,9 @@ that fit signed 64-bit arithmetic can use the typed Lispect backend
 directly. Calls that may need larger integers keep the dynamic helpers.
 See the [comparison with SBCL, Emacs and typed Lispect](bench/dialects/README.md).
 
-## Quick start with v0.12.0
+## Quick start with v0.13.0
 
-[Download Lispect 0.12.0](https://github.com/askdkc/lispect/releases/tag/v0.12.0)
+[Download Lispect 0.13.0](https://github.com/askdkc/lispect/releases/tag/v0.13.0)
 for macOS ARM64, Windows x86-64 or Linux x86-64. Each archive has a
 matching SHA-256 file. See the [Windows and Linux quick start](docs/binaries.md)
 for the tools needed to compile and verify programs.
@@ -199,13 +229,15 @@ Developer ID signed CLI from CLICKEYS Inc. (team `A5ADGHS2V7`). Apple
 notarization has not been performed for this release.
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz.sha256
-shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
-tar -xzf lispect-0.12.0-macos-arm64.tar.gz
-cd lispect-0.12.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.13.0/lispect-0.13.0-macos-arm64.tar.gz
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.13.0/lispect-0.13.0-macos-arm64.tar.gz.sha256
+shasum -a 256 -c lispect-0.13.0-macos-arm64.tar.gz.sha256
+tar -xzf lispect-0.13.0-macos-arm64.tar.gz
+cd lispect-0.13.0-macos-arm64
 codesign --verify --strict ./lispect
-./lispect eval '(+ 20 22)'
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+lispect eval '(+ 20 22)'
 ```
 
 This prints `42`. You can also rebuild the compiler from the included source
@@ -267,7 +299,7 @@ to exit.
 ## Optional MLX support on Apple silicon
 
 Lispect can run tensor operations with MLX, load SafeTensors weights,
-crop and resize JPEG images, and read JSON. The v0.12.0 archive includes
+crop and resize JPEG images, and read JSON. The v0.13.0 archive includes
 the MLX build driver, runtime headers and [vision test](tests/vision.lisp).
 
 To build the example, install Clang, Z3, MLX (including its headers,

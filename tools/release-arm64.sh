@@ -23,6 +23,20 @@ cp LICENSE "$dir/"
 cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
 cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
 cp tools/lispect-mlx tools/lispect-suite "$dir/tools/"
+# The signed CLI dispatches to tools/lispect next to it. Compile the Emacs
+# tools on demand with that CLI, without bootstrapping from a checkout.
+cp tools/install-macos.sh "$dir/install.sh"
+mkdir -p "$dir/bootstrap" "$dir/bench/emacs/core" "$dir/emacs"
+{ echo 'LISPECT_PREBUILT := lispect'; cat Makefile; } > "$dir/Makefile"
+cp bootstrap/native.lisp "$dir/bootstrap/"
+cp compiler/emacs-*.lisp "$dir/compiler/"
+cp emacs/*.lisp emacs/*.el "$dir/emacs/"
+cp tools/lispect tools/emacs-* "$dir/tools/"
+cp bench/emacs/editor.lisp bench/emacs/verify.lisp "$dir/bench/emacs/"
+cp bench/emacs/core/*.awk bench/emacs/core/*.c bench/emacs/core/*.h \
+   bench/emacs/core/*.el bench/emacs/core/*.lisp bench/emacs/core/*.ll \
+   bench/emacs/core/*.py bench/emacs/core/source.sha256 "$dir/bench/emacs/core/"
+cp tests/emacs-* "$dir/tests/"
 cp tests/vision.lisp tests/vision.json "$dir/tests/"
 cp docs/mlx.md docs/reasoning.md docs/validation.md "$dir/docs/"
 mkdir -p "$dir/skills"
@@ -66,6 +80,25 @@ esac
     else
         codesign --verify --strict ./lispect
         test "$(./lispect --version)" = "lispect $version"
+        # Exercise both entry points outside the archive without a checkout.
+        (
+            export HOME="$tmp/home"
+            unset ZDOTDIR LISPECT_RUNTIME_DIR
+            ./install.sh
+            ./install.sh
+            test "$(grep -c 'local/bin' "$HOME/.zshrc")" = 1
+            export PATH="$HOME/.local/bin:$PATH"
+            mkdir -p "$tmp/source/src" "$tmp/source/lisp" "$tmp/lispect-emacs31"
+            touch "$tmp/source/src/alloc.c"
+            cd "$tmp/source"
+            test "$(lispect eval '(+ 20 22)')" = 42
+            for cli in "$tmp/verify/$name/lispect" lispect; do
+                "$cli" emacs cross all > "$tmp/out" 2>&1 && exit 1
+                grep -q 'Use a fresh WORK directory' "$tmp/out"
+            done
+            cd "$(dirname "$(realpath "$HOME/.local/bin/lispect")")/.."
+            make emacs-core emacs-module
+        )
         unset LISPECT_MLX_COMPILER
         tools/lispect-mlx check tests/vision.lisp
         PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second

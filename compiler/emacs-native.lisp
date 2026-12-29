@@ -24,6 +24,11 @@
     (let ((reply (run-process cmd "")))
       (require (= (tag reply) "0") (cat4 "E_ABI: cannot probe " target " " (get reply 1)))
       (get reply 0))))
+(defun en-build-options ((options str)) bool
+  ; Homebrew puts libgccjit in gcc/current. Configure quotes multi-flag values.
+  (let ((base "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include "))
+    (or (= options (cat base "LDFLAGS=-L/opt/homebrew/lib"))
+        (= options (cat base "'LDFLAGS=-L/opt/homebrew/lib -L/opt/homebrew/lib/gcc/current'")))))
 (defun en-abi-id ((profile str)) str
   (let* ((rows (read-all profile)) (row (if (= (size rows) 1) (at rows 0) (missing))))
     (require (and (group? row) (= (size row) 7)
@@ -35,7 +40,7 @@
                       (= (get (at row 1) 0) "aarch64-apple-darwin27.3.0"))
                   (= (get row 2) "2305843009213693951") (= (get row 3) "t")
                   (= (get (at row 5) 0) "f002cc8024e9e7680ce143369fd93399546b5774f23e1c519f0e74136582f9ea")
-                  (= (get (at row 6) 0) "--with-ns --with-native-compilation=yes --with-tree-sitter --with-gnutls  CFLAGS=-O2 CPPFLAGS=-I/opt/homebrew/include LDFLAGS=-L/opt/homebrew/lib"))
+                  (en-build-options (get (at row 6) 0)))
              "E_ABI: unsupported Emacs version, layout or primitive table")
     (let ((id (get (at row 4) 0)))
       (require (and (= (bytes id) 8)

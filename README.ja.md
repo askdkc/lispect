@@ -16,6 +16,21 @@ Lispect は Apple シリコン向けの ARM64 機械語を直接生成します�
 GPU を使う処理には [Metal](docs/metal.md) と [MLX](docs/mlx.md) を利用できます。
 [手書きの C との実行速度の比較](#ベンチマーク)も掲載しています。
 
+## macOS のコマンドとしてインストールする
+
+macOS 13 以降の Apple シリコン搭載 Mac で、[配布版](https://github.com/askdkc/lispect/releases/tag/v0.13.0)を展開し、
+`install.sh` があるディレクトリで以下をまとめて zsh に貼り付けます。
+
+```sh
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+lispect eval '(+ 20 22)'
+```
+
+最後に `42` と表示されれば完了です。`~/.local/share/lispect/releases` に本体と
+ツール一式がコピーされ、`~/.local/bin/lispect` から使えます。
+`~/.zshrc` に PATH の設定を一度だけ追加するので、次回からは新しいターミナルでも使えます。
+
 ## 最新のソースからビルドする
 
 macOS 13 以降の Apple シリコン搭載 Mac に Apple Command Line Tools をインストールし、
@@ -92,9 +107,29 @@ DRAFT
 
 [macOS で Lispect を使って Emacs をソースからビルドし、インストールする手順](docs/emacs-macos.ja.md)
 
-`tools/emacs-cross all /path/to/emacs-emacs-31.1.90 target/emacs31` で本体の変換、標準版との比較試験、Elisp の一括 ELN 生成を実行できます。
-`tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.app"` で
-編集コマンドを同梱してインストールします。既存のアプリは上書きしません。
+Emacs 31.1.90 の ELN 生成は Apple シリコンの Darwin 27.2.0 と 27.3.0 に対応しています。
+Command Line Tools と Homebrew を用意し、Emacs の tar.gz を展開したディレクトリで
+実行します。パスに空白が入らない場所を選んでください。
+
+```sh
+brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+lispect emacs cross all
+```
+
+ソースの隣に `lispect-emacs31` を作り、標準版との比較と ELN の生成を行います。
+既存の作業先は上書きしません。別の場所から実行する場合は、ソースのパスだけを指定します。
+
+```sh
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+lispect emacs cross all "$EMACS_SOURCE"
+```
+
+ビルド後に Emacs のソースディレクトリから次を実行すると、編集コマンドを同梱して
+インストールします。既存のアプリは上書きしません。
+
+```sh
+lispect emacs install ../lispect-emacs31 "$HOME/Applications/Lispect Emacs 31.app"
+```
 
 `make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
 関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
@@ -151,9 +186,9 @@ Emacs 内で動かす場合は、実験的な[モジュール用コンパイラ]
 [SBCL・Emacs・型付き Lispect との比較](bench/dialects/README.md)では、
 二乗和、再帰、リスト処理を計測しています。
 
-## 配布版 v0.12.0 を使ってみる
+## 配布版 v0.13.0 を使ってみる
 
-[Lispect 0.12.0 のダウンロード](https://github.com/askdkc/lispect/releases/tag/v0.12.0)では、
+[Lispect 0.13.0 のダウンロード](https://github.com/askdkc/lispect/releases/tag/v0.13.0)では、
 macOS ARM64、Windows x86_64、Linux x86_64 の各バイナリと SHA-256 チェックサムを配布しています。
 Windows と Linux での実行に必要なツールは[配布版のガイド](docs/binaries.md)を参照してください。
 
@@ -162,13 +197,15 @@ macOS 版の標準アーカイブには CLICKEYS Inc.（チーム ID `A5ADGHS2V7
 署名した CLI が入っています。このリリースは Apple の公証を受けていません。
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz.sha256
-shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
-tar -xzf lispect-0.12.0-macos-arm64.tar.gz
-cd lispect-0.12.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.13.0/lispect-0.13.0-macos-arm64.tar.gz
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.13.0/lispect-0.13.0-macos-arm64.tar.gz.sha256
+shasum -a 256 -c lispect-0.13.0-macos-arm64.tar.gz.sha256
+tar -xzf lispect-0.13.0-macos-arm64.tar.gz
+cd lispect-0.13.0-macos-arm64
 codesign --verify --strict ./lispect
-./lispect eval '(+ 20 22)'
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+lispect eval '(+ 20 22)'
 ```
 
 `42` と表示されます。同梱のソースコードからコンパイラ自身をビルドすることもできます。
@@ -231,7 +268,7 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
 JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
-v0.12.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
+v0.13.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
 [画像処理のテスト](tests/vision.lisp)が含まれています。
 
 テストのビルドには Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、

@@ -1,4 +1,41 @@
-# Lispect 0.12 for Apple silicon
+# Lispect 0.13 for Apple silicon
+
+## Install the macOS command
+
+On Apple silicon with macOS 13 or later, open the unpacked package directory
+containing `install.sh` and paste this block into zsh.
+
+```sh
+./install.sh
+export PATH="$HOME/.local/bin:$PATH"
+lispect eval '(+ 20 22)'
+```
+
+You should see `42`. The installer copies the package to
+`~/.local/share/lispect/releases` and links `~/.local/bin/lispect` to its launcher.
+You can move or delete the unpacked directory. The installer adds the PATH setting to `~/.zshrc` once.
+
+## Build Emacs
+
+The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
+With Command Line Tools and Homebrew installed, run this inside the
+extracted Emacs source directory. Use paths without spaces.
+
+```sh
+brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+lispect emacs cross all
+```
+
+This builds both apps, compares them and generates ELNs in a new
+`lispect-emacs31` directory next to the source. From another directory,
+pass just the source path instead.
+
+```sh
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+lispect emacs cross all "$EMACS_SOURCE"
+```
+
+## Rebuild the compiler
 
 The native compiler targets macOS 13 or later on arm64. To rebuild, place
 the executable and `compiler/lispect.lisp` in one directory as in the macOS

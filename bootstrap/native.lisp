@@ -11,7 +11,7 @@
     (fopen 2) (fclose 1 int) (fflush 1 int) (ferror 1 int) (fseek 3 int)
     (fread 4) (fwrite 4) (fputs 2 int) (fputc 2 int) (ftell 1)
     (getline 3) (tmpfile 0) (fileno 1 int) (fdopen 2)
-    (fork 0 int) (waitpid 3 int) (dup2 2 int) (execvp 2 int)
+    (fork 0 int) (waitpid 3 int) (dup2 2 int) (execvp 2 int) (realpath 2) (strrchr 2)
     (mkdtemp 1) (mkstemp 1 int) (unlink 1 int) (rmdir 1 int)
     (rename 2 int) (close 1 int) (stat 2 int) (fchmod 2 int)
     (isatty 1 int) (tcgetattr 2 int) (tcsetattr 3 int) (read 3)

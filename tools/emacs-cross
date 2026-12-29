@@ -6,26 +6,29 @@ if [[ ${1:-} == install ]]; then
   exec python3 "$(dirname "$0")/emacs-source.py" "$@"
 fi
 usage() {
-  echo "usage: tools/emacs-cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS]" >&2
+  echo "usage: tools/emacs-cross {prepare|core|all|eln} [EMACS_SOURCE [WORK [JOBS]]]" >&2
   echo "       tools/emacs-cross install EMACS_SOURCE WORK DEST.app [JOBS] [--resume]" >&2
   exit 2
 }
-[[ $# -ge 3 && $# -le 4 ]] || usage
+[[ $# -ge 1 && $# -le 4 ]] || usage
 mode=$1
 case "$mode" in prepare|core|all|eln) ;; *) usage ;; esac
 jobs=${4:-6}
 [[ $jobs =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]] || usage
 root=$(cd "$(dirname "$0")/.." && pwd -P)
-[[ -n $2 ]] || usage
-source_dir=$(cd -- "$2" && pwd -P)
-[[ -f "$source_dir/src/alloc.c" && -d "$source_dir/lisp" && -n "$3" ]] || usage
-work=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$3")
-case "$work/" in "$source_dir/"*) echo "Choose WORK outside EMACS_SOURCE" >&2; exit 2 ;; esac
+source_arg=${2-.}
+[[ -n $source_arg ]] || usage
+source_dir=$(cd -- "$source_arg" && pwd -P)
+work_arg=${3-"$source_dir/../lispect-emacs31"}
+[[ -f "$source_dir/src/alloc.c" && -d "$source_dir/lisp" && -n "$work_arg" ]] || usage
+work=$(python3 -c 'from pathlib import Path; import sys; print(Path(sys.argv[1]).resolve())' "$work_arg")
+case "$work/" in "$source_dir/"*) echo "Choose WORK outside EMACS_SOURCE or omit WORK to use ../lispect-emacs31" >&2; exit 2 ;; esac
 case "$source_dir/" in "$work/"*) echo "Use separate source and output trees" >&2; exit 2 ;; esac
 # These paths also enter configure, make recipes and linker flags.
 for path in "$root" "$source_dir" "$work"; do
   [[ $path =~ ^/[a-zA-Z0-9_./+-]+$ ]] || { echo "Unsupported build path: $path" >&2; exit 2; }
 done
+echo "Emacs work directory: $work"
 cd "$root"
 exe="$work/Lispect.app/Contents/MacOS/Emacs"
 build() {

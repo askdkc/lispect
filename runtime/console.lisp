@@ -36,10 +36,24 @@
             (when (/= f 0) (input_text d f) (sys_fclose f)) 0)
           (save_history path data))
         (sys_free path))) 0))
+; Preserve the terminal, argument boundaries and exit status. Resolve symlinks
+; before looking up a companion in the distribution, never via PATH or cwd.
+(defun exec_helper ((name i64)) i64
+  (let* ((path (storage 4104)) (cap (+ path 4096)))
+    (st32 cap 4096)
+    (unless (= (sys_imagepath path cap) 0) (die (addr "cannot locate executable")))
+    (let* ((file (check_ptr (sys_realpath path 0)))
+           (slash (check_ptr (sys_strrchr file 47))))
+      (st8 (+ slash 1) 0)
+      (let* ((helper (concat file name)) (v (arguments helper (global 80))))
+        (fold (i 0 (global 80)) (k 0) (argv_push v (argument i)) 0)
+        (sys_execvp helper (+ v 8))
+        (die (addr "cannot launch companion tool; use the complete macOS archive or tools/lispect in a checkout"))))))
 (defun p_console ((d i64) (operation i64) (data i64)) i64
   (flush_output)
   (let* ((op (text operation)))
     (cond ((equal_text op (addr "stderr")) (err (text data)) (literal d (addr "")))
+          ((equal_text op (addr "exec-helper")) (exec_helper (text data)))
           ((equal_text op (addr "runtime")) (literal d (runtime_dir)))
           ((equal_text op (addr "tty"))
            (literal d (if (and (/= (sys_isatty 0) 0) (/= (sys_isatty 1) 0)) (addr "yes") (addr ""))))

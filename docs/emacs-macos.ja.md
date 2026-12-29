@@ -1,6 +1,20 @@
 # macOS で Lispect を使って Emacs をビルドする
 
-## 初回の準備
+## macOS 配布版でビルドする
+
+`install.sh` を含む配布版を [README の手順](../README.ja.md)でインストールし、
+Command Line Tools と Homebrew を用意します。Emacs 31.1.90 のソースを展開したディレクトリで実行します。
+
+```sh
+brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+lispect emacs cross all
+```
+
+作業先はソースの隣の `lispect-emacs31` です。既存の作業先は上書きしません。
+別のディレクトリからは `lispect emacs cross all "$EMACS_SOURCE"` と指定できます。
+以下は Lispect のソースリポジトリから作業する場合の手順です。
+
+## ソース版の初回の準備
 
 Command Line Tools をインストールした Apple シリコン搭載の Mac で、
 Lispect リポジトリのルートから実行します。
@@ -16,7 +30,7 @@ mkdir -p "$HOME/temp/emacs"
 )
 ```
 
-すでにソースがある場合はダウンロードと展開を省略し、以下の `src` にその場所を指定してください。
+すでにソースがある場合はダウンロードと展開を省略し、以下の `EMACS_SOURCE` にその場所を指定してください。
 
 ## ソースから変換してインストールする
 
@@ -25,8 +39,8 @@ Emacs 31.1.90 のソース、新しい作業ディレクトリ、インストー
 インストール先には既存のアプリと異なる名前を使ってください。
 
 ```sh
-src="$HOME/temp/emacs/emacs-emacs-31.1.90"
-tools/lispect emacs cross install "$src" target/source31 "$HOME/Applications/Lispect Emacs 31.app" 7
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+tools/lispect emacs cross install "$EMACS_SOURCE" target/source31 "$HOME/Applications/Lispect Emacs 31.app" 7
 ```
 
 初回の変換には Clang と上流のビルド環境を使います。作業用コピーで標準版と
@@ -44,7 +58,7 @@ Lispect 版をビルドして照合し、変換したソースを `target/source
 新しい作業先に再変換してください。
 
 ```sh
-tools/lispect emacs cross install "$src" target/source31 "$HOME/Applications/Lispect Emacs 31.app" 7 --resume
+tools/lispect emacs cross install "$EMACS_SOURCE" target/source31 "$HOME/Applications/Lispect Emacs 31.app" 7 --resume
 ```
 
 再構築済みのアプリを別の場所にもインストールする場合は、次のコマンドを使えます。
@@ -136,8 +150,8 @@ Lispect リポジトリのルートで、展開したままの Emacs 31.1.90 と
 両方のパスには空白を含めず、別々のディレクトリにしてください。末尾は並列数で、省略時は 6 です。
 
 ```sh
-src="$HOME/temp/emacs/emacs-emacs-31.1.90"
-tools/lispect emacs cross all "$src" target/emacs31 6
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+tools/lispect emacs cross all "$EMACS_SOURCE" target/emacs31 6
 ```
 
 [tools/emacs-cross](../tools/emacs-cross) は macOS ARM64 用です。対象の C とヘッダーの
@@ -154,7 +168,7 @@ tools/lispect emacs cross all "$src" target/emacs31 6
 | `eln` | 既存の `Lispect.app` を使い、Elisp の検査と差分ビルドを実行 |
 
 ```sh
-tools/emacs-cross eln "$src" target/emacs31
+tools/emacs-cross eln "$EMACS_SOURCE" target/emacs31
 ```
 
 `eln/manifest.tsv` には各ファイルの直接コンパイル件数と Emacs 側で評価する件数が残ります。
@@ -510,7 +524,7 @@ awk -F '\t' '$1=="bytecode" {print $2}' target/rebuilt31/build/definitions.tsv |
 マクロ展開テストの入力は一時ディレクトリにコピーして使います。
 
 ```sh
-python3 tests/emacs-upstream.py "$src" target/rebuilt31/Lispect.app/Contents/MacOS/Emacs target/rebuilt31-ert
+python3 tests/emacs-upstream.py "$EMACS_SOURCE" target/rebuilt31/Lispect.app/Contents/MacOS/Emacs target/rebuilt31-ert
 ```
 
 外部モジュール用の API も検査する場合は、上のコマンドに
