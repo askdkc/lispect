@@ -113,11 +113,20 @@
       (cons (list 'declare (cons 'lispect-special (reverse lispect--specials))) body)
     body))
 
-(defun lispect-literal-p (x)
-  (or (fixnump x) (lispect-name-p x) (keywordp x)
+(defun lispect-literal-p (x &optional parents)
+  ;; Vectors and dotted pairs are read into the ELN relocation pool.
+  ;; Cyclic objects and objects with opaque printer syntax stay in Emacs.
+  (or (fixnump x) (and (floatp x) (= x x))
+      (lispect-name-p x) (keywordp x)
       (and (stringp x) (equal-including-properties x (substring-no-properties x))
            (or (multibyte-string-p x) (string-match-p "\\`[[:ascii:]]*\\'" x)))
-      (and (consp x) (proper-list-p x) (seq-every-p #'lispect-literal-p x))))
+      (and (or (vectorp x) (consp x)) (not (memq x parents))
+           (< (length parents) 120)
+           (let ((inner (cons x parents)))
+             (if (or (vectorp x) (proper-list-p x))
+                 (seq-every-p (lambda (v) (lispect-literal-p v inner)) x)
+               (and (lispect-literal-p (car x) inner)
+                    (lispect-literal-p (cdr x) inner)))))))
 
 (defun lispect-arguments-p (args env)
   ;; The compiler uses the MANY calling convention for rest arguments.
@@ -130,19 +139,29 @@
                                            (lispect-binding-p s env))) args)))))
 
 (defun lispect-signature (fn)
-  ;; Preserve the command modes as well as the interactive prompt. An
-  ;; evaluated spec may contain a closure or bytecode and needs its own
-  ;; lowering, so only copy constant interactive specifications here.
   (let ((spec (interactive-form fn)) (modes (command-modes fn)))
     (when (and (or (null spec)
                    (and (eq (car spec) 'interactive)
-                        (or (null (cadr spec))
+                        (or (null (cadr spec)) (consp (cadr spec))
                             (and (stringp (cadr spec)) (lispect-literal-p (cadr spec))))))
                (proper-list-p modes) (seq-every-p #'lispect-name-p modes))
-      (list (func-arity fn) spec modes))))
+      (list (func-arity fn)
+            (if (consp (cadr spec)) '(interactive :lispect-computed) spec)
+            modes))))
 
-(defun lispect-command-form (signature)
-  (append (nth 1 signature) (nth 2 signature)))
+(defun lispect-command-form (signature spec env)
+  ;; Use the expanded argument expression, not the byte-coded object
+  ;; in the compiler output. Preserve the literal spec and mode list.
+  (let ((expected (nth 1 signature)) (modes (nth 2 signature)))
+    (cond
+     ((not (eq (cadr expected) :lispect-computed))
+      (when (equal (if (equal spec '(interactive)) '(interactive nil) spec)
+                   (append expected modes))
+        (append expected modes)))
+     ((and (consp (cadr spec)) (equal (cddr spec) modes))
+      (let ((expr (car (lispect-normalize-body (list (cadr spec)) nil env))))
+        (when (lispect-expr-p expr env)
+          (append (list 'interactive (list 'lispect--compute-args expr)) modes)))))))
 
 (defun lispect-expr-p (x env)
   (let ((check (lambda (e) (lispect-expr-p e env))))

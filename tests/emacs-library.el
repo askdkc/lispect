@@ -33,7 +33,7 @@
              (expected (car (read-from-string (nth 6 fields))))
              (fn (lispect--fn id slot)))
         (cl-assert (subr-native-elisp-p fn))
-        (cl-assert (equal expected (list (func-arity fn) (interactive-form fn) (command-modes fn)))
+        (cl-assert (equal expected (lispect-test-signature fn))
                    nil "Native signature mismatch for %s" (nth 1 fields))
         (when (nth 1 expected)
           (cl-assert (commandp fn))

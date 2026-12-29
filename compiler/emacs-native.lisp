@@ -121,15 +121,23 @@ V comp_unit;
     (join out "\n")))
 (defun en-register ((u node) (sym str) (label str) (ps node) (idx i64)) str
   (let* ((docs (at u 3)) (slot (decimal (size docs))) (args (node ""))
-         (meta (cat4 "(" slot " " (cat4 (if (= (get ps 2) "") "nil" (cat3 "(interactive " (get ps 2) ")"))
-                 " " (if (or (< (size ps) 5) (= (get ps 4) "")) "nil" (get ps 4)) ")"))))
+         (modes (if (or (< (size ps) 5) (= (get ps 4) "")) "nil" (get ps 4)))
+         (meta (if (> (size ps) 5)
+                   ; Register (interactive (funcall THUNK)) as data. The
+                   ; thunk is GC-visible and is never run at load time.
+                   (cat4 "MANY(1125,3,FIX(" slot "),MANY(1125,2,"
+                     (cat4 (en-read u "interactive") ",MANY(1125,2," (en-read u "funcall")
+                       (cat4 "," (get ps 5) "))," (cat (en-read u modes) ")"))))
+                   (en-read u (cat4 "(" slot " "
+                     (cat4 (if (= (get ps 2) "") "nil" (cat3 "(interactive " (get ps 2) ")"))
+                           " " modes ")"))))))
     (put docs (get ps 3))
     (put args (if (< idx 0) "1039" "1040"))
     (put args (if (< idx 0) (en-read u sym) (cat3 "FIX(" (decimal idx) ")")))
     (put args (en-string u label))
     (put args (cat3 "FIX(" (get ps 0) ")"))
     (put args (if (en-many ps) "NIL" (cat3 "FIX(" (get ps 1) ")")))
-    (put args (en-read u meta)) (put args "unit")
+    (put args meta) (put args "unit")
     (cat3 "SUBR(" (join args ",") ")")))
 (defun en-many ((ps node)) bool (or (= (get ps 1) "emacs_variadic_function") (> (pos (at ps 1)) 8)))
 (defun en-compile ((source str) (output str) (code str) (opt str)) unit
@@ -197,6 +205,17 @@ V comp_unit;
     (when (en-library-mode)
       (en-start u (cat4 "FN(2," (en-read u "lispect--collect-inner") ",d_reloc[" (cat (decimal idx) "]);"))))
     (cat3 "d_reloc[" (decimal idx) "]")))
+(defun en-interactive ((f node) (expr node)) str
+  ; Interactive arguments are computed before binding command parameters.
+  ; Share the relocation pool but start with an empty lexical environment.
+  (let ((child (em-frame (cat (get f 8) "_args"))))
+    (fold (i 1 5) (k 0) (set-at! child i (at f i)) 0)
+    (en-attach child (at f 9) (get f 10))
+    (set-at! child 12 (at f 12))
+    (when (found (at f 6)) (set-tag! (at child 6) "cells"))
+    (let ((arg-value (em-expr child (node "") expr)))
+      (em-line child (cat3 "return " arg-value ";")))
+    (en-lambda child (two "" (node "0") (node "0")))))
 (defun en-slow ((f node) (op str) (args node)) str
   (em-entry (at f 2) op)
   (let ((args2 (one "" (node (em-ref f op)))))

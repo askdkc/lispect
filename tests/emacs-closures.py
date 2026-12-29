@@ -22,6 +22,13 @@ source = """;;; -*- lexical-binding: t; -*-
 (defun lp-add (n)
   (lambda (x &optional y &rest more) (list (+ n x) y more)))
 (defun lp-plain () (lambda (x) (1+ x)))
+(defvar lp-invocations 0)
+(defun lp-computed (arg)
+  (interactive (let ((n (prefix-numeric-value current-prefix-arg)))
+                 (setq lp-invocations (1+ lp-invocations))
+                 (list (+ n (point)))) text-mode)
+  arg)
+(defun lp-constants () (list -3.75 -2.5e-10 1.2e+27 '(a . b) [nil t (1 . 2) [3 4]]))
 (defun lp-wide (a b c d e f g h)
   (lambda (i &optional j) (list a b c d e f g h i j)))
 (defun lp-shared (x)
@@ -49,7 +56,12 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                       (condition-case err (lp-clean (lambda (_) (error "stop")) cleanup 8)
                         (error (car err))))))
     (garbage-collect)
-    (prin1 (list result cleaned (funcall nested)))))"""
+    (let ((current-prefix-arg 17) (command-history nil))
+      (prin1 (list result cleaned (funcall nested) (lp-constants)
+                   (lp-computed 2) lp-invocations
+                   (command-modes 'lp-computed)
+                   (call-interactively 'lp-computed t)
+                   lp-invocations command-history)))))"""
 with tempfile.TemporaryDirectory() as tmp:
     work = Path(tmp)
     env = dict(os.environ, HOME=tmp, LISPECT_TREE=tmp, LISPECT_SITES=str(work / "sites.tsv"))
@@ -59,7 +71,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([*cmd, "-l", root / "emacs/library-capture.el", "-f", "batch-byte-compile",
                     original], env=env, cwd=tmp, check=True)
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
-    assert [r[1] for r in rows] == ['lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-plain', 'lp-wide', 'lp-shared']
+    assert [r[1] for r in rows] == [
+        'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-plain',
+        'lp-computed', 'lp-constants', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -68,10 +82,10 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(compile_cmd, cwd=tmp, env=env, check=True)
     expected = subprocess.check_output([*cmd, "-l", original.with_suffix('.elc'), "--eval",
                                         exercise], env=env, cwd=tmp)
-    load = """(let ((lispect--loading (list 1)))
+    load = """(defvar lp-invocations 0) (let ((lispect--loading (list 1)))
       (load (expand-file-name "converted.eln") nil t t)
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-plain lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-plain lp-computed lp-constants lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym fn)))))
@@ -79,6 +93,10 @@ with tempfile.TemporaryDirectory() as tmp:
     # A noncapturing lambda can be returned directly as a native subr.
     load = "(progn " + load + '(unless (subr-native-elisp-p (lp-plain)) (error "Not native")))'
 
+    load = """(progn """ + load + """
+      (let ((argfn (cadr (cadr (interactive-form 'lp-computed)))))
+        (unless (and (subr-native-elisp-p argfn) (zerop lp-invocations))
+          (error "Interactive argument code is not a lazy native function"))))"""
     actual = subprocess.check_output([*cmd, "--eval", load, "--eval", exercise], env=env, cwd=tmp)
     assert expected == actual, (expected, actual)
     for bad in ['(internal-get-closed-var 0)',
@@ -88,6 +106,11 @@ with tempfile.TemporaryDirectory() as tmp:
         forms.write_text(f";;; -*- lexical-binding: t; -*-\n(defun bad (x) {bad})\n")
         result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
         assert result.returncode > 0 and b"closure-index" in result.stderr, result
+    # A symbol beginning with a negative integer must not be silently
+    # returned as literal data just because it also contains an 'e'.
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun bad () -1example)\n")
+    result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
+    assert result.returncode > 0 and b"numeric-literal" in result.stderr, result
     # Lispect limits the capture vector to 128 entries.
     too_many = " ".join(["x"] * 129)
     forms.write_text(f";;; -*- lexical-binding: t; -*-\n"

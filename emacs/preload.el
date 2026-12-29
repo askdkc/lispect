@@ -6,13 +6,16 @@
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
         (lispect--specials nil)
         (lispect--inline-getters t)
-        (signature (lispect-signature fn))
+        (signature (lispect-signature fn)) command
         (doc (and (> (length fn) 4) (aref fn 4))))
     ;; Capturing native functions use this Emacs function for partial
     ;; application. Compiling it in terms of itself would recurse.
     (when (and (not (eq name 'apply-partially)) (lispect-name-p name) signature
                (<= (length fn) 6) (or (= (length fn) 3) (null (aref fn 3)))
                (memq t env) (seq-every-p #'symbolp env)
+               (or (not (nth 1 signature))
+                   (setq command (lispect-command-form
+                                  signature (append (interactive-form fn) (command-modes fn)) env)))
                (lispect-arguments-p args env)
                (or (null doc) (and (stringp doc) (lispect-literal-p doc)))
                body (proper-list-p body)
@@ -24,10 +27,35 @@
                    (string-suffix-p ".el" source))
           ;; Keep argument names in the same form as byte-compile-lambda.
           (when args (setq doc (help-add-fundoc-usage doc args)))
-          (when (nth 1 signature) (push (lispect-command-form signature) body))
+          (when command (push command body))
           (setq body (lispect-with-specials body))
           (list name (file-relative-name source (car load-path)) signature
                 (cons 'defun (cons name (cons args (if doc (cons doc body) body))))))))))
+
+(defun lispect-preload-docs (dir defs)
+  ;; Some mode macros add help only during byte compilation. Use that
+  ;; documentation only for the very same source, signature and body.
+  (let ((sites (expand-file-name "sites" dir)) (index (make-hash-table :test 'equal)))
+    (dolist (row defs)
+      (let ((form (nth 3 row)))
+        (when (and (stringp (nth 3 form)) (nthcdr 4 form))
+          (puthash (cons (cadr row) (symbol-name (car row))) form index))))
+    (when (file-directory-p sites)
+      (dolist (file (directory-files sites t "\\.tsv\\'"))
+        (with-temp-buffer
+          (insert-file-contents file)
+          (while (re-search-forward "^\\([^\t\n]+\\)\t\\([^\t\n]+\\)\t" nil t)
+            (let ((form (gethash (cons (match-string 1) (match-string 2)) index)))
+              (when form
+                (let* ((line (buffer-substring-no-properties (point) (line-end-position)))
+                       (compiled (car (read-from-string (nth 4 (split-string line "\t"))))))
+                  (when (and (eq (car-safe compiled) 'defun)
+                             (eq (nth 1 form) (nth 1 compiled))
+                             (equal (nth 2 form) (nth 2 compiled))
+                             (stringp (nth 3 compiled))
+                             (equal (nthcdr 4 form) (nthcdr 4 compiled)))
+                    (setcar (nthcdr 3 form) (nth 3 compiled))))))
+            (forward-line 1)))))))
 
 (let ((dir (pop command-line-args-left)) defs
       (print-length nil) (print-level nil) (print-quoted nil)
@@ -38,6 +66,7 @@
                 (when (interpreted-function-p fn)
                   (let ((row (lispect-definition s fn)))
                     (when row (push row defs)))))))
+  (lispect-preload-docs dir defs)
   (setq defs (sort defs (lambda (a b) (string< (car a) (car b)))))
   (with-temp-file (expand-file-name "functions.el" dir)
     (insert ";;; -*- lexical-binding: t; -*-\n")

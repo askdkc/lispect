@@ -16,7 +16,7 @@
         (let ((actual (native-comp-unit-file (subr-native-comp-unit fn))))
           (cl-assert (lispect-test-same-path-p expected actual) nil
                      "%s loaded from %s, expected %s" name actual expected))
-        (cl-assert (equal (list (func-arity fn) (interactive-form fn) (command-modes fn)) (nth 2 row)))
+        (cl-assert (equal (lispect-test-signature fn) (nth 2 row)))
         (cl-assert (string-suffix-p (concat "/" (cadr row) "c") (symbol-file name 'defun)))
         (cl-incf count))
       (forward-line 1)))

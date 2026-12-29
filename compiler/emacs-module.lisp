@@ -203,6 +203,26 @@
     ((or (= (peek (tag x) 0) 96) (and (begins (tag x) "[") (repl-contains (tag x) ",")))
      (em-reject f "nested-template"))
     (else (em-ref f (tag x)))))
+(defun em-float-digits ((s str) (p node)) bool
+  (let ((start (pos p)))
+    (while (and (< (pos p) (bytes s)) (>= (peek s (pos p)) 48) (<= (peek s (pos p)) 57))
+      (em-advance p 1))
+    (> (pos p) start)))
+; Negative numbers and ordinary symbol names can both start with a
+; dash. Only admit the complete decimal spelling emitted by prin1.
+(defun em-negative-float ((s str)) bool
+  (let ((p (node "1")))
+    (or (= s "-1.0e+INF")
+        (and (begins s "-") (em-float-digits s p)
+             (or (= (peek s (pos p)) 46) (= (peek s (pos p)) 101))
+             (or (/= (peek s (pos p)) 46)
+                 (progn (em-advance p 1) (em-float-digits s p)))
+             (or (/= (peek s (pos p)) 101)
+                 (progn
+                   (em-advance p 1)
+                   (when (or (= (peek s (pos p)) 43) (= (peek s (pos p)) 45)) (em-advance p 1))
+                   (em-float-digits s p)))
+             (= (pos p) (bytes s))))))
 (defun em-atom ((f node) (env node) (s str)) str
   (let ((b (lookup env s)) (first (peek s 0)))
     (cond ((and (found b) (> (size b) 1)) (en-local-read f b))
@@ -216,6 +236,7 @@
           ((or (= first 34) (= first 91) (= first 63) (= first 58) (= first 35)
                (integer? s) (and (>= first 48) (<= first 57)))
            (em-ref f s))
+          ((and (= first 45) (em-negative-float s)) (em-ref f s))
           ((or (begins s "-.") (begins s "+.") (begins s ".")
                (and (or (= first 45) (= first 43)) (>= (peek s 1) 48) (<= (peek s 1) 57)))
            (em-reject f "numeric-literal"))
@@ -502,7 +523,7 @@
 (defun em-function ((form node) (f node)) node
   (let* ((ps (at form 2)) (env (node "")) (arity-pair (em-params f env ps))
          (doc (and (> (size form) 4) (begins (get form 3) "\"")))
-         (start (node (if doc "4" "3"))) (interactive (node "")) (modes (node "")))
+         (start (node (if doc "4" "3"))) (interactive (node "")) (modes (node "")) (computed (node "")))
     (when (or (not (group? ps)) (not (em-name? (get form 1)))) (em-reject f "signature"))
     (while (and (< (pos start) (size form)) (= (head (at form (pos start))) "declare"))
       (when (en-mode f) (en-declaration f (at form (pos start))))
@@ -511,7 +532,9 @@
       (let ((it (at form (pos start))))
         (cond ((= (size it) 1) (set-tag! interactive "nil"))
               (else
-               (set-tag! interactive (iv-text (at it 1)))
+               (if (and (en-mode f) (iv-arity (at it 1) "lispect--compute-args" 1))
+                 (set-tag! computed (en-interactive f (at (at it 1) 1)))
+                 (set-tag! interactive (iv-text (at it 1))))
                (when (> (size it) 2)
                  (set-tag! modes (iv-text (fold (i 2 (size it)) (xs (node "(")) (add xs (at it i)))))))))
       (em-advance start 1))
@@ -519,7 +542,9 @@
                    (em-seq f env form (pos start)))))
       (em-line f (cat3 "return " value ";")))
     (push! arity-pair interactive)
-    (put arity-pair (if doc (get form 3) "nil")) (add arity-pair modes)))
+    (put arity-pair (if doc (get form 3) "nil")) (push! arity-pair modes)
+    (when (found computed) (push! arity-pair computed))
+    arity-pair))
 
 ; Emit the module ABI and a per-file constant pool. Pool values are global
 ; references, argument and temporary handles live in the Emacs call frame.
