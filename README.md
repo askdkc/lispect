@@ -191,8 +191,9 @@ matching SHA-256 file. See the [Windows and Linux quick start](docs/binaries.md)
 for the tools needed to compile and verify programs.
 
 On an Apple silicon Mac running macOS 13 or later, download and verify
-the archive before running the compiler. The macOS build has an ad hoc
-signature and is not notarized.
+the archive before running the compiler. The standard macOS archive contains a
+Developer ID signed CLI from CLICKEYS Inc. (team `A5ADGHS2V7`). Apple
+notarization has not been performed for this release.
 
 ```sh
 curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
@@ -200,6 +201,7 @@ curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.
 shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
 tar -xzf lispect-0.12.0-macos-arm64.tar.gz
 cd lispect-0.12.0-macos-arm64
+codesign --verify --strict ./lispect
 ./lispect eval '(+ 20 22)'
 ```
 

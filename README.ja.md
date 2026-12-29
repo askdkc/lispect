@@ -156,7 +156,8 @@ macOS ARM64、Windows x86_64、Linux x86_64 の各バイナリと SHA-256 チェ
 Windows と Linux での実行に必要なツールは[配布版のガイド](docs/binaries.md)を参照してください。
 
 macOS 13 以降の Apple シリコン搭載 Mac では、次の手順でダウンロードして検証できます。
-macOS 版はアドホック署名付きで、Apple の公証は受けていません。
+macOS 版の標準アーカイブには CLICKEYS Inc.（チーム ID `A5ADGHS2V7`）の Developer ID で
+署名した CLI が入っています。このリリースは Apple の公証を受けていません。
 
 ```sh
 curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
@@ -164,6 +165,7 @@ curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.
 shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
 tar -xzf lispect-0.12.0-macos-arm64.tar.gz
 cd lispect-0.12.0-macos-arm64
+codesign --verify --strict ./lispect
 ./lispect eval '(+ 20 22)'
 ```
 
