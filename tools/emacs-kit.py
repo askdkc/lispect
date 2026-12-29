@@ -182,21 +182,35 @@ def byte_compile(kit, dest, jobs, env):
     sites.mkdir()
     # Match the bootstrap dependency order. Use clean processes for
     # batches so that file-local changes do not leak across the tree.
-    def batch(task):
+    def batch(task, bootstrap=False):
         index, names = task
-        logfile = logs / f"{index:04}.log"
-        capture = ["-l", ROOT / "emacs/library-capture.el"] if index >= len(first) else []
+        label = f"{index:04}"
+        logfile = logs / (label + (".bootstrap.log" if bootstrap else ".log"))
+        capture = [] if bootstrap else ["-l", ROOT / "emacs/library-capture.el"]
+        replay = not bootstrap and index < len(first)
+        if replay:
+            # The compiler cannot advise itself during the initial bootstrap.
+            # Record its expansions in a separate file once all four dependencies
+            # are available. Keep the original bytecode authoritative.
+            output = logs / (label + ".elc")
+            capture += ["--eval", "(setq byte-compile-dest-file-function "
+                        '(lambda (_) (getenv "LISPECT_REPLAY")))']
+
         with logfile.open("wb") as log:
             run(boot, "-Q", "--batch", "--eval",
                 "(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 org--inhibit-version-check t)",
                 *capture, "-f", "batch-byte-compile", *(lisp / n for n in names), cwd=lisp,
                 stdout=log, stderr=subprocess.STDOUT,
                 env=dict(env, EMACSLOADPATH=str(lisp), LISPECT_TREE=str(lisp),
-                         LISPECT_SITES=str(sites / f"{index:04}.tsv")))
+                         LISPECT_REPLAY=str(output) if replay else "",
+                         LISPECT_SITES=str(sites / f"{label}.tsv")))
+        if replay and output.read_bytes() != (lisp / (names[0] + "c")).read_bytes():
+            raise ValueError(f"bootstrap replay differs for {names[0]}")
     for index, name in enumerate(first):
-        batch((index, [name]))
+        batch((index, [name]), bootstrap=True)
+    batches = [[name] for name in first] + [rest[i:i+10] for i in range(0, len(rest), 10)]
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        list(pool.map(batch, enumerate((rest[i:i+10] for i in range(0, len(rest), 10)), len(first))))
+        list(pool.map(batch, enumerate(batches)))
     for name in files:
         path = Path(name).with_suffix(".elc")
         shutil.copy2(lisp / path, dest / "Lispect.app/Contents/Resources/lisp" / path)
@@ -249,6 +263,45 @@ def verified_site(data, name, record):
     return form
 
 
+def inline_definition(build, name, record):
+    # Check both the declaration and byte-compiler optimizer on the provider.
+    symbol = re.escape(record[3].encode())
+    source = (build / "lisp" / name).read_bytes()
+    if not re.search(rb"^\(defsubst\s+" + symbol + rb"\s", source, re.M):
+        return None
+    data = (build / "lisp" / (name + "c")).read_bytes()
+    if not re.search(rb"\[function-put " + symbol +
+                     rb" [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])", data):
+        return None
+    return verified_site(data, name, record)
+
+
+def library_inlines(build, grouped, name, forms, data):
+    # Only resolve explicit compile-time imports. If the symbol survives
+    # anywhere in the bytecode, preserve the ordinary runtime lookup.
+    source = (build / "lisp" / name).read_bytes()
+    imports = set(re.findall(rb"^\(eval-when-compile\s+\(require\s+'([\w-]+)\)\)", source, re.M))
+    if not imports:
+        return []
+    calls = set(re.findall(r"\(([^()\s]+)", "\n".join(forms)))
+    helpers = {}
+    for provider, records in grouped.items():
+        feature = provider.rsplit("/", 1)[-1][:-3].encode()
+        if feature not in imports or provider == name:
+            continue
+        for record in records:
+            sym = record[3]
+            if sym not in calls or sym.encode() in data:
+                continue
+            form = inline_definition(build, provider, record)
+            if not form:
+                continue
+            if sym in helpers:
+                raise ValueError(f"ambiguous inline {sym} in {name}")
+            helpers[sym] = form
+    return [helpers[sym] for sym in sorted(helpers)]
+
+
 def preload_inlines(build, candidates, definitions):
     calls = set(re.findall(r"\(([^()\s]+)", "\n".join(definitions)))
     helpers = {}
@@ -257,19 +310,12 @@ def preload_inlines(build, candidates, definitions):
         sym = record[3]
         if sym not in calls:
             continue
-        # Only accept explicit defsubst declarations with the corresponding
-        # byte compiler optimizer. A normal unbound reference stays a call.
-        source = (build / "lisp" / name).read_bytes()
-        symbol = re.escape(sym.encode())
-        if not re.search(rb"^\(defsubst\s+" + symbol + rb"\s", source, re.M):
-            continue
-        data = (build / "lisp" / (name + "c")).read_bytes()
-        if not re.search(rb"\[function-put " + symbol +
-                         rb" [^]\n]*put byte-optimizer byte-compile-inline-expand\]", data):
+        form = inline_definition(build, name, record)
+        if not form:
             continue
         if sym in helpers:
             raise ValueError(f"ambiguous preload inline {sym}")
-        helpers[sym] = verified_site(data, name, record)
+        helpers[sym] = form
     path = build / "inline.el"
     path.write_text("".join(helpers[sym] + "\n" for sym in sorted(helpers)))
     return path
@@ -342,14 +388,22 @@ def preload(build, frameworks, env, jobs):
     with hook.open("x") as out:
         out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
         out.write('  (load (expand-file-name "../library-loader.el") nil t t)\n')
+        out.write("  (lispect--remember-inlines)\n")
         # Negative IDs identify dumped closures and cannot collide with
         # the nonnegative library IDs used by lispect--fn.
         for index, rel in enumerate(units, 1):
             out.write(f'  (let ((lispect--loading (list -{index})))\n'
                       f'    (load (expand-file-name "../{rel}") nil nil t))\n')
-        out.write(")\n")
+        out.write("  (lispect--bind-inlines))\n")
     print(f"Preloading {len(definitions)} strict Lispect definitions", flush=True)
     return frameworks / path
+
+
+def inline_record(name, number, slot, raw):
+    # The reader resolves #$ within the compiled object against the original
+    # .elc file. This includes documentation on nested anonymous functions.
+    owner = json.dumps(name + "c", ensure_ascii=False)
+    return f"{owner} ({number} {slot} ".encode() + raw.strip()[1:] + b"\n"
 
 
 def libraries(build, contents, native, jobs, env):
@@ -365,9 +419,14 @@ def libraries(build, contents, native, jobs, env):
     output = build / "library-units"
     output.mkdir()
     tasks, changes, manifest = [], [], []
+    templates = bytearray()
     for name, records in sorted(grouped.items()):
         target = contents / "Resources/lisp" / (name + "c")
-        data = bytearray(target.read_bytes())
+        original = target.read_bytes()
+        data = bytearray(original)
+        inline_names = set(re.findall(
+            rb"\[function-put ([^ ]+) [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])",
+            original))
         last = 0
         forms = []
         for record in sorted(records):
@@ -380,6 +439,10 @@ def libraries(build, contents, native, jobs, env):
             stub = f"\n(defalias '{sym} (lispect--fn {number} {slot}))".encode()
             if len(stub) > size:
                 continue
+            if sym.encode() in inline_names:
+                # Preserve the byte optimizer's input as inert data. The
+                # runtime definition in the library is the native slot.
+                templates.extend(inline_record(name, number, slot, original[start:last]))
             forms.append(form)
             # Emacs stores absolute offsets into .elc for lazy doc strings.
             data[start:last] = stub.ljust(size)
@@ -387,19 +450,29 @@ def libraries(build, contents, native, jobs, env):
         if forms:
             source = sources / f"lib-{len(tasks)}.el"
             source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
-            tasks.append((source, output / source.with_suffix(".eln").name))
+            deps = sources
+            helpers = library_inlines(build, grouped, name, forms, original)
+            if helpers:
+                private = source.with_suffix(".inline.el")
+                private.write_text("\n".join(helpers) + "\n")
+                deps = "--inline=" + str(private)
+            tasks.append((source, output / source.with_suffix(".eln").name, deps))
             changes.append((target, data))
 
     def compile_batch(index):
         batch = tasks[index:index+12]
-        args = [item for src, dest in batch for item in (src, dest, sources)]
+        args = [item for task in batch for item in task]
         with (sources / f"batch-{index}.log").open("wb") as log:
             run(BIN / "lispect-emacs", "eln-library-batch", build / "core/bootstrap-emacs",
                 *args, stdout=log, stderr=subprocess.STDOUT,
                 env=dict(env, EMACSLOADPATH=str(build / "lisp")))
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        list(pool.map(compile_batch, range(0, len(tasks), 12)))
+        # Start the heaviest batches first without changing stable library IDs.
+        order = sorted(range(0, len(tasks), 12), reverse=True,
+                       key=lambda i: sum(src.stat().st_size for src, _, _ in tasks[i:i+12]))
+        list(pool.map(compile_batch, order))
+    (output / "inline.dat").write_bytes(templates)
     output.rename(native / "lispect")
     for target, data in changes:
         target.write_bytes(data)

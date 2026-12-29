@@ -1,6 +1,7 @@
 """Audit a rebuilt Darwin Emacs against a source kit, with no upstream checkout."""
 from collections import Counter
 from pathlib import Path
+import json
 import re
 import subprocess
 import sys
@@ -25,8 +26,12 @@ def audit_libraries(build, contents, sources):
     assert len(units) == len(edits) and len(units) >= 900
     native, = (contents / 'Frameworks/native-lisp').glob('*/lispect')
     assert {f.name for f in native.glob('*.eln')} == {f'lib-{n}.eln' for n in units}
-    for name in sources:
+    templates = bytearray()
+    for name in sorted(sources):
         data = bytearray((build / 'lisp' / (name + 'c')).read_bytes())
+        optimized = set(re.findall(
+            rb"\[function-put ([^ ]+) [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])",
+            data))
         end = 0
         for index, (start, size, symbol, unit, slot) in enumerate(edits.get(name, [])):
             assert int(slot) == index and start >= end
@@ -34,8 +39,13 @@ def audit_libraries(build, contents, sources):
             assert data[start:end].startswith(f"\n(defalias '{symbol} #[".encode())
             stub = f"\n(defalias '{symbol} (lispect--fn {unit} {slot}))".encode()
             assert len(stub) <= size
+            if symbol.encode() in optimized:
+                owner = json.dumps(name + 'c', ensure_ascii=False)
+                templates.extend(f"{owner} ({unit} {slot} ".encode() +
+                                 data[start:end].strip()[1:] + b"\n")
             data[start:end] = stub.ljust(size)
         assert data == (contents / 'Resources/lisp' / (name + 'c')).read_bytes(), name
+    assert templates and templates == (native / 'inline.dat').read_bytes()
 
 
 def audit(kit, work, reference=None):
@@ -131,6 +141,8 @@ def audit(kit, work, reference=None):
                   cwd=tmp, text=True).strip())
         subprocess.run([sys.executable, ROOT / 'tests/emacs-closures.py',
                         ROOT / 'target/arm64/lispect-emacs', exe], cwd=tmp, check=True)
+        subprocess.run([sys.executable, ROOT / 'tests/emacs-bootstrap.py', work,
+                        *([reference] if reference else [])], cwd=tmp, check=True)
         if reference:
             args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
                     build / 'selected.sexp']

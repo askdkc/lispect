@@ -33,6 +33,9 @@ with tempfile.TemporaryDirectory(dir=work.parent) as tmp:
                         libraries], cwd=root, check=True)
         subprocess.run([binary, "-Q", "--batch", "-l", Path("tests/emacs-special.el").resolve()],
                        cwd=root, check=True)
+    if (work / "build/byte-compile/0000.elc").is_file():
+        subprocess.run([sys.executable, Path("tests/emacs-bootstrap.py").resolve(),
+                        work, "--installed", binary], cwd=root, check=True)
     invalid = root / "broken"
     app_link = invalid / "Lispect.app"
     (invalid / "editor").mkdir(parents=True)

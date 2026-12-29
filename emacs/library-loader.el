@@ -21,6 +21,54 @@
         (puthash unit functions lispect--library-units)))
     (aref functions index)))
 
+;; The byte optimizer needs the original instructions of defsubst even
+;; for native functions. Only supply them for the exact installed subr.
+(defvar lispect--dump-inlines (make-hash-table :test #'eq))
+(defvar lispect--library-inlines nil)
+
+(defun lispect--remember-inlines ()
+  (mapatoms
+   (lambda (sym)
+     (when (and (eq (get sym 'byte-optimizer) 'byte-compile-inline-expand)
+                (byte-code-function-p (symbol-function sym)))
+       (puthash sym (cons nil (symbol-function sym)) lispect--dump-inlines)))))
+
+(defun lispect--bind-inlines ()
+  (maphash (lambda (sym pair) (setcar pair (symbol-function sym)))
+           lispect--dump-inlines))
+
+(defun lispect--read-inlines ()
+  (let ((table (make-hash-table :test #'eq))
+        (path (expand-file-name
+               (format "../Frameworks/native-lisp/%s/lispect/inline.dat" comp-native-version-dir)
+               invocation-directory)))
+    (with-temp-buffer
+      (set-buffer-multibyte nil)
+      (insert-file-contents-literally path)
+      (let ((root (expand-file-name "../Resources/lisp/" invocation-directory)))
+        (while (not (eobp))
+          (let* ((owner (read (current-buffer)))
+                 (load-file-name (expand-file-name owner root))
+                 (row (read (current-buffer)))
+                 (sym (cadr (nth 3 row))) (fn (nth 4 row)))
+            (unless (and (eq (nth 2 row) 'defalias) (symbolp sym) (byte-code-function-p fn))
+              (error "Invalid Lispect inline template"))
+            (puthash sym (list (car row) (cadr row) fn) table))
+          (skip-chars-forward " \t\n"))))
+    table))
+
+(defun lispect--compiler-function (name)
+  (let* ((fn (symbol-function name)) (key (bare-symbol name))
+         (pair (gethash key lispect--dump-inlines)))
+    (cond ((not (subr-native-elisp-p fn)) fn)
+          ((eq (car pair) fn) (cdr pair))
+          (t
+           (unless lispect--library-inlines
+             (setq lispect--library-inlines (lispect--read-inlines)))
+           (let* ((row (gethash key lispect--library-inlines))
+                  (bank (and row (gethash (car row) lispect--library-units))))
+             (if (and bank (eq fn (aref bank (cadr row)))) (nth 2 row) fn))))))
+
 ;; Emacs serializes compiler state into source for a subprocess. Store
 ;; only the unit number, native entry name and captures in a closure,
 ;; since the printed representation of a subr cannot be read back.

@@ -246,7 +246,7 @@ V comp_unit;
 (defun en-bin ((op str) (a str) (b str) (slow str)) str
   (let ((pair (cat3 a "," b)))
     (cond
-      ((= op "eq") (cat4 "BOOL(" a "==" (cat b ")")))
+      ((= op "eq") (cat3 "lp_eq(" pair ")"))
       ((= op "cons") (cat3 "F2(1126," pair ")"))
       ((= op "memq") (cat3 "F2(1224," pair ")"))
       ((= op "set") (cat3 "F2(1341," pair ")"))
@@ -326,6 +326,12 @@ V comp_unit;
 extern V internal_catch(V,V(*)(V),V);
 static V lp_catch_body(V closure){return FN(1,closure);}
 extern V internal_condition_case_n(V(*)(I,V*),I,V*,V,V(*)(V,I,V*));
+// Position-bearing symbols are pseudovectors. Only those comparisons
+// can require Emacs's dynamic symbols-with-pos-enabled handling.
+static inline V lp_eq(V a,V b){
+  if(a==b)return TRUE;
+  return ((a&7)==5 || (b&7)==5) ? F2(1401,a,b) : NIL;
+}
 static inline V lp_inc(V a){return ISINT(a)&&a!=FIX(2305843009213693951L)?a+4:F1(1308,a);}
 static inline V lp_dec(V a){return ISINT(a)&&a!=FIX(-2305843009213693952L)?a-4:F1(1307,a);}
 static inline V lp_add(V a,V b){
@@ -549,24 +555,21 @@ static int lp_preloaded(V sym,V unit_file){
                       (cat3 "FN(2," (en-read u "error") (cat3 "," (en-string u "Lispect: runtime guard failed") ");"))
                       (en-host u (tag entry) true)) "}")))
           true)))))
-; A defsubst used by a preload may only exist in the compiler process.
+; A defsubst called by a native unit may only exist in the compiler process.
 ; Compile a private, closed entry so the caller evaluates its arguments
 ; once, without importing the helper's library or binding its symbol.
-(defun en-preload-inlines ((u node)) unit
-  (fold (i 3 (argc)) (k 0)
-    (when (begins (arg i) "--inline=")
-      (each (em-forms (read-file (slice (arg i) 9 (bytes (arg i)))))
-        (lambda ((entry node)) unit
-          (let* ((x (at entry 0)) (name (get x 1))
-                 (start (if (and (> (size x) 4) (begins (get x 3) "\"")) 4 3)))
-            (require (and (= (head x) "defun") (group? (at x 2)) (> (size x) start)
-                          (not (found (lookup (at u 10) name)))) "invalid preload inline")
-            (let ((fn (two "(" (node "internal-make-closure") (at x 2))))
-              (put fn "nil") (put fn "nil")
-              (fold (j start (size x)) (n 0) (push! fn (at x j)) 0)
-              (push! (at u 10) (two name fn (node "0")))))))) 0)
-  (progn0))
-(defun en-preload-call ((f node) (env node) (x node) (entry node)) str
+(defun en-private-helpers ((u node) (path str)) unit
+  (each (em-forms (read-file path))
+    (lambda ((entry node)) unit
+      (let* ((x (at entry 0)) (name (get x 1))
+             (start (if (and (> (size x) 4) (begins (get x 3) "\"")) 4 3)))
+        (require (and (= (head x) "defun") (group? (at x 2)) (> (size x) start)
+                      (not (found (lookup (at u 10) name)))) "invalid preload inline")
+        (let ((fn (two "(" (node "internal-make-closure") (at x 2))))
+          (put fn "nil") (put fn "nil")
+          (fold (j start (size x)) (n 0) (push! fn (at x j)) 0)
+          (push! (at u 10) (two name fn (node "0"))))))))
+(defun en-private-call ((f node) (env node) (x node) (entry node)) str
   (let* ((saved (at f 12)) (args (node "")))
     (require (= (pos (at entry 1)) 0) "recursive preload inline")
     (move (at entry 1) 1)
@@ -579,7 +582,13 @@ static int lp_preloaded(V sym,V unit_file){
 (defun en-unit ((s str) (strict bool) (stats node) (abi str) (dirs node)) str
   (let* ((u (en-context)) (forms (em-forms s)) (count (node "0")) (native (node "0"))
          (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs s)) (lex (em-lexical s)))
-    (when (= (arg 0) "eln-preload") (en-preload-inlines u))
+    (when (= (arg 0) "eln-preload")
+      (fold (i 3 (argc)) (k 0)
+        (when (begins (arg i) "--inline=")
+          (en-private-helpers u (slice (arg i) 9 (bytes (arg i))))) 0))
+    (when (and (= (arg 0) "eln-library-batch") (begins (get dirs 0) "--inline="))
+      (let ((opt (get dirs 0)))
+        (en-private-helpers u (slice opt 9 (bytes opt)))))
     (en-start u (cat4 "V macrop=" (en-read u "macrop") ",specialp=" (cat (en-read u "special-form-p") ";")))
     (when (/= pairs "")
       (en-start u (cat4 "R(12,void(*)(V,V))(" (en-read u "read-symbol-shorthands") "," (cat (en-read u pairs) ");"))))

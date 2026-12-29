@@ -499,7 +499,7 @@
        (em-reject f op))
       ((or (not (em-name? op)) (> n 160)) (em-reject f "computed-call"))
       ((and (en-mode f) (found (lookup (at (at f 9) 10) op)))
-       (en-preload-call f env x (lookup (at (at f 9) 10) op)))
+       (en-private-call f env x (lookup (at (at f 9) 10) op)))
       (else (let ((args (node "")))
               (fold (i 1 n) (k 0) (put args (em-expr f env (at x i))) 0)
               (em-call f op args))))))

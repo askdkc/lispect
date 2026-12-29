@@ -21,6 +21,7 @@ source = """;;; -*- lexical-binding: t; -*-
       (funcall cleanup v))))
 (defun lp-add (n)
   (lambda (x &optional y &rest more) (list (+ n x) y more)))
+(defun lp-same (a b) (eq a b))
 (defun lp-plain () (lambda (x) (1+ x)))
 (defvar lp-invocations 0)
 (defun lp-computed (arg)
@@ -43,6 +44,13 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
        (adder (lp-add 5)) (shared (lp-shared 'first)) (cleaned nil)
        (cleanup (lambda (x) (push x cleaned))))
   (garbage-collect)
+  (let ((a (position-symbol 'pred 1)) (b (position-symbol 'pred 2))
+        (c (position-symbol 'app 1)))
+    (dolist (symbols-with-pos-enabled '(nil t nil))
+      (dolist (x (list a b c 'pred 'app 1 2 nil [1] "foo"))
+        (dolist (y (list a b c 'pred 'app 1 2 nil [1] "foo"))
+          (unless (eq (lp-same x y) (funcall (symbol-function 'eq) x y))
+            (error "Position-bearing symbol identity changed"))))))
   (let ((result (list (funcall (car a)) (funcall (cadr a) 3) (funcall (car b))
                       (funcall nested) (funcall (car a)) (mapcar #'funcall shadow)
                       (funcall adder 4) (funcall adder 4 5 6 7)
@@ -72,7 +80,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     original], env=env, cwd=tmp, check=True)
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
     assert [r[1] for r in rows] == [
-        'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-plain',
+        'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
@@ -85,7 +93,7 @@ with tempfile.TemporaryDirectory() as tmp:
     load = """(defvar lp-invocations 0) (let ((lispect--loading (list 1)))
       (load (expand-file-name "converted.eln") nil t t)
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-plain lp-computed lp-constants lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym fn)))))

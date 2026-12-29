@@ -28,6 +28,14 @@
         (let ((print-escape-multibyte t)) (prin1-to-string form))
       text)))
 
+(defun lispect--optimizer-lookup (expr)
+  ;; byte-compile-inline-expand needs the compiler template when the
+  ;; installed function has already become a native subr.
+  (cond ((equal expr '(symbol-function name)) '(lispect--compiler-function name))
+        ((or (not (consp expr)) (eq (car expr) 'quote)) expr)
+        (t (cons (lispect--optimizer-lookup (car expr))
+                 (lispect--optimizer-lookup (cdr expr))))))
+
 (defun lispect--expanded-form (signature name args body)
   (let* ((env byte-compile-bound-variables)
          (lispect--converted t)
@@ -43,6 +51,9 @@
                (or (null doc) (lispect-literal-p doc))
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
+      (when (and (eq name 'byte-compile-inline-expand)
+                 (equal (file-name-nondirectory byte-compile-current-file) "byte-opt.el"))
+        (setq body (lispect--optimizer-lookup body)))
       (when command (push command body))
       (setq body (lispect-with-specials body))
       (when args (setq doc (help-add-fundoc-usage doc args)))

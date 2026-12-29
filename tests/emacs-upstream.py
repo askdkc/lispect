@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parent.parent
 GROUPS = [
     "subr", "simple", "replace", "json", "calendar/calendar",
     *("emacs-lisp/" + name for name in (
-        "range", "seq", "map", "subr-x", "rx", "cl-lib", "cl-seq", "cl-macs",
+        "bytecomp", "cconv", "range", "seq", "map", "subr-x", "rx", "cl-lib", "cl-seq", "cl-macs",
         "backquote", "byte-run", "cl-extra", "cl-generic", "cl-preloaded", "gv",
         "lisp-mode", "macroexp", "nadvice", "pcase", "ring", "thunk")),
 ]
@@ -26,7 +26,7 @@ def exercise(source, exe, logs, home):
     env.update(EMACS_SOURCE=str(source), HOME=str(home), LC_ALL='C')
     # These tests intentionally compile fixtures next to the test file.
     # Keep the checkout read-only and collect trampoline files in HOME.
-    for name in ('macroexp-tests.el', 'macroexp-resources'):
+    for name in ('macroexp-tests.el', 'macroexp-resources', 'bytecomp-tests.el', 'bytecomp-resources'):
         item = lisp / 'emacs-lisp' / name
         (shutil.copytree if item.is_dir() else shutil.copy2)(item, home / name)
     total = expected = skipped = 0
@@ -39,8 +39,8 @@ def exercise(source, exe, logs, home):
             path = lisp / (group + '-tests.el')
             if group == 'data':
                 path = tests / 'src/data-tests.el'
-            elif group == 'emacs-lisp/macroexp':
-                path = home / 'macroexp-tests.el'
+            elif group in ('emacs-lisp/macroexp', 'emacs-lisp/bytecomp'):
+                path = home / path.name
             cmd += ['-L', lisp, '-L', tests, '-l', 'ert', '-l', path,
                     '-f', 'ert-run-tests-batch-and-exit']
         log = logs / (group.replace('/', '-') + '.log')
