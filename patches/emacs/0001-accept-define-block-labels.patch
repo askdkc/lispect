@@ -1,0 +1,32 @@
+--- a/compiler/emacs-import.lisp
++++ b/compiler/emacs-import.lisp
+@@ -465,8 +465,10 @@
+           ((begins line "define ")
+            (require (= (pos lo) -1) "import: nested definition")
+            (put pieces (li-linkage s (pos start) end)) (move lo (+ 1 i)))
+-          ((or (begins line "define")
+-               (and (= (pos lo) -1) (<= (peek line 0) 32) (begins (li-trim line) "define")))
++          ; Inside a function, define_symbol.exit: is a valid block label.
++          ((and (= (pos lo) -1)
++                (or (begins line "define")
++                    (and (<= (peek line 0) 32) (begins (li-trim line) "define"))))
+            (error "import: malformed definition"))
+           ((and (= line "}") (>= (pos lo) 0))
+            (put pieces (li-function lines (pos lo) i layouts report))
+--- a/tests/emacs-import.py
++++ b/tests/emacs-import.py
+@@ -50,6 +50,14 @@
+         if isinstance(stmt, ast.AugAssign) and getattr(stmt.target, "id", "") == "guarded":
+             env["guarded"] += string(stmt.value.right)
+     yield env["fixture"]
++    # Clang emits this block name when inlining define_symbol in lread.c.
++    yield """define void @reader() {
++entry:
++  br label %define_symbol.exit
++define_symbol.exit:
++  ret void
++}
++"""
+     yield 'source_filename = "data.c"\n@table = constant [2 x i32] [i32 1, i32 2]\n'
+     yield env["guarded"]
+     yield """source_filename = "platform.m"

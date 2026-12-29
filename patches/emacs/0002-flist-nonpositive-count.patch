@@ -1,0 +1,28 @@
+--- a/compiler/emacs-defun.lisp
++++ b/compiler/emacs-defun.lisp
+@@ -4169,6 +4169,14 @@
+     (if (dp-many-export label)
+         (progn
+           (print (cat3 "define i64 @" name "(i64 %n, ptr %args) {"))
++          ; Flist's while (nargs > 0) returns nil without reading args
++          ; for nonpositive counts, including -1 during Emacs bootstrap.
++          (when (= name "Flist")
++            (print "%empty = icmp sle i64 %n, 0
++br i1 %empty, label %nil, label %positive
++nil:
++ret i64 0
++positive:"))
+           (print (cat3 "%count = call i64 @ml_" label "(i64 %n)"))
+           (print "%same = icmp eq i64 %count, %n
+ br i1 %same, label %copy, label %invalid
+--- a/bench/emacs/core/primitives-check.c
++++ b/bench/emacs/core/primitives-check.c
+@@ -353,7 +353,7 @@
+     assert(Fcar(a) == args[i] && Fcar(b) == args[i]);
+     a = Fcdr(a); b = Fcdr(b);
+   }
+-  assert(!a && !b && !Flist(0, NULL));
++  assert(!a && !b && !Flist(0, NULL) && !Flist(-1, NULL));
+   a = Fcons(T, fix(7));
+   free_cons((V *)(a - 3));
+   assert(Fcons(fix(1), 0) == a && !Fcdr(a));
