@@ -68,3 +68,11 @@
   (cl-assert (equal (lispect-normalize-body
                      '((macroexp--funcall-if-compiled '(error "not run"))) nil nil)
                     '(nil))))
+
+(let ((lispect--converted t) (s (copy-sequence "abc")))
+  (put-text-property 0 1 'face 'bold s)
+  (cl-assert (lispect-literal-p s))
+  (put-text-property 1 2 'opaque (current-buffer) s)
+  (cl-assert (not (lispect-literal-p s)))
+  (put-text-property 1 2 'opaque s s)
+  (cl-assert (not (lispect-literal-p s))))

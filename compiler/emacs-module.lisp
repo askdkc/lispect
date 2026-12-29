@@ -125,6 +125,10 @@
     (and (> b 32) (/= b 34) (/= b 39) (/= b 40) (/= b 63) (/= b 91) (/= b 35)
          (/= b 96) (/= b 44) (/= b 58) (/= s "nil") (/= s "t") (/= s ".")
          (not (integer? s)) (not (repl-contains s "\\")))))
+(defun em-escaped-name ((f node) (x node)) bool
+  (let ((s (tag x)) (b (peek (tag x) 0)))
+    (and (en-mode f) (en-captured-mode) (not (group? x)) (repl-contains s "\\")
+         (or (= b 92) (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))))))
 (defun em-bind ((f node) (env node) (s str) (value str)) unit
   (if (or (not (em-name? s)) (begins s "&")) (progn (em-reject f "binding") (progn0))
     (progn
@@ -470,8 +474,16 @@
       ((not (group? x)) (em-atom f env (tag x)))
       ((= n 0) "NIL")
       ((and (en-mode f) (en-captured-mode) (= op ":lispect-catch-tag"))
-       (if (and (= n 2) (integer? (get x 1)) (>= (pos (at x 1)) 0))
-         (em-ref f (cat "#:lispect-catch-" (get x 1))) (em-reject f "catch-tag")))
+       ; Older staged units have just the slot, without the source name.
+       (if (and (or (= n 2) (and (= n 3) (begins (get x 2) "\"")))
+                (integer? (get x 1)) (>= (pos (at x 1)) 0))
+         (let* ((key (cat "#:lispect-catch-" (get x 1))) (ref (em-ref f key))
+                (entry (lookup (at f 1) key)))
+           (when (= n 3)
+             (if (= (size entry) 1) (put entry (get x 2))
+               (unless (= (get entry 1) (get x 2)) (em-reject f "catch-tag-name"))))
+           ref)
+         (em-reject f "catch-tag")))
       ((and (en-mode f) (= op "internal-make-closure")) (em-closure f env x))
       ((and (en-mode f) (= op "internal-get-closed-var")) (em-closed-ref f env x))
       ((= op "lambda") (em-lambda f env x))
@@ -526,7 +538,8 @@
            (= op "cl-loop") (= op "cl-labels") (= op "cl-flet") (= op "defvar")
            (= op "defconst") (= op "declare") (= op "interactive"))
        (em-reject f op))
-      ((or (not (em-name? op)) (> n 160)) (em-reject f "computed-call"))
+      ((or (> n 160) (not (or (em-name? op) (em-escaped-name f (at x 0)))))
+       (em-reject f "computed-call"))
       ((and (en-mode f) (found (lookup (at (at f 9) 10) op)))
        (en-private-call f env x (lookup (at (at f 9) 10) op)))
       (else (let ((args (node "")))
@@ -555,12 +568,9 @@
   (let* ((ps (at form 2)) (env (node "")) (arity-pair (em-params f env ps))
          (doc (and (> (size form) 4) (begins (get form 3) "\"")))
          (start (node (if doc "4" "3"))) (interactive (node "")) (modes (node "")) (computed (node "")))
-    ; In captured macros the expander is anonymous. The Lisp reader
-    ; consumes the escaped name as a relocation, never as a C identifier.
+    ; Escaped names enter the Lisp reader as relocations, never C identifiers.
     (unless (and (group? ps)
-                 (or (em-name? (get form 1))
-                     (and (en-mode f) (en-captured-mode) (= (head form) "defmacro")
-                          (not (group? (at form 1))) (repl-contains (get form 1) "\\"))))
+                 (or (em-name? (get form 1)) (em-escaped-name f (at form 1))))
       (em-reject f "signature"))
     (while (and (< (pos start) (size form)) (= (head (at form (pos start))) "declare"))
       (when (en-mode f) (en-declaration f (at form (pos start))))

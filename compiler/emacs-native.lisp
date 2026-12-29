@@ -490,7 +490,10 @@ static int lp_preloaded(V sym,V unit_file){
   (let ((guards (node "")))
     (each (at f 1) (lambda ((entry node)) unit
       (let* ((s (tag entry)) (i (+ base (pos (at entry 0)))) (v (cat3 "POOL[" (decimal i) "]")))
-        (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat (en-read u s) ");")))
+        (let ((value (if (and (en-captured-mode) (begins s "#:lispect-catch-") (> (size entry) 1))
+                         (cat4 "FN(2," (en-read u "make-symbol") "," (cat (en-read u (get entry 1)) ")"))
+                       (en-read u s))))
+          (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat value ");"))))
         ; Library capture has already classified special locals and
         ; ruled out special parameters in the byte compilation environment. A later
         ; defvar in an unrelated package must not change their scope.

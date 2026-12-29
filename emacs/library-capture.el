@@ -79,6 +79,7 @@
       (setq body (cdr normalized)
             args (car normalized)))
     (when (and signature (or (lispect-name-p name)
+                             (lispect-escaped-name-p name)
                              (and lispect--macro-site (lispect-quoted-symbol-p name)))
                (or command (not (or spec (nth 1 signature))))
                (lispect-arguments-p args env)

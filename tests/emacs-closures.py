@@ -40,8 +40,20 @@ source = """;;; -*- lexical-binding: t; -*-
 (lp-define-rest)
 (defmacro lp-tag-body (value)
   (let ((a (make-symbol "done")) (b (make-symbol "done")))
-    `(catch ',a (catch ',b (garbage-collect) (throw ',a ,value)) 'wrong)))
+    `(let ((result
+            (catch ',a
+              (catch ',b
+                (let ((fn (lambda () (garbage-collect) (throw ',a ',a))))
+                  (funcall fn)))
+              'wrong)))
+       (list (eq result ',a) (eq result ',b) (symbol-name result)
+             (eq result (intern-soft (symbol-name result))) ,value))))
 (defun lp-tagged (value) (lp-tag-body value))
+(defun \\(setf\\ lp-item\\) (v x) (setcar x v))
+(defun lp-escaped (x)
+  (\\(setf\\ lp-item\\) '(\\. … \\[ byte\\[\\] \\, \\?) x)
+  (list (car x) #("abc" 0 1 (face bold) 1 3 (invisible t))
+        '(#("y" 0 1 (font-lock-face font-lock-warning-face)))))
 (defun lp-bytes () "\\377\\200X")
 (defun lp-scoped (lp-index)
   (list lp-index
@@ -141,7 +153,7 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                    (progn (set '5x5-test-value 29) (set '2C-test-value 7) (lp-grid! 4))
                    (lp-mixed 5) (lp-init 8) (lp-init 21) (lp-trap 'outer)
                    (lp-trap nil) (boundp 'lp-local)
-                   (lp-scoped 13) (lp-tagged 'outer) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
+                   (lp-scoped 13) (lp-tagged 'outer) (lp-escaped (list nil)) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
                    (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
                    (lp-computed 2) lp-invocations
                    (command-modes 'lp-computed)
@@ -158,7 +170,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
-        'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', 'lp-bytes', 'lp-scoped',
+        'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
         'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-grid!', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
@@ -174,7 +186,7 @@ with tempfile.TemporaryDirectory() as tmp:
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-grid! lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-grid! lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))

@@ -22,9 +22,12 @@ def units(build):
     """Read slot order from the capture manifests, not a directory glob."""
     rows = {}
     for i, row in enumerate((build / 'selected.sexp').read_text().splitlines()):
-        name, owner = row[1:].split(' ', 2)[:2]
+        match = re.match(r'^\(((?:\\.|[^\\\s])+) "([^"]+)" ', row)
+        if not match:
+            raise ValueError(f"Invalid preload selection at line {i+1}")
+        name, owner = match.groups()
         src = build / f'lispect-preload-{i//100:03d}.el'
-        rows.setdefault(src, []).append((owner.strip('"'), name, row.endswith(' macro))')))
+        rows.setdefault(src, []).append((owner, name, row.endswith(' macro))')))
     if not rows:
         raise ValueError("No preloads in selection")
     for line in (build / 'libraries.tsv').read_text().splitlines():
@@ -74,7 +77,7 @@ def check(build, jobs, tool=TOOL):
             if old.get(label) == key:
                 return label, key, [], True
             expected = [('defmacro' if macro else 'defun', name) for _, name, macro in rows[src]]
-            actual = re.findall(r'^\((defun|defmacro) ([^ ]+) ', content.decode(), re.M)
+            actual = re.findall(r'^\((defun|defmacro) ((?:\\.|[^\\\s])+) ', content.decode(), re.M)
             if actual != expected:
                 return label, None, [(label, '-', '-', 'definition order or kind differs from manifest')], False
             proc = subprocess.run(cmd, capture_output=True, text=True)

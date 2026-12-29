@@ -40,7 +40,8 @@
       (while (not (eobp))
         (let* ((fields (split-string (buffer-substring (point) (line-end-position)) "\t"))
                (file (nth 1 fields))
-               (sym (intern-soft (nth 2 fields)))
+               (sym (intern-soft (replace-regexp-in-string
+                                  "\\\\\\(.\\)" "\\1" (nth 2 fields) t)))
                (name (and (gethash file files) sym)))
           (unless (and sym (fboundp sym))
             (push (car fields) unbound))

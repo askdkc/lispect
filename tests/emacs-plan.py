@@ -43,6 +43,12 @@ with tempfile.TemporaryDirectory() as tmp:
     preload.write_text(header + "(defun p () (internal-get-closed-var 1))\n")
     a.write_text(header + "(defun a () (internal-get-closed-var 2))\n"
                  "(defmacro m (x) (internal-get-closed-var 3))\n")
+    selection = b / "selected.sexp"
+    original = selection.read_text()
+    setter = r"\(setf\ lp-item\)"
+    selection.write_text(original + f'({setter} "lp.el" ((2 . 2) nil nil))\n')
+    assert plan['units'](b)[preload][-1] == ("lp.el", setter, False)
+    selection.write_text(original)
     stage = b / "staged"
     compile_all = lambda: plan["compile_units"](b, stage, 2, os.environ)
     expect_error(compile_all)
@@ -104,4 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
         compile_all()
         assert good.stat().st_size > 6 and fixed.stat().st_ino == fixed_id
         assert not report.read_bytes()
+    selection.write_text(original + f'({setter} "lp.el" ((2 . 2) nil nil))\n')
+    preload.write_text(header + f"(defun p () 1)\n(defun {setter} (v x) (setcar x v))\n")
+    plan['check'](b, 2)
 print("Multi-error preflight, dependency invalidation and selective retry passed")

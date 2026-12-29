@@ -103,6 +103,11 @@
     (when (string-prefix-p "lispect--generated-" (symbol-name x))
       (throw 'lispect--collision nil))
     (or (cdr (assq x bindings)) x))
+   ;; A macro may also return the catch tag as a value or bind it
+   ;; to throw-on-input. Share it only within this converted definition.
+   ((and lispect--converted (eq (car-safe x) 'quote) (length= x 2)
+         (assq (cadr x) lispect--catch-tags))
+    (cdr (assq (cadr x) lispect--catch-tags)))
    ((or (not (consp x)) (eq (car x) 'quote) (not (proper-list-p x))) x)
    ((and lispect--converted (byte-code-function-p (car x))
          (assq (car x) lispect--inline-names))
@@ -131,19 +136,17 @@
     (let* ((captures (mapcar (lambda (e) (lispect--normalize e bindings)) (nth 2 x)))
            (normalized (lispect--normalize-function (cadr x) (or (nthcdr 4 x) (list nil)) nil)))
       (append (list (car x) (car normalized) captures (nth 3 x)) (cdr normalized))))
-   ((and lispect--converted (memq (car x) '(catch throw))
+   ((and lispect--converted (eq (car x) 'catch)
          (eq (car-safe (cadr x)) 'quote) (length= (cadr x) 2)
-         (symbolp (cadadr x)) (not (eq (cadadr x) (intern-soft (symbol-name (cadadr x)))))
-         (or (eq (car x) 'catch) (assq (cadadr x) lispect--catch-tags)))
-    ;; Uninterned loop exits must resolve to the same object in the
-    ;; parent and its native thunk. Distinct symbols may share a name.
-    (let* ((tag (cadadr x))
-           (id (or (cdr (assq tag lispect--catch-tags))
-                   (prog1 lispect--local-id
-                     (push (cons tag lispect--local-id) lispect--catch-tags)
-                     (setq lispect--local-id (1+ lispect--local-id))))))
-      (cons (car x) (cons (list :lispect-catch-tag id)
-                          (mapcar (lambda (e) (lispect--normalize e bindings)) (cddr x))))))
+         (symbolp (cadadr x)) (not (eq (cadadr x) (intern-soft (symbol-name (cadadr x))))))
+    ;; Assign the slot before descending into callbacks. Equal names
+    ;; need separate slots when the original objects were distinct.
+    (let ((tag (cadadr x)))
+      (unless (assq tag lispect--catch-tags)
+        (push (cons tag (list :lispect-catch-tag lispect--local-id (symbol-name tag)))
+              lispect--catch-tags)
+        (setq lispect--local-id (1+ lispect--local-id)))
+      (cons 'catch (mapcar (lambda (e) (lispect--normalize e bindings)) (cdr x)))))
    ((and lispect--converted (eq (car x) 'macroexp--funcall-if-compiled)
          (length= x 2) (eq (car-safe (cadr x)) 'quote))
     ;; The byte compiler already ran this diagnostic and emitted nil.
@@ -219,13 +222,21 @@
   ;; Quoted expressions in macro bodies can contain backquote, comma,
   ;; character syntax and lambda-list markers. Preserve reader escapes.
   (and (symbolp s) (eq s (intern-soft (symbol-name s)))
-       (string-match-p "\\`[a-zA-Z0-9_+*/<>=~%:.&|!@#$?^`,;{}() -]+\\'" (symbol-name s))
-       (not (equal (symbol-name s) "."))
+       (string-match-p "\\`[ -~…]+\\'" (symbol-name s))
        (not (string-match-p "\\`[+-]?[0-9]+\\'" (symbol-name s)))
        (condition-case nil
            (let* ((token (prin1-to-string s)) (parsed (read-from-string token)))
              (and (eq (car parsed) s) (= (cdr parsed) (length token))))
          (error nil))))
+
+(defun lispect-escaped-name-p (s)
+  ;; The capture format uses the printed spelling in both the original
+  ;; defalias and the native relocation. Require an actual reader escape.
+  (and (lispect-quoted-symbol-p s)
+       (let ((token (prin1-to-string s)))
+         (and (string-search "\\" token)
+              (or (eq (aref token 0) ?\\)
+                  (string-match-p "\\`[a-zA-Z]" token))))))
 
 (defun lispect--unibyte-literal-p (s)
   ;; The intermediate UTF-8 file must only see octal escapes for raw
@@ -236,13 +247,30 @@
          (let ((decoded (read text)))
            (and (not (multibyte-string-p decoded)) (equal s decoded))))))
 
+(defun lispect--text-literal-p (s parents)
+  ;; Walk property values before printing. In particular, a property
+  ;; can refer back to its string, or contain a live keymap or function.
+  (and (not (memq s parents)) (< (length parents) 120)
+       (let ((pos 0) (valid t))
+         (while (and valid (< pos (length s)))
+           (setq valid (lispect-literal-p (text-properties-at pos s) (cons s parents))
+                 pos (next-property-change pos s (length s))))
+         valid)
+       (let ((print-escape-newlines t) (print-escape-control-characters t)
+             (print-length nil) (print-level nil))
+         (condition-case nil
+             (equal-including-properties s (read (prin1-to-string s)))
+           (error nil)))))
+
 (defun lispect-literal-p (x &optional parents quoted)
   ;; Vectors and dotted pairs are read into the ELN relocation pool.
   ;; Cyclic objects and objects with opaque printer syntax stay in Emacs.
   (or (fixnump x) (and (floatp x) (= x x))
       (lispect-name-p x) (keywordp x)
       (and (or parents quoted) (lispect-quoted-symbol-p x))
-      (and (stringp x) (equal-including-properties x (substring-no-properties x))
+      (and (stringp x)
+           (or (equal-including-properties x (substring-no-properties x))
+               (and lispect--converted (lispect--text-literal-p x parents)))
            (or (multibyte-string-p x) (lispect--unibyte-literal-p x)))
       (and (or (vectorp x) (consp x)) (not (memq x parents))
            (< (length parents) 120)
@@ -298,7 +326,8 @@
              (lispect-arguments-p (cadr fn) env)
              (seq-every-p check (cddr fn)))))
      ((eq (car x) :lispect-catch-tag)
-      (and lispect--converted (length= x 2) (natnump (cadr x))))
+      (and lispect--converted (length= x 3) (natnump (cadr x))
+           (stringp (nth 2 x)) (lispect-literal-p (nth 2 x))))
      ((eq (car x) 'internal-get-closed-var)
       (and lispect--converted (= (length x) 2) (natnump (cadr x))
            (< (cadr x) lispect--closed-count)))
@@ -359,7 +388,8 @@
                      (and (consp branch) (proper-list-p branch)
                           (seq-every-p check branch))) (cdr x)))
      ((or (memq (car x) '(if and or progn prog1 while catch unwind-protect save-excursion save-current-buffer save-restriction))
-          (and (lispect-name-p (car x))
+          (and (or (lispect-name-p (car x))
+                   (and lispect--converted (lispect-escaped-name-p (car x))))
                (not (special-form-p (car x)))
                (or (memq (car x) lispect--normal-calls)
                    (byte-code-function-p (cdr (assq (car x) lispect--functions)))
