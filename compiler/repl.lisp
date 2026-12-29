@@ -440,7 +440,7 @@
 (defun repl ((json bool)) unit
   (let* ((tty (= (console "tty" "") "yes")) (state (node "")) (done (node ""))
          (history (if tty (repl-history (console "load-history" "")) (node ""))))
-    (when tty (print "Lispect 0.11.0   :help for commands"))
+    (when tty (print "Lispect 0.12.0   :help for commands"))
     (while (not (found done))
       (let* ((s (if tty (repl-edit history (tag state) done) (repl-pipe done))) (cmd (repl-trim s)))
         (cond ((= cmd ":quit") (set-tag! done "yes"))

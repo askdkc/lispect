@@ -1,4 +1,4 @@
-# Lispect 0.11 for Apple silicon
+# Lispect 0.12 for Apple silicon
 
 The native compiler targets macOS 13 or later on arm64. To rebuild, place
 the executable and `compiler/lispect.lisp` in one directory as in the macOS

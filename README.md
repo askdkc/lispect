@@ -183,15 +183,23 @@ that fit signed 64-bit arithmetic can use the typed Lispect backend
 directly. Calls that may need larger integers keep the dynamic helpers.
 See the [comparison with SBCL, Emacs and typed Lispect](bench/dialects/README.md).
 
-## Quick start with v0.11.0
+## Quick start with v0.12.0
 
-The native release requires an Apple silicon Mac running macOS 13 or later.
-Download the binary and evaluate an expression.
+[Download Lispect 0.12.0](https://github.com/askdkc/lispect/releases/tag/v0.12.0)
+for macOS ARM64, Windows x86-64 or Linux x86-64. Each archive has a
+matching SHA-256 file. See the [Windows and Linux quick start](docs/binaries.md)
+for the tools needed to compile and verify programs.
+
+On an Apple silicon Mac running macOS 13 or later, download and verify
+the archive before running the compiler. The macOS build has an ad hoc
+signature and is not notarized.
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.11.0/lispect-0.11.0-macos-arm64.tar.gz
-tar -xzf lispect-0.11.0-macos-arm64.tar.gz
-cd lispect-0.11.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz.sha256
+shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
+tar -xzf lispect-0.12.0-macos-arm64.tar.gz
+cd lispect-0.12.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -254,7 +262,7 @@ to exit.
 ## Optional MLX support on Apple silicon
 
 Lispect can run tensor operations with MLX, load SafeTensors weights,
-crop and resize JPEG images, and read JSON. The v0.11.0 archive includes
+crop and resize JPEG images, and read JSON. The v0.12.0 archive includes
 the MLX build driver, runtime headers and [vision test](tests/vision.lisp).
 
 To build the example, install Clang, Z3, MLX (including its headers,

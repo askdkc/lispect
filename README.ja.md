@@ -149,15 +149,21 @@ Emacs 内で動かす場合は、実験的な[モジュール用コンパイラ]
 [SBCL・Emacs・型付き Lispect との比較](bench/dialects/README.md)では、
 二乗和、再帰、リスト処理を計測しています。
 
-## 配布版 v0.11.0 を使ってみる
+## 配布版 v0.12.0 を使ってみる
 
-配布バイナリは macOS 13 以降の Apple シリコン搭載 Mac で動きます。
-ダウンロードして、式を一つ実行してみましょう。
+[Lispect 0.12.0 のダウンロード](https://github.com/askdkc/lispect/releases/tag/v0.12.0)では、
+macOS ARM64、Windows x86_64、Linux x86_64 の各バイナリと SHA-256 チェックサムを配布しています。
+Windows と Linux での実行に必要なツールは[配布版のガイド](docs/binaries.md)を参照してください。
+
+macOS 13 以降の Apple シリコン搭載 Mac では、次の手順でダウンロードして検証できます。
+macOS 版はアドホック署名付きで、Apple の公証は受けていません。
 
 ```sh
-curl -fLO https://github.com/askdkc/lispect/releases/download/v0.11.0/lispect-0.11.0-macos-arm64.tar.gz
-tar -xzf lispect-0.11.0-macos-arm64.tar.gz
-cd lispect-0.11.0-macos-arm64
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz
+curl -fLO https://github.com/askdkc/lispect/releases/download/v0.12.0/lispect-0.12.0-macos-arm64.tar.gz.sha256
+shasum -a 256 -c lispect-0.12.0-macos-arm64.tar.gz.sha256
+tar -xzf lispect-0.12.0-macos-arm64.tar.gz
+cd lispect-0.12.0-macos-arm64
 ./lispect eval '(+ 20 22)'
 ```
 
@@ -221,7 +227,7 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
 JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
-v0.11.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
+v0.12.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
 [画像処理のテスト](tests/vision.lisp)が含まれています。
 
 テストのビルドには Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、
