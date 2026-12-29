@@ -3,6 +3,7 @@ from collections import Counter
 from pathlib import Path
 import json
 import re
+import runpy
 import subprocess
 import sys
 import tempfile
@@ -48,6 +49,21 @@ def audit_libraries(build, contents, sources):
     assert templates and templates == (native / 'inline.dat').read_bytes()
 
 
+def audit_loop_guards(ir):
+    """Find actual guarded loop cursors, independent of LLVM register numbering."""
+    count = 0
+    for body in ir.split(b'\ndefine ')[1:]:
+        if b'call void @__lispect_span(' not in body:
+            continue
+        cursors = set(re.findall(rb'call void @__lispect_span\(ptr [^,]+, ptr (%[\w.-]+),', body))
+        steps = dict(re.findall(rb'^  (%[\w.-]+) = getelementptr [^\n]+?, ptr (%[\w.-]+),',
+                                body, re.M))
+        for phi, args in re.findall(rb'^  (%[\w.-]+) = phi ptr (.*)', body, re.M):
+            if phi in cursors and any(steps.get(v) == phi for v in re.findall(rb'\[ (%[\w.-]+),', args)):
+                count += 1
+    return count
+
+
 def audit(kit, work, reference=None):
     build = work / 'build'
     contents = work / 'Lispect.app/Contents'
@@ -60,9 +76,10 @@ def audit(kit, work, reference=None):
         assert f.suffix not in {'.c', '.m', '.o', '.a', '.ll', '.elc', '.eln', '.pdmp', '.dylib'}, f
         with f.open('rb') as inp:
             assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
+    verify_guards = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))["without_spans"]
     inputs = {}
     guards = {}
-    joins = selected = guarded_joins = 0
+    joins = selected = guarded_joins = loop_guards = 0
     for group in ('core', 'gnu', 'helpers'):
         names = (kit / group / 'objects.txt').read_text().splitlines()
         assert names and len(set(names)) == len(names)
@@ -72,14 +89,18 @@ def audit(kit, work, reference=None):
             assert (kit / group / Path(name).with_suffix('.lisp')).is_file()
             assert (build / group / name).stat().st_size
             ir = (build / group / Path(name).with_suffix('.native.ll')).read_bytes()
+            verify_guards(ir.decode())
             calls = ir.count(b'call void @__lispect_span(')
             assert ir.count(b'define private void @__lispect_span(') == int(calls > 0)
             guards[group] += calls
+            loop_guards += audit_loop_guards(ir)
             joins += len(re.findall(rb'^  %lp\.base\.\d+ = phi ptr ', ir, re.M))
             selected += len(re.findall(rb'^  %lp\.base\.\d+ = select i1 ', ir, re.M))
             guarded_joins += ir.count(b'call void @__lispect_span(ptr %lp.base.')
         inputs[group] = set(names)
     assert all(guards.values()), guards
+    assert loop_guards, "No guarded loop-carried pointers"
+    print(f"Bounds checks on {loop_guards} loop-carried addresses")
     assert joins and selected and guarded_joins, (joins, selected, guarded_joins)
     print(f"Allocation tracking across {joins} phi and {selected} select instructions, "
           f"{guarded_joins} span checks on merged addresses")
@@ -135,6 +156,8 @@ def audit(kit, work, reference=None):
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
                   build / 'libraries.tsv', cwd=tmp, text=True).strip())
+        print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-loop-memory.el',
+                  cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-expanded.el',
                   cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',

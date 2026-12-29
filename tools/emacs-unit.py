@@ -457,7 +457,61 @@ SPAN_CALL = re.compile(rf'^  call void @__lispect_span\(ptr {REG}, ptr {REG}'
                        rf'(?:, i64 (?:{REG}|-?\d+)){{3}}\)\n', re.M)
 
 
+def access_bytes(ty):
+    sizes = {'i1': 1, 'i8': 1, 'i16': 2, 'i32': 4, 'i64': 8, 'i128': 16,
+             'ptr': 8, 'float': 4, 'double': 8}
+    if ty in sizes:
+        return sizes[ty]
+    array = re.fullmatch(r'[<\[]([0-9]+) x (.*)[>\]]', ty)
+    if not array:
+        raise ValueError(f'unsupported guarded memory type {ty}')
+    return int(array[1]) * access_bytes(array[2])
+
+
+def verify_accesses(generated):
+    """Match guards to the address and width of the following memory operation."""
+    pending = []
+    for line in generated.splitlines():
+        if line == 'declare void @llvm.ubsantrap(i8 immarg)':
+            break  # The private helpers are checked separately by digest.
+        if line.startswith(('  call void @__lispect_span(', '  call void @__lispect_drop(')):
+            fields = list(args(line.split('(', 1)[1][:-1]))
+            if len(fields) not in (3, 5):
+                raise ValueError('malformed guard')
+            pending.append((fields[1], fields[4] if len(fields) == 5 else 'drop'))
+            continue
+        if not pending:
+            continue
+        code = line.strip().split(' = ', 1)[-1]
+        access = re.match(rf'(?:load|store) (?:volatile )?({TYPE})(?:,| )', code)
+        if access:
+            fields = list(args(code))
+            expected = [(fields[1], 'i64 ' + str(access_bytes(access[1])))]
+        else:
+            call = re.search(r'@(x?free|llvm\.mem(?:cpy|move|set)\.p0(?:\.p0)?\.i64)\((.*)\)', code)
+            if not call:
+                raise ValueError(f'guard before unrelated operation {code}')
+            fields = list(args(call[2]))
+            if call[1] in ('free', 'xfree'):
+                width = 'i64 1' if 'nonnull ' in fields[0] else 'drop'
+                n = 1
+            else:
+                width = 'i64 ' + fields[2].rsplit(' ', 1)[-1]
+                n = 1 if call[1].startswith('llvm.memset.') else 2
+            expected = [('ptr ' + re.sub(rf'^ptr {ATTR}', '', field), width) for field in fields[:n]]
+        # A copy may have only one tracked side. With two checks the
+        # destination must come first, even if the pointers may alias.
+        for guard in pending:
+            if guard not in expected:
+                raise ValueError(f'guard does not match access {guard} in {code}')
+            expected = expected[expected.index(guard)+1:]
+        pending.clear()
+    if pending:
+        raise ValueError('guard without memory operation')
+
+
 def without_spans(generated):
+    verify_accesses(generated)
     if '@__lispect_drop' in generated:
         start = generated.find('\ndefine private void @__lispect_drop(')
         end = generated.find('\n}\n', start) + 3

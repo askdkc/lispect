@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import argparse
 import re
+import runpy
 import subprocess
 
 
@@ -18,6 +19,7 @@ def rebuild(compiler, source, dest, jobs):
     names = objects(source)
     if not 1 <= jobs <= 64:
         raise ValueError("expected 1..64 jobs")
+    verify_guards = runpy.run_path(str(Path(__file__).with_name("emacs-unit.py")))["without_spans"]
     dest.mkdir(parents=True, exist_ok=False)
 
     def compile_one(name):
@@ -25,6 +27,9 @@ def rebuild(compiler, source, dest, jobs):
         ir = dest / (stem + ".native.ll")
         with ir.open("xb") as output:
             subprocess.run([compiler, source / (stem + ".lisp")], stdout=output, check=True)
+        # The kit has no original C or LLVM module to compare against.
+        # Check the emitted guards and their targets before invoking clang.
+        verify_guards(ir.read_text())
         flags = ["-O2"]
         if name in ("alloc.o", "pdumper.o"):
             flags.append("-flto=thin")

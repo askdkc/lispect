@@ -209,8 +209,13 @@
       ((= op "offset")
        (let ((base (eu-address slots (at x 4))))
          (if (found base) (eu-offset base x) (missing))))
-      ((and (= op "cast") (or (= (get x 1) "ptrtoint") (= (get x 1) "inttoptr")))
-       (eu-address slots (at x 4)))
+      ((and (= op "cast") (= (get x 1) "ptrtoint")) (eu-address slots (at x 4)))
+      ((and (= op "cast") (= (get x 1) "inttoptr"))
+       ; A narrowed integer may have lost high address bits. Retain
+       ; ownership, but never reuse the source's static offset.
+       (let ((a (eu-address slots (at x 4))))
+         (if (and (found a) (/= (eu-ty (at x 3)) "i64"))
+           (two (tag a) (at a 0) (node "?")) a)))
       ((= op "freeze") (eu-address slots (at x 1)))
       (else (missing)))))
 (defun eu-event ((address node) (block i64) (action str)) unit
@@ -370,6 +375,56 @@
   (let ((a (at slots (pos id))))
     (when (and (= (tag a) (tag id)) (= (get (at a 0) 2) "merged"))
       (eu-event (eu-address slots v) block "use"))))
+; A loop-carried address may depend on its own next value. After ordinary
+; propagation stalls, walk the pointer dependencies back to every entry.
+; A cycle alone proves nothing. Require at least one resolved address,
+; the same owner on every entry and no opaque source. The offset varies
+; across iterations, so check the actual address at each access.
+(defun eu-address-width ((f node) (id node)) bool
+  (let ((ty (eu-ty (at (eu-slot f id) 0))))
+    (or (= ty "ptr") (= ty "i64"))))
+(defun eu-loop-address ((f node) (slots node) (joins node) (defs node) (id i64)) node
+  (let ((work (one "" (iv-num id))) (seen (node "")) (cursor (node "0"))
+        (base (node "")) (valid (node "yes")))
+    (while (and (found valid) (< (pos cursor) (size work)))
+      (let ((v (at work (pos cursor))))
+        (move cursor (+ 1 (pos cursor)))
+        (cond
+          ((= (tag v) "\"") (set-tag! valid ""))
+          ((not (found (lookup seen (tag v))))
+           (put seen (tag v))
+           (let* ((i (eu-num v)) (a (at slots i)) (x (at defs i)) (edges (at joins i)))
+             (cond
+               ((not (eu-address-width f v)) (set-tag! valid ""))
+               ((found a)
+                (if (found base)
+                  (unless (= (tag base) (tag a)) (set-tag! valid ""))
+                  (progn (set-tag! base (tag a)) (push! base (at a 0)))))
+               ((> (size edges) 0)
+                (each edges (lambda ((edge node)) unit (push! work (at edge 0)))))
+               ((or (= (head x) "offset")
+                    (and (= (head x) "cast")
+                         (or (= (get x 1) "ptrtoint") (= (get x 1) "inttoptr"))))
+                (push! work (at x 4)))
+               ((= (head x) "freeze") (push! work (at x 1)))
+               ((= (head x) "choose") (push! work (at x 3)) (push! work (at x 4)))
+               (else (set-tag! valid "")))))
+          (else (progn0)))))
+    (if (and (found valid) (found base)) (two (tag base) (at base 0) (node "?")) (missing))))
+(defun eu-loops ((f node) (slots node) (joins node) (pending node) (changed node)) unit
+  (let ((defs (node "")))
+    (fold (i 0 (size joins)) (k 0)
+      (let ((edges (at joins i)))
+        (when (and (> (size edges) 1) (not (found (at slots i)))
+                   (eu-address-width f (iv-num i))
+                   (fold (j 0 (size edges)) (seed false)
+                     (or seed (found (eu-address slots (at (at edges j) 0))))))
+          (when (= (size defs) 0)
+            (each slots (lambda ((a node)) unit (push! defs (missing))))
+            (each pending (lambda ((s node)) unit (set-at! defs (pos (at s 1)) (at s 2)))))
+          (let ((a (eu-loop-address f slots joins defs i)))
+            (when (found a) (set-at! slots i a) (set-tag! changed "yes"))))) 0))
+  (progn0))
 (defun eu-memory ((f node)) node
   (let ((slots (node "")) (owners (node "")) (joins (node "")) (graph (node "")) (pending (node "")))
     (each (at f 4) (lambda ((s node)) unit (push! slots (missing)) (push! joins (node ""))))
@@ -402,7 +457,8 @@
                                    (eu-derive slots (at s 2)))))
                   (when (found derived)
                     (set-at! slots id derived)
-                    (set-tag! changed "yes"))))))))))
+                    (set-tag! changed "yes")))))))
+          (unless (found changed) (eu-loops f slots joins pending changed)))))
     (fold (i 5 (size f)) (k 0)
       (let ((b (at f i)) (block (- i 5)))
         (each (at b 2) (lambda ((id node)) unit

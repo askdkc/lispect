@@ -89,6 +89,7 @@ def memory(body, reason=None):
         result = subprocess.run([compiler, path], capture_output=True, text=True)
         if reason is None:
             assert result.returncode == 0, (source, result.stderr)
+            return result.stdout
         else:
             assert result.returncode > 0 and "unit: " + reason in result.stderr, (source, result)
             assert not result.stdout
@@ -136,6 +137,11 @@ memory(stack + """  %i = ptrtoint ptr %p to i64
   %q = inttoptr i64 %i to ptr
   ret ptr %q
 """, "returning stack address")
+narrow = """  %i = ptrtoint ptr %p to i32
+  %q = inttoptr i32 %i to ptr
+"""
+assert "call void @__lispect_span(ptr %p, ptr %q" in memory(stack + narrow + read + done)
+memory(heap + narrow + release + read + done, dead)
 diamond = """  br i1 %flag, label %a, label %b
 a:
   br label %join
@@ -155,6 +161,59 @@ exit:
 """
 memory(heap + loop + done, dead)
 memory(loop.replace("again:\n", "again:\n" + heap) + done)
+carried = """  br label %again
+again:
+  %q = phi ptr [ %p, %entry ], [ %step, %again ]
+  %next = getelementptr inbounds i8, ptr %q, i64 1
+  %step = select i1 %flag, ptr %next, ptr %p
+  br i1 %flag, label %again, label %exit
+exit:
+"""
+memory(stack + carried + store + done)
+memory(stack + carried + "  ret ptr %q\n", "returning stack address")
+memory(stack + carried + release.replace("%p", "%step") + done, "free of stack allocation")
+memory(stack + start + carried + end + read + done, dead)
+memory(heap + carried + release + read + done, dead)
+memory(heap + carried + release.replace("%p", "%step") + release + done, dead)
+# Neither a foreign input nor a distinct allocation belongs to the seed.
+# Do not assign the first owner's lifetime to the entire recurrence.
+for seed in ["null", "%other"]:
+    possible = carried.replace("ptr %next, ptr %p", "ptr %next, ptr " + seed)
+    use = """  %present = icmp ne ptr %q, null
+  br i1 %present, label %use, label %skip
+use:
+  %byte = load i8, ptr %q, align 1
+  br label %skip
+skip:
+"""
+    code = memory(heap + heap.replace("%p", "%other") + possible + use + done)
+    assert "call void @__lispect_span(ptr %p, ptr %q" not in code
+
+# Mutually dependent block parameters can alternate between two cursors
+# into one object. No unresolved edge may create an extra lifetime.
+pair = """  %start = getelementptr i8, ptr %p, i64 8
+  br label %again
+again:
+  %q = phi ptr [ %p, %entry ], [ %other, %again ]
+  %other = phi ptr [ %start, %entry ], [ %q, %again ]
+  br i1 %flag, label %again, label %exit
+exit:
+"""
+assert "call void @__lispect_span(ptr %p, ptr %q" in memory(stack + pair + read + done)
+memory(heap + pair + release + read + done, dead)
+encoded = """  %init = ptrtoint ptr %p to i64
+  br label %again
+again:
+  %raw = phi i64 [ %init, %entry ], [ %bits, %again ]
+  %q = inttoptr i64 %raw to ptr
+  %next = getelementptr inbounds i8, ptr %q, i64 8
+  %bits = ptrtoint ptr %next to i64
+  br i1 %flag, label %again, label %exit
+exit:
+"""
+assert "call void @__lispect_span(ptr %p, ptr %q" in memory(stack + encoded + read + done)
+memory(heap + encoded + release + read + done, dead)
+memory(stack + encoded + "  ret ptr %q\n", "returning stack address")
 two_heaps = heap + heap.replace("%p", "%other") + diamond.replace("[ %p, %b ]", "[ %other, %b ]")
 memory(two_heaps.replace("a:\n", "a:\n" + release) + read + done, dead)
 memory(heap + heap.replace("%p", "%other") + release +
@@ -203,6 +262,22 @@ entry:
   store volatile i8 9, ptr %q, align 1
   ret void
 }
+define void @walk(i64 %n, i64 %stride, i64 %last) {
+entry:
+  %base = call ptr @malloc(i64 %n)
+  br label %loop
+loop:
+  %p = phi ptr [ %base, %entry ], [ %step, %loop ]
+  %i = phi i64 [ 0, %entry ], [ %inc, %loop ]
+  store volatile i8 9, ptr %p, align 1
+  %step = getelementptr inbounds i8, ptr %p, i64 %stride
+  %inc = add i64 %i, 1
+  %more = icmp ult i64 %i, %last
+  br i1 %more, label %loop, label %exit
+exit:
+  call void @free(ptr %base)
+  ret void
+}
 define i8 @checked(i64 %i) {
 entry:
   %p = alloca [8 x i8], align 8
@@ -242,15 +317,18 @@ with tempfile.TemporaryDirectory() as tmp:
     driver["translate"](str(compiler), ir)
     native = root / "guards.native.ll"
     code = native.read_text()
-    assert code.count("call void @__lispect_span(") == 8
+    assert code.count("call void @__lispect_span(") == 9
+    assert "call void @__lispect_span(ptr %base, ptr %p, i64 %n, i64 1, i64 1)" in code
     assert code.count("call void @__lispect_drop(") == 2
-    assert code.count(" = phi i64 ") == 3
+    assert code.count(" = phi i64 ") == 4
     assert code.count(" = select i1 %flag, i64 ") == 3
     assert "getelementptr inbounds" not in code
     for changed in [code.replace("phi i64 [ 4, %local ]", "phi i64 [ 4, %dynamic ]", 1),
                     code.replace("select i1 %flag, i64", "select i1 %other, i64", 1),
                     code.replace("icmp ule", "icmp uge", 1),
                     code.replace("ptr %q, i64 8, i64 1", "ptr %q, i32 8, i64 1", 1),
+                    code.replace("ptr %base, ptr %p, i64 %n", "ptr %base, ptr %base, i64 %n", 1),
+                    code.replace("ptr %p, i64 %n, i64 1, i64 1)", "ptr %p, i64 %n, i64 1, i64 0)", 1),
                     code.replace("store volatile i8 42", "store volatile i8 43")]:
         try:
             driver["verify"](guarded, changed)
@@ -273,6 +351,7 @@ entry:
 #include <signal.h>
 extern unsigned char checked(long);
 extern void null_drop(void);
+extern void walk(long, long, long);
 extern void either(long, long, long, long), choice(long, long);
 extern void copy_bytes(long, long), heap_bytes(long, long), drop(long);
 static void trapped(int signal_number) { _Exit(72); }
@@ -283,7 +362,7 @@ int main(int argc, char **argv) {
   case 0: null_drop(); assert(checked(0) == 42 && checked(7) == 42);
           copy_bytes(0,16); copy_bytes(8,8); heap_bytes(8,7); drop(0);
           either(0,0,3,0); either(1,7,13,1);
-          choice(0,3); choice(1,15); break;
+          choice(0,3); choice(1,15); walk(8,1,7); walk(7,2,3); break;
   case 1: checked(-1); break;
   case 2: checked(8); break;
   case 3: copy_bytes(9,0); break;
@@ -296,6 +375,9 @@ int main(int argc, char **argv) {
   case 10: either(0,7,0,1); break;
   case 11: choice(0,4); break;
   case 12: choice(1,16); break;
+  case 13: walk(8,1,8); break;
+  case 14: walk(8,-1,1); break;
+  case 15: walk(7,2,4); break;
   }
   return 0;
 }
@@ -303,7 +385,7 @@ int main(int argc, char **argv) {
     for opt in ["-O0", "-O3"]:
         subprocess.run(["clang", opt, "-Xclang", "-llvm-verify-each", "-Wno-override-module",
                         native, "main.c", "-o", "probe"], cwd=root, check=True)
-        for case in range(13):
+        for case in range(16):
             result = subprocess.run([root / "probe", str(case)], cwd=root)
             assert result.returncode == (72 if case else 0), (opt, case, result)
 print("Dynamic stack, heap, copy and deallocation guards passed at -O0 and -O3")
