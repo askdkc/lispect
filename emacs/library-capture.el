@@ -1,0 +1,57 @@
+;;; library-capture.el --- Record expanded function sites -*- lexical-binding: t; -*-
+
+(require 'bytecomp)
+(load (expand-file-name "library-forms.el" (file-name-directory load-file-name)) nil t t)
+(defvar lispect--candidate nil)
+(defvar lispect--sites nil)
+
+(defun lispect--capture-lambda (old name macro args body rest)
+  (let ((lispect--candidate
+         (and lexical-binding (not macro) (not rest)
+              (not (bound-and-true-p no-native-compile))
+              (consp body) (proper-list-p args) (<= (length args) 8)
+              (list name args body))))
+    (funcall old name macro args body rest)))
+
+(defun lispect--expanded-form (name args body)
+  (let* ((env (append (mapcar #'car byte-compile--known-dynamic-vars) byte-compile--seen-defvars))
+         (doc (and (cdr body) (stringp (car body)) (pop body))))
+    (when (and (lispect-name-p name)
+               (seq-every-p (lambda (s) (or (eq s '&optional)
+                                            (lispect-binding-p s env))) args)
+               (or (null doc) (lispect-literal-p doc))
+               (not (and (stringp (car body)) (cdr body)))
+               (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
+      (when args (setq doc (help-add-fundoc-usage doc args)))
+      (let ((print-escape-newlines t) (print-escape-control-characters t)
+            (print-length nil) (print-level nil) (print-quoted nil))
+        (concat "(defun " (symbol-name name) " "
+                (if args (prin1-to-string args) "()") " "
+                (mapconcat #'prin1-to-string (if doc (cons doc body) body) " ") ")")))))
+
+(defun lispect--capture-output (old form)
+  (let ((start (with-current-buffer byte-compile--outbuffer (point))))
+    (prog1 (funcall old form)
+      (when (and lispect--candidate (eq (car-safe form) 'defalias)
+                 (byte-code-function-p (nth 2 form)) (not (commandp (nth 2 form)))
+                 (equal (nth 1 form) (list 'quote (bare-symbol (car lispect--candidate)))))
+        (let* ((candidate (byte-run-strip-symbol-positions lispect--candidate))
+               (definition (apply #'lispect--expanded-form candidate)))
+          (when definition
+            (with-current-buffer byte-compile--outbuffer
+              (let* ((bytes (encode-coding-string (buffer-substring-no-properties start (point))
+                                                   'no-conversion))
+                     (path (file-relative-name byte-compile-current-file (getenv "LISPECT_TREE"))))
+                (push (format "%s\t%s\t%d\t%d\t%s\t%s\n"
+                              path (car candidate) (1- (position-bytes start))
+                              (length bytes) (secure-hash 'sha256 bytes) definition)
+                      lispect--sites)))))))))
+
+(defun lispect--write-sites ()
+  (let ((coding-system-for-write 'utf-8-unix))
+    (with-temp-file (getenv "LISPECT_SITES")
+      (dolist (row (nreverse lispect--sites)) (insert row)))))
+
+(advice-add 'byte-compile-file-form-defmumble :around #'lispect--capture-lambda)
+(advice-add 'byte-compile-output-file-form :around #'lispect--capture-output)
+(add-hook 'kill-emacs-hook #'lispect--write-sites)

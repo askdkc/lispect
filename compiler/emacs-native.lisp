@@ -427,15 +427,29 @@ static int lp_preloaded(V sym,V unit_file){
     (each (at f 1) (lambda ((entry node)) unit
       (let* ((s (tag entry)) (i (+ base (pos (at entry 0)))) (v (cat3 "POOL[" (decimal i) "]")))
         (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (decimal i) ")," (cat (en-read u s) ");")))
-        (when (> (size entry) 1)
+        ; Library capture has already ruled out special parameters and
+        ; locals in the original byte compilation environment. A later
+        ; defvar in an unrelated package must not change their scope.
+        (when (and (not (en-library-mode)) (> (size entry) 1))
           (en-start u (cat4 "dynamic_slot[" (decimal i) "]=!!F1(941," (cat v ");"))))
         (when (found (lookup (at f 2) s))
           (put guards (cat3 "!FN(2,macrop," (cat v ")&&!FN(2,specialp,") (cat v ")"))))
-        (when (found (lookup (at f 3) s)) (put guards (cat3 "!F1(941," v ")"))))))
+        (when (and (not (en-library-mode)) (found (lookup (at f 3) s))) (put guards (cat3 "!F1(941," v ")"))))))
     (if (= (size guards) 0) "1" (join guards "&&"))))
+(defun en-library-mode () bool
+  (or (= (arg 0) "eln-library") (= (arg 0) "eln-library-batch")))
 (defun en-install ((u node) (f node) (x node) (ps node)) str
   (cond
     ((em-directive? (head x)) (cat (en-label f) "()"))
+    ((en-library-mode)
+     ; Keep each subr GC-visible in its own relocation slot. The library
+     ; binds it at the original defalias, never while loading this unit.
+     (let* ((slot (+ 2 (size (at u 4)))) (v (cat3 "d_reloc[" (decimal slot) "]")))
+       (put (at u 4) (en-label f))
+       (en-start u (cat (en-register u "" (en-label f) ps slot) ";"))
+       (when (= (get f 11) "self")
+         (en-start u (cat4 "F3(1330,d_reloc[1],FIX(" (tag u) ")," (cat v ");"))))
+       (cat4 "FN(3," (en-read u "lispect--collect") "," (cat4 (en-read u (get x 1)) "," v ")"))))
     ((= (head x) "defmacro")
      (let ((slot (+ 2 (size (at u 4)))))
        (put (at u 4) (en-label f))
@@ -485,6 +499,7 @@ static int lp_preloaded(V sym,V unit_file){
              (extra (and (or (= op "defsubst") (= op "defmacro")) (>= (size x) 4)))
              (f (em-frame (tag count))))
         (em-advance count 1)
+        (when (en-library-mode) (require fun "library unit requires defun forms"))
         (when fun (em-advance defs 1))
         (if (and lex (or fun extra (em-directive? op)) (en-attempt u entry f strict))
           (em-advance (if fun native other) 1)
@@ -508,7 +523,7 @@ static int lp_preloaded(V sym,V unit_file){
     (fold (i (if (or report emit) 2 3) (argc)) (n 0)
       (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
     (let* ((abi (if report "" (en-abi-id (en-probe (en-target)))))
-           (code (en-unit (read-file (arg 1)) (= (arg 0) "eln-strict") stats abi dirs)))
+           (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-library-mode)) stats abi dirs)))
       (if emit (write code)
         (progn (unless report (en-compile (arg 1) (arg 2) code
                                 (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3")))
@@ -517,8 +532,8 @@ static int lp_preloaded(V sym,V unit_file){
 ; Probe one target per bounded batch. Each call owns a fresh syntax tree,
 ; relocation pool and output buffer. No unit data survives the call.
 (defun en-batch-file ((abi str) (src str) (out str) (dir str)) unit
-  (let* ((stats (node "")) (code (en-unit (read-file src) false stats abi (one "" (node dir)))))
-    (en-compile src out code "-O0")
+  (let* ((stats (node "")) (code (en-unit (read-file src) (en-library-mode) stats abi (one "" (node dir)))))
+    (en-compile src out code (if (en-library-mode) "-O2" "-O0"))
     (print (cat3 src "\t" (join stats "\t")))))
 (defun en-batch-files () unit
   (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))

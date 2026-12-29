@@ -12,6 +12,31 @@ def run(*args, **kw):
     return subprocess.check_output(args, **kw)
 
 
+def audit_libraries(build, contents, sources):
+    preloaded = set((build / "preloaded.txt").read_text().splitlines())
+    units = {}
+    edits = {}
+    for row in (build / 'libraries.tsv').read_text().splitlines():
+        name, symbol, unit, slot, start, size = row.split('\t')
+        assert name in sources and name not in preloaded
+        assert units.setdefault(unit, name) == name
+        edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot))
+    assert len(units) == len(edits) and len(units) >= 900
+    native, = (contents / 'Frameworks/native-lisp').glob('*/lispect')
+    assert {f.name for f in native.glob('*.eln')} == {f'lib-{n}.eln' for n in units}
+    for name in sources:
+        data = bytearray((build / 'lisp' / (name + 'c')).read_bytes())
+        end = 0
+        for index, (start, size, symbol, unit, slot) in enumerate(edits.get(name, [])):
+            assert int(slot) == index and start >= end
+            end = start + size
+            assert data[start:end].startswith(f"\n(defalias '{symbol} #[".encode())
+            stub = f"\n(defalias '{symbol} (lispect--fn {unit} {slot}))".encode()
+            assert len(stub) <= size
+            data[start:end] = stub.ljust(size)
+        assert data == (contents / 'Resources/lisp' / (name + 'c')).read_bytes(), name
+
+
 def audit(kit, work, reference=None):
     build = work / 'build'
     contents = work / 'Lispect.app/Contents'
@@ -61,6 +86,7 @@ def audit(kit, work, reference=None):
     assert linked == expected, linked ^ expected
     assert str(build / 'libgnu.a') + '(fingerprint.o)' in link
     sources = set((kit / 'bytecode.txt').read_text().splitlines())
+    audit_libraries(build, contents, sources)
     bytecode = contents / 'Resources/lisp'
     assert sources == {str(p.relative_to(bytecode).with_suffix('.el')) for p in bytecode.rglob('*.elc')}
     assert 'Dump complete' in (build / 'bootstrap.log').read_text()
@@ -84,11 +110,15 @@ def audit(kit, work, reference=None):
     assert len((build / 'selected.sexp').read_text().splitlines()) >= 1000
     with tempfile.TemporaryDirectory() as tmp:
         run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-preload.el', units, build / 'selected.sexp', cwd=tmp)
+        print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-library.el',
+                  build / 'libraries.tsv', cwd=tmp, text=True).strip())
         if reference:
             args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-preload-compare.el',
                     build / 'selected.sexp']
             assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)
-            print("Reference function metadata and string operations matched")
+            args = ['-Q', '--batch', '-l', ROOT / 'tests/emacs-library-compare.el']
+            assert run(reference, *args, cwd=tmp) == run(exe, *args, cwd=tmp)
+            print("Preloaded and on-demand library transcripts matched the reference")
         run(exe, '-Q', '--batch', '--eval',
             "(unless (and (cdr (assq 'dumped-with-pdumper (pdumper-stats))) "
             "(native-comp-available-p)) (error \"No dump or native support\"))", cwd=tmp)

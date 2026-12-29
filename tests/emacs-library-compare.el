@@ -1,0 +1,32 @@
+;;; emacs-library-compare.el --- Exercise definitions via their ordinary libraries -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(require 'range)
+(require 'rx)
+(require 'cal-mayan)
+(require 'cal-french)
+(garbage-collect)
+(let ((print-length nil) (print-level nil) (print-escape-newlines t))
+  (dolist (s '(cl-fifth cl-digit-char-p range-normalize range-denormalize
+               rx-to-string calendar-french-leap-year-p
+               calendar-mayan-long-count-from-absolute
+               calendar-mayan-long-count-to-string
+               calendar-mayan-long-count-to-absolute))
+    (when (fboundp 'lispect--fn)
+      (let ((fn (symbol-function s)))
+        (cl-assert (subr-native-elisp-p fn) nil "%s is not native" s)
+        (cl-assert (string-match-p "/lispect/lib-[0-9]+\\.eln\\'"
+                                   (native-comp-unit-file (subr-native-comp-unit fn))))))
+    (prin1 (list s (func-arity s) (help-function-arglist s t) (documentation s t))) (terpri))
+  (dolist (x '(nil (2 . 8) ((2 . 8)) ((1 . 3) 4) (1 2 3 4 5 6 7)))
+    (prin1 (list (range-normalize x) (range-denormalize x))) (terpri))
+  (dolist (c '(?a ?A ?z ?0 ?8 ?9 ?! ?あ))
+    (dolist (radix '(2 8 10 16 36))
+      (prin1 (condition-case err (cl-digit-char-p c radix) (error (car err)))) (terpri)))
+  (dolist (rx '((or "abc" "あいう") (seq bol (one-or-more digit) eol)
+                (group (optional "a") (any "or")) (not (any "ab"))))
+    (prin1 (rx-to-string rx)) (terpri))
+  (dotimes (i 128)
+    (let ((lc (calendar-mayan-long-count-from-absolute (* i 7301))))
+      (prin1 (list lc (calendar-mayan-long-count-to-string lc)
+                   (calendar-mayan-long-count-to-absolute lc)
+                   (calendar-french-leap-year-p (1+ i)))) (terpri))))

@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 import argparse
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -177,17 +178,21 @@ def byte_compile(kit, dest, jobs, env):
     rest = [name for name in files if name not in first]
     logs = build / "byte-compile"
     logs.mkdir()
+    sites = build / "sites"
+    sites.mkdir()
     # Match the bootstrap dependency order. Use clean processes for
     # batches so that file-local changes do not leak across the tree.
     def batch(task):
         index, names = task
         logfile = logs / f"{index:04}.log"
+        capture = ["-l", ROOT / "emacs/library-capture.el"] if index >= len(first) else []
         with logfile.open("wb") as log:
             run(boot, "-Q", "--batch", "--eval",
                 "(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 org--inhibit-version-check t)",
-                "-f", "batch-byte-compile", *(lisp / n for n in names), cwd=lisp,
+                *capture, "-f", "batch-byte-compile", *(lisp / n for n in names), cwd=lisp,
                 stdout=log, stderr=subprocess.STDOUT,
-                env=dict(env, EMACSLOADPATH=str(lisp)))
+                env=dict(env, EMACSLOADPATH=str(lisp), LISPECT_TREE=str(lisp),
+                         LISPECT_SITES=str(sites / f"{index:04}.tsv")))
     for index, name in enumerate(first):
         batch((index, [name]))
     with ThreadPoolExecutor(max_workers=jobs) as pool:
@@ -251,13 +256,77 @@ def preload(build, frameworks, env, jobs):
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         units = list(pool.map(compile_chunk, range(0, len(definitions), 100)))
+    shutil.copy2(ROOT / "emacs/library-loader.el", build / "library-loader.el")
     with hook.open("x") as out:
         out.write(";;; -*- lexical-binding: t; -*-\n(let ((load-history load-history))\n")
         for rel in units:
             out.write(f'  (load (expand-file-name "../{rel}") nil nil t)\n')
-        out.write(")\n")
+        out.write('  (load (expand-file-name "../library-loader.el") nil t t))\n')
     print(f"Preloading {len(definitions)} strict Lispect definitions", flush=True)
     return frameworks / path
+
+
+def libraries(build, contents, native, jobs, env):
+    """Replace exactly the bytecode definitions recorded by the compiler."""
+    preloaded = set((build / "preloaded.txt").read_text().splitlines())
+    if "subr.el" not in preloaded:
+        raise ValueError("missing preloaded library census")
+    grouped = {}
+    for batch in sorted((build / "sites").glob("*.tsv")):
+        for line in batch.read_text().split("\n"):
+            if not line:
+                continue
+            name, sym, start, size, digest, form = line.split("\t", 5)
+            if name in preloaded:
+                continue
+            path = Path(name)
+            if path.is_absolute() or ".." in path.parts or path.suffix != ".el":
+                raise ValueError(f"invalid library path {name}")
+            grouped.setdefault(name, []).append((int(start), int(size), digest, sym, form))
+    sources = build / "libraries"
+    sources.mkdir()
+    output = native / "lispect"
+    output.mkdir()
+    tasks, changes, manifest = [], [], []
+    for name, records in sorted(grouped.items()):
+        target = contents / "Resources/lisp" / (name + "c")
+        data = bytearray(target.read_bytes())
+        last = 0
+        forms = []
+        for start, size, digest, sym, form in sorted(records):
+            raw = data[start:start+size]
+            if (start < last or not raw.startswith(f"\n(defalias '{sym} #[".encode())
+                    or hashlib.sha256(raw).hexdigest() != digest):
+                raise ValueError(f"definition mismatch for {name} {sym} at {start}")
+            last = start + size
+            number, slot = len(tasks), len(forms)
+            stub = f"\n(defalias '{sym} (lispect--fn {number} {slot}))".encode()
+            if len(stub) > size:
+                continue
+            forms.append(form)
+            # Emacs stores absolute offsets into .elc for lazy doc strings.
+            data[start:last] = stub.ljust(size)
+            manifest.append(f"{name}\t{sym}\t{number}\t{slot}\t{start}\t{size}\n")
+        if forms:
+            source = sources / f"lib-{len(tasks)}.el"
+            source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
+            tasks.append((source, output / source.with_suffix(".eln").name))
+            changes.append((target, data))
+
+    def compile_batch(index):
+        batch = tasks[index:index+12]
+        args = [item for src, dest in batch for item in (src, dest, sources)]
+        with (sources / f"batch-{index}.log").open("wb") as log:
+            run(BIN / "lispect-emacs", "eln-library-batch", build / "core/bootstrap-emacs",
+                *args, stdout=log, stderr=subprocess.STDOUT,
+                env=dict(env, EMACSLOADPATH=str(build / "lisp")))
+
+    with ThreadPoolExecutor(max_workers=jobs) as pool:
+        list(pool.map(compile_batch, range(0, len(tasks), 12)))
+    for target, data in changes:
+        target.write_bytes(data)
+    (build / "libraries.tsv").write_text("".join(manifest))
+    print(f"Compiled {len(manifest)} definitions in {len(tasks)} on-demand libraries", flush=True)
 
 
 def dump(kit, dest, jobs):
@@ -296,6 +365,7 @@ def dump(kit, dest, jobs):
     (build / "lisp/site-load.el").unlink()
     shutil.copy2(build / "core/temacs", bin_dir / "Emacs")
     shutil.copy2(build / "core/emacs.pdmp", bin_dir / "libexec/Emacs.pdmp")
+    libraries(build, contents, units.parent, jobs, env)
     run("codesign", "--force", "--deep", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
     run(bin_dir / "Emacs", "-Q", "--batch", "-l", ROOT / "tests/emacs-preload.el", units,

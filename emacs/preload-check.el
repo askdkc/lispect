@@ -16,4 +16,8 @@
   (with-temp-file "../selected.sexp"
     (dolist (row (nreverse selected))
       (prin1 row (current-buffer)) (insert "\n"))))
+(with-temp-file "../preloaded.txt"
+  (dolist (row load-history)
+    (when (and (stringp (car row)) (string-suffix-p ".elc" (car row)))
+      (insert (substring (car row) 0 -1) "\n"))))
 (kill-emacs 0)
