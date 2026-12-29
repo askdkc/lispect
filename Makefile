@@ -481,6 +481,7 @@ test-emacs-editor: emacs-editor
 .PHONY: test-emacs-tools
 test-emacs-tools: emacs-module emacs-core
 	python3 tests/emacs-abi.py "$(ARM_OUT)/lispect-emacs"
+	python3 tests/emacs-resume.py
 	python3 tests/emacs-source.py
 	python3 tests/emacs-plan.py
 	python3 tests/emacs-unit.py "$(ARM_OUT)/lispect-unit"

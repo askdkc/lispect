@@ -23,4 +23,6 @@ Run this in the extracted Emacs 31.1.90 source folder.
 lispect emacs cross all
 ```
 
+If a D-Bus build stopped at `E_ABI`, upgrade to v0.13.2 or later and rerun the same command to resume ELN generation.
+
 [Emacs prerequisites](docs/arm64.md#build-emacs) · [Full guide](GUIDE.md) · [Windows](docs/binaries.md#windows) · [Downloads](https://github.com/askdkc/lispect/releases/latest)

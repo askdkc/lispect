@@ -112,6 +112,7 @@ esac
             done
             cd "$(dirname "$(realpath "$HOME/.local/bin/lispect")")/.."
             make emacs-core emacs-module
+            python3 tests/emacs-abi.py target/arm64/lispect-emacs
         )
         unset LISPECT_MLX_COMPILER
         tools/lispect-mlx check tests/vision.lisp

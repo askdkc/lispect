@@ -21,8 +21,10 @@ brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 lispect emacs cross all
 ```
 
-This builds both apps, compares them and generates ELNs in a new
-`lispect-emacs31` directory next to the source. From another directory,
+This builds both apps, compares them and generates ELNs in
+`lispect-emacs31` beside the source. If an earlier D-Bus build stopped at
+`E_ABI`, upgrade Lispect and rerun the same command. It checks the existing
+app and resumes ELN generation. Use a fresh work directory for a new core. From another directory,
 pass just the source path instead.
 
 ```sh

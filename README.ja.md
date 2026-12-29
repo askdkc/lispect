@@ -23,4 +23,6 @@ Emacs 31.1.90 のソースを展開したフォルダで実行します。
 lispect emacs cross all
 ```
 
+D-Bus 対応版で `E_ABI` が出た場合は、v0.13.2 以降に更新して同じコマンドを再実行してください。既存の本体を確認し、ELN 生成から再開します。
+
 [Emacs の事前準備](docs/emacs-macos.ja.md) · [詳細ガイド](GUIDE.ja.md) · [Windows](docs/binaries.md#windows) · [Downloads](https://github.com/askdkc/lispect/releases/latest)

@@ -35,15 +35,44 @@ build() {
   make "$@" EMACS_SOURCE="$source_dir" CORE_WORK="$work" CORE_JOBS="$jobs" \
     EMACS_FORMAT=eln EMACS_TARGET="$exe" EMACS_OUT="$work/eln" EMACS_JOBS="$jobs"
 }
-if [[ $mode != eln ]]; then
+# Only reuse a trusted local core that already passed check-emacs-apps.
+# Older releases created compat/ just before probing the target ABI.
+can_resume() {
+  local dir check
+  [[ -O "$work" && ! -L "$work_arg" && -x "$exe" && ! -L "$work/Lispect.app" ]] || return 1
+  if [[ -f "$work/core.source" ]]; then
+    [[ $(cat "$work/core.source") == "$source_dir" ]] || return 1
+  else
+    [[ -d "$work/compat" && -s "$work/units/manifest.tsv" ]] || return 1
+    cmp -s "$source_dir/configure.ac" "$work/src/configure.ac" || return 1
+    cmp -s "$source_dir/src/emacs.c" "$work/src/src/emacs.c" || return 1
+  fi
+  for dir in compat editor eln gc.eln gc.log; do
+    [[ ! -L "$work/$dir" ]] || return 1
+  done
+  for check in primitives buffer; do
+    [[ -s "$work/Lispect.$check" ]] || return 1
+    cmp -s "$work/Standard.$check" "$work/Lispect.$check" || return 1
+  done
+  (cd "$source_dir/src" && shasum -a 256 -c "$root/bench/emacs/core/source.sha256" >/dev/null) || return 1
+  codesign --verify --deep --strict "$work/Lispect.app"
+}
+if [[ $mode == all && -d "$work" ]] && can_resume; then
+  echo "Resuming ELN generation with the existing Lispect.app"
+elif [[ $mode != eln ]]; then
   mkdir -p "$(dirname "$work")"
-  mkdir "$work" || { echo "Use a fresh WORK directory" >&2; exit 2; }
+  if [[ -e "$work" || -L "$work" ]]; then
+    echo "Use a fresh WORK directory. Cannot reuse $work for this build." >&2
+    exit 2
+  fi
+  mkdir "$work"
   if [[ $mode == prepare ]]; then
     build test-emacs-core
     exit
   fi
   build build-emacs-core
   build check-emacs-apps
+  printf '%s\n' "$source_dir" > "$work/core.source"
   [[ $mode != core ]] || exit 0
 fi
 [[ -x $exe ]] || { echo "Missing $exe. Build core first." >&2; exit 2; }

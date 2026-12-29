@@ -10,7 +10,7 @@ brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 lispect emacs cross all
 ```
 
-作業先はソースの隣の `lispect-emacs31` です。既存の作業先は上書きしません。
+作業先はソースの隣の `lispect-emacs31` です。本体の検証に成功した作業先では ELN 生成を再開できます。
 別のディレクトリからは `lispect emacs cross all "$EMACS_SOURCE"` と指定できます。
 以下は Lispect のソースリポジトリから作業する場合の手順です。
 
@@ -164,20 +164,19 @@ tools/lispect emacs cross all "$EMACS_SOURCE" target/emacs31 6
 | `install` | 新規。キットの生成、再構築、標準版との照合、指定先へのインストールまで実行 |
 | `prepare` | 新規。`generated/core.lisp`、ARM64 オブジェクト、LLVM IR、ホスト側のソースを生成して単体試験を実行 |
 | `core` | 新規。さらに `Standard.app` と `Lispect.app` をビルドして検証 |
-| `all` | 新規。本体のビルドから ELN 生成まで実行 |
+| `all` | 新規ビルド、または検証済みの本体から ELN 生成を再開 |
 | `eln` | 既存の `Lispect.app` を使い、Elisp の検査と差分ビルドを実行 |
 
 ```sh
 tools/emacs-cross eln "$EMACS_SOURCE" target/emacs31
 ```
 
-v0.13.1 以前の配布版で D-Bus 対応の Emacs をビルドし、`test-emacs-compat` が
-`E_ABI` で停止した場合は、修正を含む main から ELN 生成を再開できます。
-既定の作業先を使った場合は、元の Emacs ソースディレクトリで実行してください。
+D-Bus 対応版で `E_ABI` が出た場合は、元の Emacs ソースディレクトリから
+次を実行します。v0.13.2 以降では、検証済みの本体があれば ELN 生成から再開します。
 
 ```sh
-git clone --depth 1 https://github.com/askdkc/lispect.git ../lispect-main &&
-  ../lispect-main/tools/lispect emacs cross eln
+curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | bash
+lispect emacs cross all
 ```
 
 `eln/manifest.tsv` には各ファイルの直接コンパイル件数と Emacs 側で評価する件数が残ります。
