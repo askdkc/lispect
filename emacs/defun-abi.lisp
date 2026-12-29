@@ -2,6 +2,7 @@
 ; checks the tag at the point of use. No untagged address leaves a leaf.
 declare i64 @dp_positions()
 declare i64 @dp_poll()
+declare i64 @dp_bad_length(i64, i64) noreturn
 declare void @circular_list(i64) noreturn
 declare void @lp_wrong_list(i64) noreturn
 declare void @lp_wrong_cons(i64) noreturn
@@ -100,6 +101,34 @@ define internal ptr @dp_base(i64 %x, i64 %tag) alwaysinline {
     (bind 6 (binary sub "" 0 1))
     (bind 7 (cast inttoptr "" i64 6))
     (return 7))
+  (block "invalid" ()
+    (do (invoke "" "" "" "@abort" ""))
+    (unreachable)))
+
+(linkage "}
+define internal i64 @dp_chars(i64 %x) alwaysinline {
+")
+(native ("@dp_chars") i64 1 ((i64 "%x") (ptr "%p") (i64 "%len"))
+  (block "0" ()
+    (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "4")))
+    (bind 2 (read "" 1 8))
+    (return 2)))
+
+(linkage "}
+; The first non-Lisp word in a bool vector holds its bit count.
+define internal i64 @dp_bool_size(i64 %x) alwaysinline {
+")
+(native ("@dp_bool_size") i64 1 ((i64 "%x") (ptr "%p") (i64 "%h") (i64 "%kind") (i1 "%valid") (ptr "%field") (i64 "%n"))
+  (block "0" ()
+    (bind 1 (invoke "" "" "" "@dp_base" "" (i64 "" 0) (i64 "" "5")))
+    (bind 2 (read "" 1 8))
+    (bind 3 (binary and "" 2 "4611686019484352512"))
+    (bind 4 (compare icmp "eq" i64 3 "4611686018628714496"))
+    (branch 4 (1) (2)))
+  (block "access" ()
+    (bind 5 (offset "" "i64" ptr 1 (i64 "1")))
+    (bind 6 (read "" 5 8))
+    (return 6))
   (block "invalid" ()
     (do (invoke "" "" "" "@abort" ""))
     (unreachable)))

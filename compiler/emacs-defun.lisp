@@ -10,7 +10,7 @@
      byte-code-function-p interpreted-function-p module-function-p char-or-string-p
      integerp integer-or-marker-p numberp number-or-marker-p floatp threadp mutexp
      condition-variable-p car car-safe cdr cdr-safe setcar setcdr remove-pos-from-symbol)
-    (fns.c identity safe-length proper-list-p memq assq rassq hash-table-p)
+    (fns.c identity length safe-length length< length> length= proper-list-p string-bytes memq assq rassq hash-table-p)
     (buffer.c overlayp)
     (window.c windowp window-configuration-p)
     (character.c characterp)
@@ -45,6 +45,7 @@
     (dp_symbol item item) (dp_code item item) (dp_positions i64)
     (dp_first item item) (dp_rest item item)
     (dp_set_first item item item) (dp_set_rest item item item)
+    (dp_chars i64 item) (dp_bool_size i64 item) (dp_bad_length never i64 item)
     (dp_length item i64) (dp_poll i64) (dp_cycle never item)
     (dp_invalid never) (dp_bad_list never item) (dp_bad_cons never item)
     (dp_rest_marker item) (dp_quote_marker item)
@@ -89,12 +90,65 @@
       (while (< (pos p) (size p)) (push! stmts (cc-stmt p)))
       (cc-block env stmts 0 (node "") 0))))
 
+; Translate the list helpers only when their cutoff, stopping condition
+; and error arguments match the routines that the checked walker models.
+(defun dp-length-helpers ((s str) (out node)) str
+  (let* ((a (cc-find s "\nptrdiff_t\nlist_length (" 0))
+         (b (+ 2 (cc-find s "\n}" a)))
+         (c (cc-find s "\nstatic inline\nEMACS_INT length_internal (" b))
+         (d (+ 2 (cc-find s "\n}" c))))
+    (require (= (join (cc-tokens (slice s a b)) " ")
+                (join (cc-tokens "ptrdiff_t list_length (Lisp_Object list) {
+                  ptrdiff_t i = 0; FOR_EACH_TAIL (list) i++; CHECK_LIST_END (list, list); return i; }") " "))
+             "DEFUN: unsupported list_length")
+    (require (= (join (cc-tokens (slice s c d)) " ")
+                (join (cc-tokens "static inline EMACS_INT length_internal (Lisp_Object sequence, int len) {
+                  if (len < 0xffff) while (CONSP (sequence)) {
+                    if (--len <= 0) return -1; sequence = XCDR (sequence); }
+                  else FOR_EACH_TAIL (sequence) if (--len <= 0) return -1; return len; }") " "))
+             "DEFUN: unsupported length_internal")
+    (put out "(defun lp_dp_list_length ((list item)) i64 (dp_fix (lp_dp_walk 5 (dp_nil) list list list 2 0)))")
+    (cat3 (slice s 0 a) (slice s b c) (slice s d (bytes s)))))
+
+(defun dp-length-body ((fn str) (p node)) node
+  (cond
+    ((= fn "Flength")
+     (require (= (join p " ") (join (cc-tokens "EMACS_INT val;
+        if (STRINGP (sequence)) val = SCHARS (sequence);
+        else if (CONSP (sequence)) val = list_length (sequence);
+        else if (NILP (sequence)) val = 0;
+        else if (VECTORP (sequence)) val = ASIZE (sequence);
+        else if (CHAR_TABLE_P (sequence)) val = MAX_CHAR + 1;
+        else if (BOOL_VECTOR_P (sequence)) val = bool_vector_size (sequence);
+        else if (CLOSUREP (sequence) || RECORDP (sequence)) val = PVSIZE (sequence);
+        else wrong_type_argument (Qsequencep, sequence); return make_fixnum (val);") " "))
+       "DEFUN: unsupported sequence length")
+     (at (read-all "(dp_length (lp_dp_size sequence))") 0))
+    ((= fn "Fstring_bytes")
+     (require (= (join p " ") (join (cc-tokens "CHECK_STRING (string); return make_fixnum (SBYTES (string));") " "))
+              "DEFUN: unsupported string byte count")
+     (at (read-all "(lp_dp_string_bytes string)") 0))
+    (else
+     (let* ((op (cond ((= fn "Flength_less") 0) ((= fn "Flength_greater") 1) (else 2)))
+            (expected (cat4 "CHECK_FIXNUM (length); EMACS_INT len = XFIXNUM (length); "
+              (if (= op 2) "if (len < 0) return Qnil;" "")
+              "if (CONSP (sequence)) return length_internal (sequence, len"
+              (cat4 (if (= op 0) "" "+ 1") ") == "
+                (cond ((= op 0) "-1 ? Qnil : Qt;") ((= op 1) "-1 ? Qt : Qnil;") (else "1 ? Qt : Qnil;"))
+                (cat3 "else return XFIXNUM (Flength (sequence)) "
+                      (cond ((= op 0) "<") ((= op 1) ">") (else "==")) " len ? Qt : Qnil;")))))
+       (require (= (join p " ") (join (cc-tokens expected) " ")) "DEFUN: unsupported length comparison")
+       (at (read-all (cat3 "(lp_dp_compare_length sequence length " (decimal op) ")")) 0)))))
+
 ; Accept only the pinned traversal idioms. In particular, changing a
 ; comparator, the returned cell or the quit policy requires a new rule.
 (defun dp-list-body ((fn str) (p node) (env node)) node
   (let* ((mode (cond ((= fn "Fsafe_length") 0) ((= fn "Fproper_list_p") 1)
                      ((= fn "Fmemq") 2) ((= fn "Fassq") 3) ((= fn "Frassq") 4) (else -1))))
-    (if (< mode 0) (dp-body p env)
+    (if (< mode 0)
+      (if (or (= fn "Flength") (= fn "Flength_less") (= fn "Flength_greater")
+              (= fn "Flength_equal") (= fn "Fstring_bytes"))
+        (dp-length-body fn p) (dp-body p env))
       (let* ((pattern
                (cond ((= mode 0) "ptrdiff_t len = 0; FOR_EACH_TAIL_SAFE (list) len++; return make_fixnum (len);")
                      ((= mode 1) "ptrdiff_t len = 0; Lisp_Object last_tail = object; Lisp_Object tail = object;
@@ -140,8 +194,8 @@
       (push! d args) (put d "item") (push! d body) (put out (iv-text d)))
     (one (decimal end) (iv-num brace))))
 
-(defun dp-file ((s str) (row node) (out node)) str
-  (let ((parts (node "")) (cursor (node "0")))
+(defun dp-file ((src str) (row node) (out node)) str
+  (let ((s (if (= (head row) "fns.c") (dp-length-helpers src out) src)) (parts (node "")) (cursor (node "0")))
     (fold (i 1 (size row)) (k 0)
       (let ((span (dp-entry s (get row i) (pos cursor) out)))
         (put parts (slice s (pos cursor) (pos (at span 0))))
@@ -171,7 +225,14 @@
           (let ((code (dp-file s row (node ""))))
             (cond ((= file "data.c") (cat code (dp-host)))
                   ((= file "fns.c") (cat code "
-static_assert (USHRT_WIDTH == 16);
+static_assert (USHRT_WIDTH == 16 && INT_WIDTH == 32);
+static_assert (offsetof (struct Lisp_String, u.s.size) == 0);
+static_assert (offsetof (struct Lisp_Bool_Vector, size) == 8 && PVEC_BOOL_VECTOR == 12);
+EMACS_INT dp_bad_length (EMACS_INT, Lisp_Object);
+EMACS_INT dp_bad_length (EMACS_INT kind, Lisp_Object value)
+{
+  wrong_type_argument (kind == 0 ? Qsequencep : kind == 1 ? Qfixnump : Qstringp, value);
+}
 EMACS_INT dp_poll (void);
 EMACS_INT dp_poll (void) { maybe_quit (); return 0; }
 "))
@@ -213,6 +274,9 @@ AVOID lp_wrong_cons (Lisp_Object x) { wrong_type_argument (Qconsp, x); }
       (require (and (iv-arity d "defun" 4) (begins (get d 1) "lp_dp_")
                     (or (= (get d 3) "i64") (= (get d 3) "item")))
                "DEFUN: invalid definition")
+      (when (= (get d 1) "lp_dp_list_length")
+        (require (and (= (get d 3) "i64") (= (iv-text (at d 2)) "((list item))"))
+                 "DEFUN: invalid list_length ABI"))
       (let ((exported (begins (get d 1) "lp_dp_export_")))
         (when exported
           (require (and (begins (get d 1) "lp_dp_export_f") (= (get d 3) "item")
@@ -226,4 +290,9 @@ AVOID lp_wrong_cons (Lisp_Object x) { wrong_type_argument (Qconsp, x); }
       (ml-tail-count (at d 4) (get d 1) true) (progn0)))
     (each (nm-check-module src "defun") (lambda ((d node)) unit
       (ml-function d)
+      (when (= (get d 1) "lp_dp_list_length")
+        (print "define i64 @list_length(i64 %list) {
+%result = call i64 @ml_lp_dp_list_length(i64 %list)
+ret i64 %result
+}"))
       (when (begins (get d 1) "lp_dp_export_") (dp-export d))))))

@@ -19,6 +19,7 @@ exports = re.findall(r"^\(defun lp_dp_export_f(\w+) ", (gen / "primitives.lisp")
 expected = {"_F" + name for name in exports}
 if not expected or len(exports) != len(expected):
     raise SystemExit("Missing or duplicate Lispect primitive definitions")
+expected.add("_list_length")
 obj = src / "lispect-primitives.o"
 if obj.read_bytes() != (gen / "primitives.o").read_bytes():
     raise SystemExit("Wrong primitive object in Emacs build")

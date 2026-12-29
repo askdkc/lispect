@@ -12,8 +12,9 @@
     characterp processp obarrayp treesit-parser-p treesit-node-p treesit-compiled-query-p))
 (defconst lp-all (append lp-predicates
                         '(eq identity car car-safe cdr cdr-safe setcar setcdr remove-pos-from-symbol
-                          safe-length proper-list-p memq assq rassq)))
-(cl-assert (= 58 (length (delete-dups (copy-sequence lp-all)))))
+                          safe-length proper-list-p memq assq rassq
+                          length length< length> length= string-bytes)))
+(cl-assert (= 63 (length (delete-dups (copy-sequence lp-all)))))
 (dolist (name lp-all)
   (let ((subr (symbol-function name)))
     (cl-assert (subrp subr))
@@ -99,4 +100,30 @@
     (dolist (fn '(assq rassq))
       (cl-assert (eq (lp-direct fn key list) (and enabled entry)))
       (cl-assert (eq (lp-direct fn position list) entry)))))
-(princ "\n58 primitive registrations, dynamic calls, errors and mutations passed\n")
+;; Compare subr results without byte-compiler open coding. Include int
+;; truncation boundaries in length_internal and non-fixnum error precedence.
+(defun lp-length-result (fn &rest args)
+  (condition-case err
+      (apply #'lp-direct fn args)
+    (wrong-type-argument (list 'wrong-type-argument (cadr err)))
+    (circular-list 'circular-list)))
+(dolist (seq (list nil '(a) '(a b c) '(a b . tail) [nil t] (record 'lp 1 2 3)
+                   (make-bool-vector 129 t) (make-char-table 'lp-size)
+                   (lambda (x) x) (byte-compile (lambda (x) x))
+                   "" "a\0b" (unibyte-string 255 0 1) "日本語🙂"
+                   1 'not-a-sequence))
+  (prin1 (list (lp-length-result 'length seq) (lp-length-result 'string-bytes seq)))
+  (dolist (n (list -1 0 1 2 3 4 5 129 4194304 2147483647 2147483648 4294967297
+                   most-negative-fixnum most-positive-fixnum (1+ most-positive-fixnum) nil 1.5))
+    (dolist (op '(length< length> length=))
+      (prin1 (lp-length-result op seq n)))))
+(let ((circle (list 'a 'b 'c)))
+  (setcdr (last circle) circle)
+  (unwind-protect
+      (progn
+        (cl-assert (eq (lp-length-result 'length circle) 'circular-list))
+        (dolist (n '(65533 65534 65535 65536 65537))
+          (dolist (op '(length< length> length=))
+            (prin1 (lp-length-result op circle n)))))
+    (setcdr (nthcdr 2 circle) nil)))
+(princ "\n63 primitive registrations, dynamic calls, errors and mutations passed\n")

@@ -184,7 +184,13 @@ tools/lispect emacs rebuild-units target/emacs31/units target/recompiled 6
 ディレクトリを指定します。生成するのは本体のオブジェクト群です。アプリ全体の構築には
 上記の `cross all` を使ってください。
 
-### リスト走査の移植
+### シーケンスの長さとリスト走査の移植
+
+`length`、`length<`、`length>`、`length=`、`string-bytes` と内部関数
+`list_length` を Lispect で処理します。文字列の文字数とバイト数を区別し、
+真偽値ベクターはビット数を返します。リストの長さ比較は元の `length_internal` と同様に
+比較の上限を符号付き 32 ビットに変換し、65,535 未満なら循環検出を省略します。
+通常の `length` は循環リストや非リストの末尾でエラーを通知します。
 
 `fns.c` の `safe-length`、`proper-list-p`、`memq`、`assq`、`rassq` は
 [型付きの Lispect](../emacs/primitives.lisp) で走査します。変換時に元のループと比較式を

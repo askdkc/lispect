@@ -94,7 +94,7 @@ pairs. Changing the guard or loop body disables the optimization.
 The host still provides list and vector conversion, symbol constants,
 the dynamic binding depth, Lisp calls and unwind machinery in this ABI.
 
-The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 58
+The [DEFUN frontend](../../../compiler/emacs-defun.lisp) parses 63
 selected subrs in eight translation units. It retains the declarations,
 registration records and help text, and replaces their C bodies with
 prototypes. The compiler writes the translated functions to
@@ -104,7 +104,15 @@ closed set of operations and emits a separate LLVM module. The link
 uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
 that the host objects import those definitions and the app exports them.
 
-Five list subrs share a typed traversal. The frontend matches the
+The compiler also translates the internal `list_length` entry point.
+It checks the helper bodies in `fns.c` and preserves the signed 32-bit
+limit used by `length_internal` on Darwin. The three comparisons stop
+at the requested bound, skipping cycle detection below 65,535.
+`length` counts characters in strings and bits in bool vectors.
+`string-bytes` uses the byte count, falling back to the character count
+for unibyte strings. The host signals sequence, fixnum and string errors.
+
+Six list subrs share a typed traversal. The frontend matches the
 iteration, comparison and return expressions in `fns.c`. It rejects
 changes to those patterns. Lispect lowers tail calls to parallel
 parameter updates and a loop. The traversal preserves the checkpoint

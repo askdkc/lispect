@@ -28,6 +28,38 @@ extern V Feq(V,V), Fsymbolp(V), Fremove_pos_from_symbol(V), Fcharacterp(V,V);
 extern V Fbyte_code_function_p(V), Finterpreted_function_p(V), Fintegerp(V);
 extern V Fvectorp(V), Fmultibyte_string_p(V);
 extern V Fsafe_length(V), Fproper_list_p(V), Fmemq(V,V), Fassq(V,V), Frassq(V,V);
+extern V Flength(V), Fstring_bytes(V), list_length(V);
+extern V Flength_less(V,V), Flength_greater(V,V), Flength_equal(V,V);
+static V fix(V value) { return (value << 2) | 2; }
+_Noreturn V dp_bad_length(V kind, V arg) {
+  assert(arg == T && kind <= 2);
+  longjmp(error_exit, 4 + kind);
+}
+static void check_sizes(void) {
+  V str[2] = {4, UINT64_MAX}, s = (V)str | 4;
+  V vec[2] = {1, 73}, v = (V)vec | 5;
+  assert(Flength(0) == fix(0) && list_length(0) == 0);
+  assert(Flength(s) == fix(4) && Fstring_bytes(s) == fix(4));
+  str[1] = 10;
+  assert(Flength(s) == fix(4) && Fstring_bytes(s) == fix(10));
+  assert(Flength(v) == fix(1));
+  vec[0] = ((V)1 << 62) | (12 << 24);
+  assert(Flength(v) == fix(73));
+  vec[0] = ((V)1 << 62) | (32 << 24);
+  assert(Flength(v) == fix(4194304));
+  vec[0] = ((V)1 << 62) | (34 << 24) | 1;
+  assert(Flength(v) == fix(1));
+  assert(Flength_less(v, fix(2)) == T && Flength_greater(v, fix(0)) == T);
+  assert(!Flength_equal(T, fix(-1)));
+  for (int i = 0; i < 3; i++) {
+    int err = setjmp(error_exit);
+    if (!err) {
+      if (!i) Flength(T); else if (i == 1) Flength_less(0, T); else Fstring_bytes(T);
+      assert(0);
+    }
+    assert(err == 4+i);
+  }
+}
 static void check_walk(void) {
   enum { N = 262144 };
   V (*cells)[2] = calloc(N, sizeof *cells);
@@ -42,6 +74,14 @@ static void check_walk(void) {
   assert(Fproper_list_p(list) == 4*N + 2 && polls == 4);
   polls = 0;
   assert(!Fmemq(T, list) && polls == 18);
+  polls = 0;
+  assert(Flength(list) == fix(N) && list_length(list) == N && polls == 36);
+  polls = 0;
+  assert(!Flength_less(list, fix(65534)) && polls == 0);
+  assert(!Flength_less(list, fix(65535)) && polls == 15);
+  assert(Flength_equal(list, fix(N)) == T);
+  assert(Flength_greater(list, fix(N - 1)) == T);
+  assert(!Flength_greater(list, fix(N)));
   V pair[2] = {T, 2}, entry = (V)pair | 3;
   cells[0][0] = entry;
   assert(Fmemq(entry, list) == ((V)cells[0] | 3));
@@ -57,6 +97,7 @@ static void check_walk(void) {
   free(cells);
 }
 int main(void) {
+  check_sizes();
   check_walk();
   V pair[4] = {99, T, 0, 101}, cell = (V)(pair+1) | 3;
   assert(Fcar(cell) == T && Fcdr(cell) == 0);

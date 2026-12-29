@@ -4,6 +4,10 @@ import sys
 
 good = "(defun lp_dp_export_fprobe ((arg item)) item (dp_first arg))"
 cases = [
+    "(defun lp_dp_list_length ((list i64)) i64 list)",
+    "(defun lp_dp_list_length ((list item)) item list)",
+    good.replace("dp_first arg", "dp_bool_size 5"),
+    good.replace("dp_first arg", "dp_chars 4"),
     good.replace("dp_first arg", "dp_first (lp_dp_export_fprobe arg)"),
     good.replace("dp_first arg", "dp_length arg"),
     good.replace("dp_first arg", "dp_first 3"),

@@ -159,6 +159,16 @@ def audit(kit, work, reference=None):
         body = dispatch.split("define internal i64 @ml_lp_dp_walk(", 1)[1].split("\n}", 1)[0]
         assert "call i64 @ml_lp_dp_walk(" not in body and body.count("br label %again") == 3
         print("Five Lispect list primitives linked with constant-stack traversal")
+        if "lp_dp_list_length" in (kit / "primitives.lisp").read_text():
+            sizes = {"_list_length", "_Flength", "_Flength_less", "_Flength_equal",
+                     "_Flength_greater", "_Fstring_bytes"}
+            assert sizes <= symbols("-gU", "lispect-primitives.o")
+            assert sizes <= symbols("-u", "fns.o")
+            for op in ("short_count", "long_count"):
+                fn = f"@ml_lp_dp_{op}("
+                loop = dispatch.split("define internal i64 " + fn, 1)[1].split("\n}", 1)[0]
+                assert "call i64 " + fn not in loop and loop.count("br label %again") >= 2
+            print("Lispect sequence lengths, bounded comparisons and string bytes linked")
     verify_guards(dispatch)
     ordinary, command = dispatch.split("define internal { ptr, i64 } @lp_try_command(", 1)
     assert ordinary.count("call void @__lispect_span(ptr %frame,") == 4
