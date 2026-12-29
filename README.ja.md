@@ -130,8 +130,10 @@ target/squares-el
 `make cl-image` でビルドし、`target/arm64/lispect-cl tests/cl-image/start.cl` で動作を確認できます。
 [SBCL の一部を移植](docs/sbcl-port.md)し、世代別 GC と実行中の ARM64 コンパイルに対応しました。
 `eval` で受け取った式や、一部の制御構文の本体は実行時にコンパイルします。未対応の機能はエラーになります。
+macOS ARM64 では、`lispect-cl` が指定リビジョンの **ANSI Common Lisp テスト全 21,951 件に合格**しました。
+テストスイートのリビジョンと実行したテストの確認方法は、[検証記録](docs/ansi-compat-checkpoint.md#2026-12-28-045351-jst--verified-2195121951)を参照してください。
 `make sbcl-program` で、対応するプログラムを ARM64 実行ファイルに変換できます。
-[ANSI 試験の合否と実行時間の比較](bench/sbcl/README.md)に未対応の範囲と計測条件を記載しました。
+SBCL との実行時間の比較は、[ベンチマーク結果](bench/sbcl/README.md)を参照してください。
 
 Emacs 31.1.90 の特定の Apple シリコン版では、[実験的な ELN バックエンド](docs/emacs-native.md)で
 Emacs 内部の値を直接扱えます。[macOS 版 Emacs での測定](bench/emacs/native/README.md)では、
