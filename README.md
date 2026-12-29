@@ -2,10 +2,12 @@
 
 English · [日本語](README.ja.md)
 
-Lispect is a statically typed Lisp compiler. When an AI coding agent fixes a bug, it can **write the rule behind the fix into the code**.
+Lispect is a **statically typed Lisp designed for formal verification in the age of AI coding**.
+As AI agents rewrite code, it becomes harder for reviewers to check by hand that every change preserves the design intent.
+With Lispect, you can write specifications alongside your code and prove at build time that the updated program still satisfies them.
+The compiler checks ownership and borrowing for memory safety and produces fast native binaries.
 
-For example, a function that limits percentages to 0–100 must [leave every value in that range unchanged](GUIDE.md#make-a-regression-fail-the-build).
-The next agent may never see the original conversation. If its changes break the rule, Lispect stops the verified build.
+[Design philosophy](GUIDE.md#design-philosophy) · [How verification works](GUIDE.md#how-lispect-works) · [Benchmarks](GUIDE.md#benchmarks)
 
 ## Install · macOS (Apple silicon) / Linux (x86_64)
 
