@@ -30,6 +30,11 @@ source = """;;; -*- lexical-binding: t; -*-
                  (list (+ n (point)))) text-mode)
   arg)
 (defun lp-constants () (list -3.75 -2.5e-10 1.2e+27 '(a . b) [nil t (1 . 2) [3 4]]))
+(defmacro lp-define-rest ()
+  (let ((x (make-symbol "arg")) (more (make-symbol "arg")) (y (make-symbol "arg")))
+    `(defun lp-rest (,x &rest ,more)
+       (lambda (,y) (list ,x ,more ,y '(&optional 7bit | ^ $2))))))
+(lp-define-rest)
 (defun lp-wide (a b c d e f g h)
   (lambda (i &optional j) (list a b c d e f g h i j)))
 (defun lp-shared (x)
@@ -66,6 +71,7 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
     (garbage-collect)
     (let ((current-prefix-arg 17) (command-history nil))
       (prin1 (list result cleaned (funcall nested) (lp-constants)
+                   (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
                    (lp-computed 2) lp-invocations
                    (command-modes 'lp-computed)
                    (call-interactively 'lp-computed t)
@@ -81,7 +87,7 @@ with tempfile.TemporaryDirectory() as tmp:
     rows = [s.split("\t", 6) for s in (work / "sites.tsv").read_text().splitlines()]
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
-        'lp-computed', 'lp-constants', 'lp-wide', 'lp-shared']
+        'lp-computed', 'lp-constants', 'lp-rest', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -93,7 +99,7 @@ with tempfile.TemporaryDirectory() as tmp:
     load = """(defvar lp-invocations 0) (let ((lispect--loading (list 1)))
       (load (expand-file-name "converted.eln") nil t t)
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-rest lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym fn)))))

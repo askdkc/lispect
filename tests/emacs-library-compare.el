@@ -79,3 +79,18 @@
 (let ((out (map-merge-with 'alist (lambda (a b) (garbage-collect) (+ a b))
                            '((a . 1) (b . 2)) '((a . 3) (c . 5)) '((b . 11)))))
   (prin1 (mapcar (lambda (key) (map-elt out key)) '(a b c))) (terpri))
+
+;; Exercise a generated keyword constructor through its public definition,
+;; including default values, repeated keys, and invalid arguments.
+(require 'ses)
+(when (fboundp 'lispect--fn)
+  (cl-assert (subr-native-elisp-p (symbol-function 'make-ses--locprn))))
+(prin1 (list (func-arity 'make-ses--locprn)
+             (help-function-arglist 'make-ses--locprn t)
+             (documentation 'make-ses--locprn t)))
+(terpri)
+(dolist (args '(nil (:number 7 :def example) (:number 4 :number 5)
+                (:unknown 33) (:number) (:unknown t :allow-other-keys t)))
+  (prin1 (condition-case err (apply #'make-ses--locprn args)
+           (error (list (car err) (error-message-string err)))))
+  (terpri))

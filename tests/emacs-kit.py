@@ -24,18 +24,22 @@ def audit_libraries(build, contents, sources):
         assert name in sources and name not in preloaded
         assert units.setdefault(unit, name) == name
         edits.setdefault(name, []).append((int(start), int(size), symbol, unit, slot))
-    assert len(units) == len(edits) and len(units) >= 900
+    assert len(edits) >= 900
     native, = (contents / 'Frameworks/native-lisp').glob('*/lispect')
     assert {f.name for f in native.glob('*.eln')} == {f'lib-{n}.eln' for n in units}
     templates = bytearray()
+    next_unit = 0
     for name in sorted(sources):
         data = bytearray((build / 'lisp' / (name + 'c')).read_bytes())
         optimized = set(re.findall(
             rb"\[function-put ([^ ]+) [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])",
             data))
         end = 0
-        for index, (start, size, symbol, unit, slot) in enumerate(edits.get(name, [])):
-            assert int(slot) == index and start >= end
+        rows = edits.get(name, [])
+        for index, (start, size, symbol, unit, slot) in enumerate(rows):
+            chunk, position = divmod(index, 100)
+            assert (int(unit), int(slot)) == (next_unit + chunk, position)
+            assert start >= end
             end = start + size
             assert data[start:end].startswith(f"\n(defalias '{symbol} #[".encode())
             stub = f"\n(defalias '{symbol} (lispect--fn {unit} {slot}))".encode()
@@ -45,7 +49,9 @@ def audit_libraries(build, contents, sources):
                 templates.extend(f"{owner} ({unit} {slot} ".encode() +
                                  data[start:end].strip()[1:] + b"\n")
             data[start:end] = stub.ljust(size)
+        next_unit += (len(rows) + 99) // 100
         assert data == (contents / 'Resources/lisp' / (name + 'c')).read_bytes(), name
+    assert next_unit == len(units)
     assert templates and templates == (native / 'inline.dat').read_bytes()
 
 

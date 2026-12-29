@@ -6,7 +6,7 @@
   (let ((args (aref fn 0)) (body (aref fn 1)) (env (aref fn 2))
         (lispect--specials nil)
         (lispect--inline-getters t)
-        (signature (lispect-signature fn)) command
+        (signature (lispect-signature fn)) command normalized
         (doc (and (> (length fn) 4) (aref fn 4))))
     ;; Capturing native functions use this Emacs function for partial
     ;; application. Compiling it in terms of itself would recurse.
@@ -16,10 +16,12 @@
                (or (not (nth 1 signature))
                    (setq command (lispect-command-form
                                   signature (append (interactive-form fn) (command-modes fn)) env)))
-               (lispect-arguments-p args env)
                (or (null doc) (and (stringp doc) (lispect-literal-p doc)))
                body (proper-list-p body)
-               (setq body (lispect-normalize-body body args env))
+               (proper-list-p args)
+               (setq normalized (lispect-normalize-function args body env))
+               (lispect-arguments-p (car normalized) env)
+               (setq body (cdr normalized))
                (not (and (stringp (car body)) (cdr body)))
                (seq-every-p (lambda (x) (lispect-expr-p x env)) body))
       (let ((source (symbol-file name 'defun)))
@@ -30,7 +32,7 @@
           (when command (push command body))
           (setq body (lispect-with-specials body))
           (list name (file-relative-name source (car load-path)) signature
-                (cons 'defun (cons name (cons args (if doc (cons doc body) body))))))))))
+                (cons 'defun (cons name (cons (car normalized) (if doc (cons doc body) body))))))))))
 
 (defun lispect-preload-docs (dir defs)
   ;; Some mode macros add help only during byte compilation. Use that

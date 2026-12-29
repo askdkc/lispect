@@ -37,3 +37,17 @@
   (cl-assert (not (lispect-expr-p (car (lispect-normalize-body
                                         `((let ((,a 1)) ',a)) nil nil)) nil))))
 (princ "Macro temporary identity, parallel binding and quoted symbol checks passed\n")
+
+;; Reused spelling is not identity. Nested lambdas must not capture the
+;; other argument, and quoted uninterned symbols cannot be serialized.
+(let* ((x (make-symbol "arg")) (y (make-symbol "arg")) (z (make-symbol "arg"))
+       (fn (lispect-normalize-function
+            (list x '&rest y) `((function (lambda (,z) (list ,x ,y ,z arg)))) nil))
+       (restored (read (prin1-to-string fn)))
+       (closure (eval (cons 'lambda restored) '((arg . external)))))
+  (cl-assert (not (eq (caar fn) (nth 2 (car fn)))))
+  (cl-assert (equal (funcall (funcall closure 1 2 3) 4) '(1 (2 3) 4 external)))
+  (cl-assert (not (lispect-expr-p `(quote ,x) nil)))
+  (cl-assert (not (lispect-expr-p `(quote (foo ,x)) nil)))
+  (cl-assert (lispect-expr-p '(quote (&optional 7bit | ^ $2)) nil))
+  (cl-assert (not (lispect-quoted-symbol-p (intern "1")))))

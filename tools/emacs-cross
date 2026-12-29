@@ -1,8 +1,13 @@
 #!/bin/bash
 # Build from a trusted, unmodified Emacs checkout. Keep generated ELNs separate.
 set -euo pipefail
+if [[ ${1:-} == install ]]; then
+  shift
+  exec python3 "$(dirname "$0")/emacs-source.py" "$@"
+fi
 usage() {
   echo "usage: tools/emacs-cross {prepare|core|all|eln} EMACS_SOURCE WORK [JOBS]" >&2
+  echo "       tools/emacs-cross install EMACS_SOURCE WORK DEST.app [JOBS]" >&2
   exit 2
 }
 [[ $# -ge 3 && $# -le 4 ]] || usage

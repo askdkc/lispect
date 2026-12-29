@@ -420,6 +420,9 @@ def libraries(build, contents, native, jobs, env):
     output.mkdir()
     tasks, changes, manifest = [], [], []
     templates = bytearray()
+    # Bound the size of top_level_run and its relocation pool. A large
+    # library may span multiple ELNs, each registered at its own first use.
+    limit = 100
     for name, records in sorted(grouped.items()):
         target = contents / "Resources/lisp" / (name + "c")
         original = target.read_bytes()
@@ -428,14 +431,15 @@ def libraries(build, contents, native, jobs, env):
             rb"\[function-put ([^ ]+) [^]\n]*put byte-optimizer byte-compile-inline-expand(?= |\])",
             original))
         last = 0
-        forms = []
+        accepted = []
         for record in sorted(records):
             start, size, _, sym, signature, _ = record
             if start < last:
                 raise ValueError(f"overlapping definition for {name} {sym} at {start}")
             form = verified_site(data, name, record)
             last = start + size
-            number, slot = len(tasks), len(forms)
+            chunk, slot = divmod(len(accepted), limit)
+            number = len(tasks) + chunk
             stub = f"\n(defalias '{sym} (lispect--fn {number} {slot}))".encode()
             if len(stub) > size:
                 continue
@@ -443,11 +447,12 @@ def libraries(build, contents, native, jobs, env):
                 # Preserve the byte optimizer's input as inert data. The
                 # runtime definition in the library is the native slot.
                 templates.extend(inline_record(name, number, slot, original[start:last]))
-            forms.append(form)
+            accepted.append(form)
             # Emacs stores absolute offsets into .elc for lazy doc strings.
             data[start:last] = stub.ljust(size)
             manifest.append(f"{name}\t{sym}\t{number}\t{slot}\t{start}\t{size}\t{signature}\n")
-        if forms:
+        for start in range(0, len(accepted), limit):
+            forms = accepted[start:start+limit]
             source = sources / f"lib-{len(tasks)}.el"
             source.write_text(";;; -*- lexical-binding: t; -*-\n" + "\n".join(forms) + "\n")
             deps = sources
@@ -457,6 +462,7 @@ def libraries(build, contents, native, jobs, env):
                 private.write_text("\n".join(helpers) + "\n")
                 deps = "--inline=" + str(private)
             tasks.append((source, output / source.with_suffix(".eln").name, deps))
+        if accepted:
             changes.append((target, data))
 
     def compile_batch(index):
@@ -477,7 +483,7 @@ def libraries(build, contents, native, jobs, env):
     for target, data in changes:
         target.write_bytes(data)
     (build / "libraries.tsv").write_text("".join(manifest))
-    print(f"Compiled {len(manifest)} definitions in {len(tasks)} on-demand libraries", flush=True)
+    print(f"Compiled {len(manifest)} definitions in {len(tasks)} native units for {len(changes)} on-demand libraries", flush=True)
 
 
 def dump(kit, dest, jobs):

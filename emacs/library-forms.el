@@ -53,9 +53,10 @@
          (eq (car-safe (cadr x)) 'lambda) (proper-list-p (cadr x)))
     ;; After cconv a plain lambda has no free variables. Before cconv
     ;; (in the bootstrap dump), keep the surrounding lexical environment.
-    (let* ((fn (cadr x)) (args (cadr fn))
-           (body (mapcar (lambda (e) (lispect--normalize e (unless lispect--converted bindings)))
-                         (cddr fn))))
+    (let* ((fn (cadr x))
+           (normalized (lispect--normalize-function (cadr fn) (cddr fn)
+                                                    (unless lispect--converted bindings)))
+           (args (car normalized)) (body (cdr normalized)))
       (if lispect--converted
           (cons 'internal-make-closure (cons args (cons nil (cons nil body))))
         (list 'function (cons 'lambda (cons args body))))))
@@ -64,10 +65,9 @@
          (>= (length x) 5) (proper-list-p (nth 2 x)))
     ;; The capture expressions belong to the parent, the body gets
     ;; its own indexed environment. Never substitute across that edge.
-    (append (list (car x) (cadr x)
-                  (mapcar (lambda (e) (lispect--normalize e bindings)) (nth 2 x))
-                  (nth 3 x))
-            (mapcar (lambda (e) (lispect--normalize e nil)) (nthcdr 4 x))))
+    (let* ((captures (mapcar (lambda (e) (lispect--normalize e bindings)) (nth 2 x)))
+           (normalized (lispect--normalize-function (cadr x) (nthcdr 4 x) nil)))
+      (append (list (car x) (car normalized) captures (nth 3 x)) (cdr normalized))))
    ((eq (car x) 'cond)
     (cons 'cond (mapcar (lambda (clause)
                           (if (proper-list-p clause)
@@ -96,11 +96,29 @@
                           (mapcar (lambda (e) (lispect--normalize e inner)) (cddr x))))))
    (t (mapcar (lambda (e) (lispect--normalize e bindings)) x))))
 
-(defun lispect-normalize-body (body args env)
+(defun lispect--normalize-function (args body bindings)
+  ;; cl-defun and generated constructors often use an uninterned &rest
+  ;; argument. Keep the original symbol for lookup, never its printed name.
+  (unless (proper-list-p args) (throw 'lispect--collision nil))
+  (let (params)
+    (dolist (arg args)
+      (when (and (symbolp arg) (not (memq arg lispect--reserved))
+                 (string-prefix-p "lispect--generated-" (symbol-name arg)))
+        (throw 'lispect--collision nil))
+      (when (and (symbolp arg) (not (eq arg (intern-soft (symbol-name arg)))))
+        (push (lispect--rename-local arg) bindings))
+      (push (or (cdr (assq arg bindings)) arg) params))
+    (cons (nreverse params)
+          (mapcar (lambda (x) (lispect--normalize x bindings)) body))))
+
+(defun lispect-normalize-function (args body env)
   (let ((lispect--local-id 0) (lispect--reserved (append args env)))
     (or (catch 'lispect--collision
-          (mapcar (lambda (x) (lispect--normalize x nil)) body))
-        body)))
+          (lispect--normalize-function args body nil))
+        (cons args body))))
+
+(defun lispect-normalize-body (body args env)
+  (cdr (lispect-normalize-function args body env)))
 
 (defun lispect-local-p (s env)
   (when (and (lispect-name-p s) (not (memq s '(nil t))))
@@ -113,11 +131,24 @@
       (cons (list 'declare (cons 'lispect-special (reverse lispect--specials))) body)
     body))
 
-(defun lispect-literal-p (x &optional parents)
+(defun lispect-quoted-symbol-p (s)
+  ;; Quoted data also includes lambda-list markers, punctuation and
+  ;; digit-prefixed symbols. Require an unescaped, reversible token.
+  (and (symbolp s) (eq s (intern-soft (symbol-name s)))
+       (string-match-p "\\`[a-zA-Z0-9_+*/<>=~%:.&|!@$?^-]+\\'" (symbol-name s))
+       (equal (symbol-name s) (prin1-to-string s))
+       (not (equal (symbol-name s) "."))
+       (condition-case nil
+           (let* ((token (symbol-name s)) (parsed (read-from-string token)))
+             (and (eq (car parsed) s) (= (cdr parsed) (length token))))
+         (error nil))))
+
+(defun lispect-literal-p (x &optional parents quoted)
   ;; Vectors and dotted pairs are read into the ELN relocation pool.
   ;; Cyclic objects and objects with opaque printer syntax stay in Emacs.
   (or (fixnump x) (and (floatp x) (= x x))
       (lispect-name-p x) (keywordp x)
+      (and (or parents quoted) (lispect-quoted-symbol-p x))
       (and (stringp x) (equal-including-properties x (substring-no-properties x))
            (or (multibyte-string-p x) (string-match-p "\\`[[:ascii:]]*\\'" x)))
       (and (or (vectorp x) (consp x)) (not (memq x parents))
@@ -185,7 +216,7 @@
              (let ((lispect--closed-count (length captures)))
                (seq-every-p check (nthcdr 4 x))))))
      ((memq (car x) '(quote function))
-      (and (= 2 (length x)) (lispect-literal-p (cadr x))
+      (and (= 2 (length x)) (lispect-literal-p (cadr x) nil t)
            (or (eq (car x) 'quote) (symbolp (cadr x)))))
      ((memq (car x) '(let let*))
       (and (proper-list-p (cadr x))
