@@ -4,6 +4,11 @@ on:
   push:
     branches: [ci/windows-self-host]
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      package:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -80,3 +85,14 @@ jobs:
           Test-Guest @('eval', '(+ 20 22)') '42'
           Test-Guest @('verify', 'verified.lisp') 'verified 10 obligations'
           Test-Guest @('run', 'windows-process.lisp') 'process ok'
+
+      - name: Package and smoke-test the extracted compiler
+        if: inputs.package
+        run: python tools/package-hosted.py
+      - uses: actions/upload-artifact@v7
+        if: inputs.package
+        with:
+          name: binary-windows-x86_64
+          path: target/dist/*
+          if-no-files-found: error
+          retention-days: 7
