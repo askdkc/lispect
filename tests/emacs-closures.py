@@ -120,6 +120,17 @@ source = """;;; -*- lexical-binding: t; -*-
         (lambda (y) (interactive (list (point))) (1+ y))))
 (defun lp-grid! (item@cell)
   (let ((.count 2)) (list .count item@cell 5x5-test-value 2C-test-value 1.25e-3)))
+(defvar lp-\\#$ 9)
+(defun lp-reuse (v)
+  (let* ((12-hours v) (L₁ (1+ v)) (a′₂ (+ L₁ v))
+         (\\;-pos 3) (lp-\\#$ 4) (saved nil))
+    (setq lp-\\#$ (1+ lp-\\#$))
+    (condition-case nil (error "one") (error (setq saved (lambda () a′₂))))
+    (condition-case nil (error "two") (error (setq \\;-pos (1+ \\;-pos))))
+    (garbage-collect)
+    (list 12-hours L₁ (funcall saved) \\;-pos (symbol-value 'lp-\\#$)
+          (cond ((zerop v) (funcall (lambda () (+ 1 L₁))))
+                (t (funcall (lambda () (+ 2 a′₂))))))))
 (defun lp-ten (a b c d e f g h i &optional j)
   (setq lp-invocations (1+ lp-invocations))
   (list a b c d e f g h i j))
@@ -179,6 +190,7 @@ exercise = """(let* ((a (lp-factory 12)) (b (lp-factory 71))
                    (lp-trap nil) (boundp 'lp-local)
                    (lp-scoped 13) (lp-tagged 'outer) (lp-escaped (list nil)) (string-to-list (lp-bytes)) (multibyte-string-p (lp-bytes))
                    (funcall (lp-rest 5 6 7) 8) (funcall (lp-rest 9) 10)
+                   (lp-reuse 0) (lp-reuse 7) (symbol-value 'lp-\\#$)
                    (func-arity 'lp-ten) (func-arity (symbol-function 'lp-ten))
                    (lp-ten 1 2 3 4 5 6 7 8 9)
                    (apply #'lp-ten (number-sequence 1 10))
@@ -204,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert [r[1] for r in rows] == [
         'lp-factory', 'lp-shadow', 'lp-clean', 'lp-add', 'lp-same', 'lp-plain',
         'lp-computed', 'lp-constants', 'lp-define-rest', 'lp-rest', 'lp-tag-body', 'lp-tagged', r'\(setf\ lp-item\)', 'lp-escaped', 'lp-bytes', 'lp-scoped',
-        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-ten', 'lp-wide', 'lp-shared']
+        'lp-mixed', 'lp-init', 'lp-trap-form', 'lp-trap', 'lp-clauses', 'lp-commands', 'lp-validate', 'lp-documented', 'lp-prompts', 'lp-grid!', 'lp-reuse', 'lp-ten', 'lp-wide', 'lp-shared']
     forms = work / "converted.el"
     forms.write_text(";;; -*- lexical-binding: t; -*-\n" + "".join(r[-1] + "\n" for r in rows))
     assert "internal-get-closed-var" in forms.read_text() and ":fun-body" in forms.read_text()
@@ -215,11 +227,11 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run(compile_cmd, cwd=tmp, env=env, check=True)
     expected = subprocess.check_output([*cmd, "-l", original.with_suffix('.elc'), "--eval",
                                         exercise], env=env, cwd=tmp)
-    load = """(defvar lp-invocations 0) (let ((lispect--loading (list 1)))
+    load = """(defvar lp-\\#$ 9) (defvar lp-invocations 0) (let ((lispect--loading (list 1)))
       (load (expand-file-name "converted.eln") nil t t)
       (when (fboundp 'lp-define-rest) (error "Macro installed before defalias"))
       (let ((functions (reverse (cdr lispect--loading))))
-        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-ten lp-wide lp-shared))
+        (dolist (sym '(lp-factory lp-shadow lp-clean lp-add lp-same lp-plain lp-computed lp-constants lp-define-rest lp-rest lp-tag-body lp-tagged \\(setf\\ lp-item\\) lp-escaped lp-bytes lp-scoped lp-mixed lp-init lp-trap-form lp-trap lp-clauses lp-commands lp-validate lp-documented lp-prompts lp-grid! lp-reuse lp-ten lp-wide lp-shared))
           (let ((fn (pop functions)))
             (unless (subr-native-elisp-p fn) (error "Expected native code"))
             (defalias sym (if (memq sym '(lp-define-rest lp-tag-body lp-trap-form)) (cons 'macro fn) fn))))))
@@ -263,6 +275,16 @@ with tempfile.TemporaryDirectory() as tmp:
     forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun bad () -1example)\n")
     result = subprocess.run(compile_cmd, cwd=tmp, env=env, capture_output=True)
     assert result.returncode > 0 and b"numeric-literal" in result.stderr, result
+    # A long sequence can reclaim discarded values. A parallel let must
+    # keep every initializer live and still respect the 32 KiB frame cap.
+    check = [compiler, "check-library", forms]
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun many (n) "
+                     + "(setq n (1+ n)) " * 4200 + "n)\n")
+    subprocess.run(check, cwd=tmp, env=env, check=True)
+    forms.write_text(";;; -*- lexical-binding: t; -*-\n(defun live () (let ("
+                     + " ".join(f"(v{i} 0)" for i in range(4096)) + ") v0))\n")
+    result = subprocess.run(check, cwd=tmp, env=env, capture_output=True)
+    assert result.returncode > 0 and b"frame-size" in result.stdout, result
     # Lispect limits the capture vector to 128 entries.
     too_many = " ".join(["x"] * 129)
     forms.write_text(f";;; -*- lexical-binding: t; -*-\n"

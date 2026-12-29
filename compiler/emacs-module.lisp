@@ -136,8 +136,10 @@
          (/= b 96) (/= b 44) (/= b 58) (/= s "nil") (/= s "t") (/= s ".")
          (not (integer? s)) (not (repl-contains s "\\")))))
 (defun em-escaped-name ((f node) (x node)) bool
-  (let ((s (tag x)) (b (peek (tag x) 0)))
-    (and (en-mode f) (en-captured-mode) (not (group? x)) (repl-contains s "\\")
+  (and (not (group? x)) (em-escaped-symbol f (tag x))))
+(defun em-escaped-symbol ((f node) (s str)) bool
+  (let ((b (peek s 0)))
+    (and (en-mode f) (en-captured-mode) (repl-contains s "\\")
          (or (= b 92) (and (>= b 65) (<= b 90)) (and (>= b 97) (<= b 122))))))
 (defun em-bind ((f node) (env node) (s str) (value str)) unit
   (if (or (not (em-name? s)) (begins s "&")) (progn (em-reject f "binding") (progn0))
@@ -145,7 +147,12 @@
       (em-entry (at f 3) s) (em-ref f s)
       (push! env (one s (node (if (found (at f 6)) (em-two f "cons" value "NIL") (em-save f value))))))))
 (defun em-seq ((f node) (env node) (x node) (start i64)) str
-  (fold (i start (size x)) (v "NIL") (em-expr f env (at x i))))
+  ; Only the last value escapes. Bindings in env already precede mark.
+  (let ((mark (pos f)))
+    (fold (i start (size x)) (v "NIL")
+      (let ((value (em-expr f env (at x i))))
+        (when (< (+ i 1) (size x)) (en-reclaim f mark))
+        value))))
 (defun em-set ((f node) (dst str) (value str)) unit
   (em-line f (cat4 dst "=" value ";")))
 (defun em-if ((f node) (env node) (x node)) str
@@ -166,12 +173,13 @@
   (let ((dst (em-save f "NIL")))
     (em-line f "do{")
     (fold (i 1 (size x)) (k 0)
-      (let ((cl (at x i)))
+      (let ((cl (at x i)) (mark (pos f)))
         (if (and (group? cl) (> (size cl) 0))
           (progn (em-set f dst (em-expr f env (at cl 0)))
             (em-line f (cat3 "if(TRUTH(" dst ")){"))
             (when (> (size cl) 1) (em-set f dst (em-seq f env cl 1)))
-            (em-line f "break;}"))
+            (em-line f "break;}")
+            (en-reclaim f mark))
           (progn (em-reject f "cond") (progn0))) 0))
     (em-line f "}while(0);") dst))
 (defun em-locals ((f node) (env node) (x node)) str
@@ -190,7 +198,7 @@
         (cond ((and (found b) (> (size b) 1)) (en-local-store f b v))
               ((found b) (if (found (at f 6)) (em-two f "setcar" (get b 0) v)
                            (progn (em-set f (get b 0) v) v)))
-              ((em-name? name) (em-call f "set" (two "" (node (em-ref f name)) (node v))))
+              ((or (em-name? name) (em-escaped-symbol f name)) (em-call f "set" (two "" (node (em-ref f name)) (node v))))
               (else (em-reject f "setq")))))))
 ; Lower a single level of backquote. Evaluate unquotes in source order
 ; before linking the resulting list from the end.
@@ -247,7 +255,7 @@
       (when dot (em-advance p 1))
       (let ((ch (peek s (pos p))))
         (and (> (pos p) 0) (or dot (and (/= ch 69) (/= ch 101)))
-             (or (and (>= ch 65) (<= ch 90)) (and (>= ch 97) (<= ch 122)) (= ch 95)))))))
+             (or (and (>= ch 65) (<= ch 90)) (and (>= ch 97) (<= ch 122)) (= ch 95) (and (not dot) (= ch 45))))))))
 (defun em-atom ((f node) (env node) (s str)) str
   (let ((b (lookup env s)) (first (peek s 0)))
     (cond ((and (found b) (> (size b) 1)) (en-local-read f b))
@@ -268,7 +276,7 @@
           ((or (begins s "-.") (begins s "+.") (begins s ".")
                (and (or (= first 45) (= first 43)) (>= (peek s 1) 48) (<= (peek s 1) 57)))
            (em-reject f "numeric-literal"))
-          ((em-name? s) (em-call f "symbol-value" (one "" (node (em-ref f s)))))
+          ((or (em-name? s) (em-escaped-symbol f s)) (em-call f "symbol-value" (one "" (node (em-ref f s)))))
           (else (em-reject f "symbol")))))
 (defun em-iteration ((f node) (env node) (x node)) str
   (let* ((spec (at x 1)) (counter (= (head x) "dotimes")) (inner (copy env)))
@@ -390,7 +398,7 @@
             (> (size env) 128)) (em-reject f "closure")
       (em-lambda-body f env x (if converted 4 2)))))
 (defun em-lambda-body ((f node) (env node) (x node) (start i64)) str
-  (let* ((id (cat4 (get f 8) "_" (tag f) "_l")) (child (em-frame id))
+  (let* ((id (cat4 (get f 8) "_" (en-position f) "_l")) (child (em-frame id))
          (inner (node "")) (actuals (node "")))
     (fold (i 1 5) (j 0) (set-at! child i (at f i)) 0)
     (when (en-mode f)

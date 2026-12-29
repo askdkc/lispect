@@ -45,7 +45,9 @@ def check(tool, target, root):
     assert failed.returncode and b"ELN batch failed" in failed.stderr
     assert (out / "a.eln").read_bytes() == prior
     # An oversized local frame must never be handed to the native linker.
-    b.write_text(";; -*- lexical-binding: t; -*-\n(defun many () " + "(1+ 1) " * 1100 + ")\n")
+    # Force simultaneous live slots, irrespective of temporary reuse.
+    b.write_text(";; -*- lexical-binding: t; -*-\n(defun many () (let ("
+                 + " ".join(f"(v{i} 0)" for i in range(4096)) + ") v0))\n")
     failed = subprocess.run([tool, "eln-strict", b, root / "many.eln", "--emacs=" + target],
                             capture_output=True)
     assert failed.returncode and b"frame-size" in failed.stderr

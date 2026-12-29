@@ -156,7 +156,17 @@ V comp_unit;
 (defun en-small ((i i64)) bool
   (and (>= i -2305843009213693952) (<= i 2305843009213693951)))
 (defun en-attach ((f node) (u node) (base str)) unit
-  (push! f u) (put f base) (push! f (node "")) (push! f (node "")))
+  (push! f u) (put f base) (push! f (node "")) (push! f (node ""))
+  (put f "0") (put f "0"))
+; Keep the peak for the array size and the cumulative allocation count
+; for stable helper labels. Only the temporary cursor can move backwards.
+(defun en-reclaim ((f node) (mark i64)) unit
+  (when (and (en-mode f) (en-captured-mode) (> (pos f) mark))
+    (when (> (pos f) (pos (at f 13))) (move (at f 13) (pos f)))
+    (em-advance (at f 14) (- (pos f) mark))
+    (move f mark)))
+(defun en-position ((f node)) str
+  (if (en-mode f) (decimal (+ (pos f) (pos (at f 14)))) (tag f)))
 ; Capture the original compiler's special variables in the generated
 ; code. A mutable flag set by top_level_run is lost on dump relocation.
 (defun en-declaration ((f node) (form node)) unit
@@ -165,7 +175,7 @@ V comp_unit;
       (when (= (head clause) "lispect-special")
         (fold (j 1 (size clause)) (k 0)
           (let ((name (get clause j)))
-            (require (and (em-name? name) (not (found (lookup (at f 3) name))))
+            (require (and (or (em-name? name) (em-escaped-symbol f name)) (not (found (lookup (at f 3) name))))
                      "invalid dynamic local declaration")
             (put (at f 12) name) 0))) 0))
   (progn0))
@@ -182,7 +192,7 @@ V comp_unit;
     (unless (en-many ps)
       (put out (cat4 "const I n=" (get ps 1) ";V a[]={" (if (= (size values) 0) "0" (join values ","))))
       (put out "};"))
-    (put out (cat4 "V*k=POOL+" (get f 10) ";V v[" (cat (decimal (+ 1 (pos f))) "];")))
+    (put out (cat4 "V*k=POOL+" (get f 10) ";V v[" (cat (decimal (+ 1 (dt-max (pos f) (pos (at f 13))))) "];")))
     (put out "lp_entry:;")
     (put out (join (at f 0) "\n"))
     (put out "}") (join out "\n")))
@@ -774,7 +784,7 @@ static int lp_preloaded(V sym,V unit_file){
       (put (at (at f 9) 1) (cat4 header vars (join (at f 0) "\n") (cat3 "return " value ";}"))))
     (set-at! f 0 outer)))
 (defun en-condition ((f node) (env node) (x node)) str
-  (let* ((name (cat4 "protected_" (get f 8) "_" (tag f)))
+  (let* ((name (cat4 "protected_" (get f 8) "_" (en-position f)))
          (cl (at (at x 3) 0)) (condition (if (group? cl) cl (one "(" cl))))
     (em-slot f)
     (en-protected-code f env name x false)
@@ -786,7 +796,7 @@ static int lp_preloaded(V sym,V unit_file){
 ; wins. The callback records the chosen clause and returns the signal.
 ; Run the handler only after all sibling catchers have been popped.
 (defun en-multiple ((f node) (env node) (x node)) str
-  (let* ((name (cat4 "protected_" (get f 8) "_" (tag f)))
+  (let* ((name (cat4 "protected_" (get f 8) "_" (en-position f)))
          (dst (em-slot f)) (ctx (em-save f "(V)v")) (args (em-save f "(V)a"))
          (which (em-save f "FIX(0)")) (index (node "0")) (success (node ""))
          (labels (node "")))
@@ -827,7 +837,7 @@ static int lp_preloaded(V sym,V unit_file){
 ; is determined when its definition loads, after preceding defvars. The
 ; constant pool remains the only owner of Lisp objects across calls.
 (defun en-local-bind ((f node) (env node) (name str) (value str) (counter str) (dynamic bool)) unit
-  (if (not (em-name? name)) (progn (em-reject f "binding") (progn0))
+  (if (not (or (em-name? name) (em-escaped-symbol f name))) (progn (em-reject f "binding") (progn0))
     (let* ((sym (em-ref f name)) (entry (lookup (at f 1) name))
            (flag (cond ((or dynamic (en-special f name)) "1")
                        ((en-captured-mode) "0")

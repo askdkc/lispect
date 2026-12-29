@@ -7,7 +7,7 @@
        (let ((name (symbol-name s)))
          (or (memq s '(1+ 1-))
              (and (string-match-p
-                   "\\`\\(?:[[:alpha:]_+*/<>=~%$@!^{}-]\\|[0-9]+[a-df-zA-DF-Z_]\\|\\.[a-zA-Z_]\\)[[:alnum:]_+*/<>=~%:.$?^@!&{}-]*\\'"
+                   "\\`\\(?:[[:alpha:]_+*/<>=~%$@!^{}-]\\|[0-9]+[a-df-zA-DF-Z_-]\\|\\.[a-zA-Z_]\\)[[:alnum:]₀-₉′\u0304_+*/<>=~%:.$?^@!&{}-]*\\'"
                    name)
                   (equal name (prin1-to-string s)))))))
 
@@ -210,7 +210,7 @@
       (cons 'progn (mapcar (lambda (e) (lispect--normalize e bindings)) body))))
    ((and lispect--converted (memq (car x) '(defvar defconst))
          (<= (if (eq (car x) 'defvar) 2 3) (length x) 4)
-         (lispect-name-p (cadr x)) (not (memq (cadr x) '(nil t))))
+         (lispect-variable-p (cadr x)))
     (let ((name (list 'quote (cadr x))))
       (setq lispect--has-declaration t)
       (push (cadr x) lispect--declared)
@@ -258,8 +258,13 @@
 (defun lispect-normalize-body (body args env)
   (cdr (lispect-normalize-function args body env)))
 
+(defun lispect-variable-p (s)
+  (and (not (memq s '(nil t)))
+       (or (lispect-name-p s)
+           (and lispect--converted (lispect-escaped-name-p s)))))
+
 (defun lispect-local-p (s env)
-  (when (and (lispect-name-p s) (not (memq s '(nil t))))
+  (when (lispect-variable-p s)
     (when (and (or (special-variable-p s) (memq s env)) (not (memq s lispect--specials)))
       (push s lispect--specials))
     t))
@@ -374,7 +379,7 @@
 (defun lispect-expr-p (x env)
   (let ((check (lambda (e) (lispect-expr-p e env))))
     (cond
-     ((atom x) (lispect-literal-p x))
+     ((atom x) (or (lispect-literal-p x) (and lispect--converted (lispect-escaped-name-p x))))
      ((not (proper-list-p x)) nil)
      ((and (eq (car x) 'function) (eq (car-safe (cadr x)) 'lambda))
       (let ((fn (cadr x)))
@@ -418,7 +423,7 @@
               (if (symbolp b) (lispect-local-p b env)
                 (and (proper-list-p b)
                      (if (and lispect--converted (length= b 3) (eq (nth 2 b) :lispect-dynamic))
-                         (and (lispect-name-p (car b)) (not (memq (car b) '(nil t))))
+                         (lispect-variable-p (car b))
                        (and (<= 1 (length b) 2) (lispect-local-p (car b) env)))
                      (funcall check (cadr b)))))
             (cadr x))
@@ -440,7 +445,7 @@
      ((eq (car x) 'setq)
       (let ((pairs (cdr x)))
         (while (and (consp (cdr pairs))
-                    (lispect-name-p (car pairs)) (not (memq (car pairs) '(t nil)))
+                    (lispect-variable-p (car pairs))
                     (funcall check (cadr pairs)))
           (setq pairs (cddr pairs)))
         (null pairs)))
