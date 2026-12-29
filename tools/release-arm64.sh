@@ -2,7 +2,12 @@
 # Developer ID by default. The explicit CI mode keeps the ad hoc signature.
 # Run at repository root after make test-arm64.
 set -eu
-version=$(target/arm64/lispect --version | awk '{print $2}')
+if [ "${1-}" = --cross ]; then
+    runner="$PWD/target/linux-vm/runner"
+    version=$("$runner" target/arm64/lispect --version | awk '{print $2}')
+else
+    version=$(target/arm64/lispect --version | awk '{print $2}')
+fi
 name="lispect-$version-macos-arm64"
 identifier=jp.co.clickeys.lispect
 dest="$PWD/target/release-arm64"
@@ -22,6 +27,7 @@ cp docs/mlx.md docs/reasoning.md docs/validation.md "$dir/docs/"
 mkdir -p "$dir/skills"
 cp -R skills/lispect-reasoning "$dir/skills/"
 case "${1-}" in
+  --cross) ;;
   --ad-hoc)
     codesign --verify --strict "$dir/lispect"
     codesign -dvv "$dir/lispect" 2>&1 | grep -i adhoc
@@ -36,7 +42,7 @@ case "${1-}" in
     printf '%s\n' "$details" | grep '^Timestamp='
     printf '%s\n' "$details" | grep 'flags=.*runtime'
     ;;
-  *) echo "usage: $0 [--ad-hoc]" >&2; exit 2 ;;
+  *) echo "usage: $0 [--ad-hoc|--cross]" >&2; exit 2 ;;
 esac
 (
     cd "$tmp"
@@ -44,17 +50,26 @@ esac
     mkdir verify
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
-    codesign --verify --strict ./lispect
-    test "$(./lispect --version)" = "lispect $version"
-    unset LISPECT_MLX_COMPILER
-    tools/lispect-mlx check tests/vision.lisp
-    PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
-    PATH=/nonexistent ./second build compiler/lispect.lisp -o third
-    PATH=/nonexistent ./lispect build --arm64-reference compiler/lispect.lisp -o reference
-    cmp second third
-    cmp second reference
-    codesign --verify --strict second
-    test "$(printf '(print (* 6 7))\n' | PATH=/nonexistent ./third run -)" = 42
+    if [ "${1-}" = --cross ]; then
+        export LISPECT_RUNTIME_DIR="$PWD/compiler"
+        test "$("$runner" ./lispect --version)" = "lispect $version"
+        "$runner" ./lispect check-mlx tests/vision.lisp
+        test "$("$runner" ./lispect eval '(+ 20 22)')" = 42
+        "$runner" ./lispect emit-c compiler/lispect.lisp > compiler.c
+        cmp compiler.c "$tmp/../../x86_64/bootstrap.c"
+    else
+        codesign --verify --strict ./lispect
+        test "$(./lispect --version)" = "lispect $version"
+        unset LISPECT_MLX_COMPILER
+        tools/lispect-mlx check tests/vision.lisp
+        PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
+        PATH=/nonexistent ./second build compiler/lispect.lisp -o third
+        PATH=/nonexistent ./lispect build --arm64-reference compiler/lispect.lisp -o reference
+        cmp second third
+        cmp second reference
+        codesign --verify --strict second
+        test "$(printf '(print (* 6 7))\n' | PATH=/nonexistent ./third run -)" = 42
+    fi
     cd "$tmp"
     shasum -a 256 "$name.tar.gz" > "$name.tar.gz.sha256"
     mv "$name.tar.gz" "$name.tar.gz.sha256" "$dest/"

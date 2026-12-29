@@ -6,6 +6,10 @@ on:
     branches: [ci/release-binaries]
   workflow_dispatch:
     inputs:
+      native_macos:
+        description: Use an Apple silicon runner instead of cross-linking the macOS executable
+        type: boolean
+        default: false
       publish:
         description: Publish a release for the selected existing version tag
         type: boolean
@@ -16,21 +20,45 @@ permissions:
 
 concurrency:
   group: release-binaries-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 jobs:
   macos:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.native_macos && 'macos-latest' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build and verify the Apple silicon archive
+      - name: Build and verify the Apple silicon archive on macOS
+        if: runner.os == 'macOS'
         run: |
           test "$(uname -sm)" = "Darwin arm64"
           make arm64
           tools/release-arm64.sh --ad-hoc
+      - name: Cross-link the Apple silicon archive and verify the ARM64 program
+        if: runner.os == 'Linux'
+        env:
+          CC: clang
+        run: |
+          make linux-x86_64 target/linux-vm/runner WIN_OUT=target/linux-vm
+          target/x86_64/lispect emit-c compiler/lispect.lisp > target/x86_64/bootstrap.c
+
+          # Use Zig's Darwin interface stub and the Mach-O linker shipped with Rust.
+          curl -fsSL --retry 3 https://ziglang.org/download/index.json -o target/index.json
+          jq -er '."0.17.1"."x86_64-linux"' target/index.json > target/zig.json
+          curl -fsSL --retry 3 "$(jq -er .tarball target/zig.json)" -o target/zig.tar.xz
+          echo "$(jq -er .shasum target/zig.json)  target/zig.tar.xz" | sha256sum -c -
+          tar -xJf target/zig.tar.xz -C target --wildcards --strip-components=1 '*/lib/libc/darwin/libSystem.tbd'
+          export PATH="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/gcc-ld:$PATH"
+          if ! command -v ld64.lld; then
+            sudo apt-get update -q
+            sudo apt-get install -y --no-install-recommends lld
+          fi
+          ld64.lld --version
+          python3 tools/cross-macos.py target/lib/libc/darwin
+          file target/arm64/lispect
+          tools/release-arm64.sh --cross
       - uses: actions/upload-artifact@v7
         with:
           name: binary-macos-arm64
@@ -89,6 +117,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
+          test "$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)" = "$GITHUB_SHA"
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "A release already exists for $TAG." >&2
             exit 1
