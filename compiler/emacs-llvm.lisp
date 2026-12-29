@@ -42,6 +42,33 @@
       (let ((fn (if (begins op "lp_") (cat "ml_" op) op)))
         (ml-value c (cat4 "call i64 @" fn "(" (cat (join typed ", ") ")")))))))
 
+; Allocate the induction variable and accumulator once in the entry
+; block. LLVM promotes these into loop phis, including nested folds.
+(defun ml-slot ((c node)) str
+  (let ((p (cat "%" (ml-id c))))
+    (put (at c 1) (cat p " = alloca i64, align 8")) p))
+(defun ml-fold ((c node) (env node) (x node)) str
+  (let* ((it (at x 1)) (acc (at x 2)) (scope0 (copy env))
+         (start (ml-expr c env (at it 1))) (stop (ml-expr c env (at it 2)))
+         (seed (ml-expr c env (at acc 1))) (index (ml-slot c)) (state (ml-slot c))
+         (again (ml-id c)) (body (ml-id c)) (end (ml-id c)))
+    (ml-out c (cat4 "store i64 " start ", ptr " index))
+    (ml-out c (cat4 "store i64 " seed ", ptr " state))
+    (ml-out c (cat "br label %" again))
+    (ml-out c (cat again ":"))
+    (let* ((i (ml-value c (cat "load i64, ptr " index)))
+           (value (ml-value c (cat "load i64, ptr " state)))
+           (more (ml-value c (cat4 "icmp slt i64 " i ", " stop))))
+      (ml-out c (cat4 "br i1 " more ", label %" (cat3 body ", label %" end)))
+      (ml-out c (cat body ":"))
+      (push! scope0 (one (head it) (node i)))
+      (push! scope0 (one (head acc) (node value)))
+      (let* ((next (ml-seq c scope0 x 3)) (inc (ml-value c (cat3 "add i64 " i ", 1"))))
+        (ml-out c (cat4 "store i64 " next ", ptr " state))
+        (ml-out c (cat4 "store i64 " inc ", ptr " index)))
+      (ml-out c (cat "br label %" again))
+      (ml-out c (cat end ":")) value)))
+
 (defun ml-expr ((c node) (env node) (x node)) str
   (let ((op (head x)))
     (cond ((integer? (tag x)) (tag x))
@@ -58,6 +85,7 @@
              (let ((test (at x (- (size x) j))))
                (if (= op "and") (iv-if test rhs (node "0")) (iv-if test (node "1") rhs))))))
              (ml-expr c env tree)))
+          ((= op "fold") (ml-fold c env x))
           ((= op "while")
            (let ((loop0 (ml-id c)) (body (ml-id c)) (end (ml-id c)))
              (ml-out c (cat "br label %" loop0)) (ml-out c (cat loop0 ":"))
@@ -70,7 +98,7 @@
 (defun ml-function ((d node)) unit
   (let* ((env (node "")) (args (node "")) (ops (node ""))
          (c (add (two "0" (node "") (node "")) ops)))
-    (each (read-all "(+ add) (- sub) (* mul) (shr ashr) (logand and)
+    (each (read-all "(+ add) (- sub) (* mul) (shr ashr) (logand and) (logior or)
                      (= eq) (/= ne) (< slt) (<= sle) (> sgt) (>= sge)")
       (lambda ((pair node)) unit
         (let ((op (head pair)))
@@ -80,7 +108,7 @@
         (put args (cat "i64 " v)) (push! env (one (head arg0) (node v))))))
     (let ((v (ml-seq c env d 4)))
       (print (cat4 "define internal i64 @ml_" (get d 1) "("
-                   (cat (join args ", ") ") alwaysinline {")))
+                   (cat (join args ", ") (if (begins (get d 1) "lp_ts_") ") {" ") alwaysinline {"))))
       (print (join (at c 1) "\n"))
       (print (join (at c 0) "\n"))
       (print (cat3 "ret i64 " v "\n}")))))

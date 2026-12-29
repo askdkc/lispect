@@ -1,0 +1,22 @@
+;;; -*- lexical-binding: t; -*-
+(require 'cl-lib)
+(let* ((n 65536) (base (vconcat (number-sequence 0 (1- n)))))
+  (dolist (kind '(sorted shuffled reverse duplicates))
+    (let ((source (copy-sequence base)))
+      (dotimes (i n)
+        (aset source i
+              (pcase kind
+                ('shuffled (logand 65535 (* 7919 i)))
+                ('reverse (- n 1 i))
+                ('duplicates (% i 19))
+                (_ i))))
+      (dotimes (run 4)
+        (let ((v (copy-sequence source)))
+          (garbage-collect)
+          (let* ((t0 (current-time)) (res (sort v :in-place t))
+                 (ms (* 1000 (float-time (time-subtract (current-time) t0)))))
+            (if (eq kind 'duplicates)
+                (dotimes (i (1- n)) (cl-assert (<= (aref res i) (aref res (1+ i)))))
+              (cl-assert (equal res base)))
+            (unless (zerop run)
+              (princ (format "%s %f\n" kind ms)))))))))

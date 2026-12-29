@@ -227,8 +227,10 @@ static void check(unsigned n) {
   assert(count == n && !mem_z.parent && !mem_z.start && !mem_z.end);
 }
 #include "sort-check.c"
+#include "timsort-check.c"
 int main(void) {
   check_sort();
+  check_timsort();
   check_links();
   check_mark_stack();
   for (int width = 8; width <= 64; width += 8)

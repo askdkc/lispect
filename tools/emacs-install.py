@@ -25,6 +25,7 @@ def check_port(binary):
         "new_region_cache", "xmalloc", "xstrdup", "tparam", "dynlib_open",
         "dynlib_open_for_eln", "dynlib_sym", "dynlib_func", "dynlib_error",
         "dynlib_close", "dynlib_addr")}
+    required.update({"_tim_sort", "_lp_sort_abi", "_rt_lp_sort_power", "_rt_lp_sort_reverse"})
     missing = required - defined
     if missing:
         raise SystemExit("Missing Lispect entry points: " + ", ".join(sorted(missing)))

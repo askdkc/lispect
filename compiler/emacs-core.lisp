@@ -1054,26 +1054,6 @@ lp_host_skip (struct mark_entry *lp_entry)
 
 /* Pop and return a value from the mark stack")))
     (hp-adapt s)))
-(defun cc-sort ((src str)) str
-  (let* ((s (cc-edit src "static void\nreverse_slice (" "/* A sortslice contains"
-             "_Static_assert (sizeof (Lisp_Object) == 8, \"sort word size\");
-extern void rt_lp_sort_reverse (Lisp_Object *, ptrdiff_t);
-extern ptrdiff_t rt_lp_sort_minrun (ptrdiff_t);
-extern ptrdiff_t rt_lp_sort_power (ptrdiff_t, ptrdiff_t, ptrdiff_t, ptrdiff_t);
-
-static void
-reverse_slice (Lisp_Object *lo, Lisp_Object *hi)
-{
-  if (lo != hi)
-    rt_lp_sort_reverse (lo, (hi - lo) * (ptrdiff_t) sizeof *lo);
-}
-
-"))
-         (s (cc-edit s "static int\npowerloop (" "/* Update the state upon identifying"
-             "#define powerloop rt_lp_sort_power\n\n")))
-    (cc-edit s "static ptrdiff_t\nmerge_compute_minrun (" "static void\nreverse_sortslice"
-             "#define merge_compute_minrun rt_lp_sort_minrun\n\n")))
-
 (defun cc-adapt ((dir str) (file str)) str
   (let ((s (cc-source dir file)))
     (cc-with-header
@@ -1083,7 +1063,7 @@ reverse_slice (Lisp_Object *lo, Lisp_Object *hi)
   return (int) lp_ctrl (c);"))
             ((or (= file "syntax.c") (= file "floatfns.c") (= file "image.c"))
              (cc-family-adapt s file))
-            ((= file "sort.c") (cc-sort s))
+            ((= file "fns.c") (ts-host s))
             ((= file "insdel.c") (cc-buffer s))
             ((= file "character.c") (cc-characters s))
             ((= file "search.c") (cc-search s))
@@ -1129,6 +1109,7 @@ reverse_slice (Lisp_Object *lo, Lisp_Object *hi)
       ((= op "posix") (px-translate file))
       ((= op "posix-assembly") (px-assembly (read-file file)))
       ((= op "heap-ir") (write (cat (flow-header) (cc-adapt file "alloc.c"))))
+      ((= op "sort-ir") (ts-ir (read-file file)))
       ((= op "mark-ir") (ml-mark))
       ((or (= op "emacs-object") (= op "emacs-base")) (hp-emacs-object))
       ((= op "check-memory") (hp-memory-native 0 (read-file file) false false))

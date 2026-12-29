@@ -39,15 +39,41 @@ its copy of `alloc.c`. Thin host accessors supply Emacs-specific macros,
 SIMD scanning, error exits and the per-object visitor. The initial
 source tree is unchanged.
 
-The [sort routines](../../../emacs/sort.lisp) add three native calls
-for word reversal, minimum run length and merge power. The reverse
-operation borrows a single slice. Its checked fold reads and writes
-eight-byte words. For this exact fold the ARM64 backend checks the span
-once, reverses pairs of 32-byte blocks with NEON, then swaps any remaining
-word pairs. Changing the guard or loop body disables the optimization.
-No Lisp callbacks run during this borrow. The C
-caller still supplies the slice and its length. Comparisons, run
-detection, merge storage and cleanup remain in the host.
+The candidate removes upstream `sort.o` from the link. Its `tim_sort`
+entry point comes from `lispect-sort.o`, compiled from the
+[Lispect stable sort](../../../emacs/timsort.lisp) and its
+[Darwin bindings](../../../compiler/emacs-sort.ll). The
+[sort frontend](../../../compiler/emacs-sort.lisp) checks the closed
+interface before emitting LLVM. The only values that can be written into
+the input sequence and key array are Lisp objects. An index cannot serve
+as an object or a sort frame.
+
+Default ordering with no key function and at least 256 elements
+first checks for a sequence of immediate integers. Ordered inputs can
+stay in place or use a single reversal. The other integer cases use
+stable seven-bit radix passes, with offsets from the smallest value.
+The largest possible difference fits in 62 bits. The first non-fixnum
+ends the scan before any writes and selects the general algorithm.
+
+The general implementation detects natural runs, extends short runs by stable
+binary insertion, and uses the power of adjacent runs to schedule merges.
+Each merge copies the shorter run and gallops through long winning
+streaks. It sorts indices, then applies the resulting permutation after
+all callbacks have returned. A nonlocal exit during a key or comparison
+call therefore leaves the original sequence intact unless the callback
+itself mutates that sequence. The order and scratch buffers take
+`n + floor(n/2)` words, even on sorted inputs. A custom key adds `n`
+words. A small unkeyed sort fits in a 256-word stack buffer. The heap
+path registers one unwind entry before calling Lisp. Emacs traces only
+the prefix containing keys and frees the entire allocation on unwind.
+
+[Word reversal, minimum run length and merge power](../../../emacs/sort.lisp)
+use the native ARM64 backend. The checked reversal fold reads and writes
+eight-byte words. For this exact fold the backend checks the span once,
+reverses pairs of 32-byte blocks with NEON, then swaps any remaining word
+pairs. Changing the guard or loop body disables the optimization.
+The host still provides list and vector conversion, symbol constants,
+the dynamic binding depth, Lisp calls and unwind machinery in this ABI.
 
 The translator also generates scalar definitions from source and
 Lispect helpers for the optimized paths. It emits a Darwin ARM64 object
@@ -73,7 +99,7 @@ operations and joins it to the visitor at the LLVM level.
 | syntax.c | Translate eleven comment, delimiter and prefix functions, including calls between predicates. |
 | floatfns.c | Translate all four fixnum rounding routines with signed division, remainder and ties to even. The host checks for a zero divisor and handles floats and bignums. |
 | image.c | Translate the RGB hash with a 32-bit result. |
-| sort.c | Call the three Lispect sort routines for key and value slices and the merge schedule. |
+| sort.c, fns.c | Replace the sort translation unit, with a small header-dependent ABI helper in fns.c. |
 | dynlib.c, terminfo.c | Replace the seven Darwin loader functions and tparam. Keep the operating system and terminal library calls at the ABI boundary. |
 | region-cache.c | Replace all six public operations, including deferred invalidation and forward/backward boundary search. |
 | alloc.c | Replace the seven x-allocator functions, four string/environment routines, `lisp_malloc`, `lisp_free`, the heap registry, table storage, mark stack, `mark_object`, `mark_objects` and `mark_memory` with native Lispect. Specialize the [heap programs](../../../compiler/emacs-heap.lisp) for allocation, marking, weak tables, sweeping and string compaction. Retain the 16-tag scan and GC debug history. |
@@ -150,6 +176,39 @@ every combination of two eight-bit syntax flag sets, 65,536 RGB inputs,
 signed fractions and fixnum boundaries. [Sort tests](sort-check.c)
 compare merge decisions against the upstream routines and check every
 slice length from zero through 1,025 with guard words on both sides.
+The [full sort harness](timsort-check.c) runs 14,400 cases against an
+independent ordering oracle, checking identity, key counts, workspace
+release and boundary sentinels. Another 372 cases cover all 62 fixnum
+bits, both directions and monotone inputs. The sanitizer build instruments the
+generated sort IR with AddressSanitizer. The linked ARM64 routines
+remain outside this instrumentation. [Emacs tests](timsort.el) trigger
+collections, recursive sorts and throws during key and comparison calls.
+
+The [integer sort benchmark](sort-bench.el) uses 65,536-element vectors,
+one warm-up and three measured in-place sorts for each input pattern.
+It checks the result after timing. To compare the apps, use five paired
+launches with alternating order.
+
+```sh
+for i in 1 2 3 4 5; do
+  if [ $((i % 2)) = 1 ]; then apps="Standard Lispect"; else apps="Lispect Standard"; fi
+  for app in $apps; do
+    "$CORE_WORK/$app.app/Contents/MacOS/Emacs" -Q --batch -l bench/emacs/core/sort-bench.el |
+      sed "s/^/$app /"
+  done
+done
+```
+
+Local medians in milliseconds for each launch, summarized across five
+launches as median [minimum, maximum], on the same Apple silicon host.
+Other workloads and custom comparators can have different costs.
+
+| Input | Standard | Lispect |
+| --- | ---: | ---: |
+| Sorted | 0.202 [0.192, 0.324] | 0.069 [0.053, 0.075] |
+| Permuted | 3.889 [3.703, 6.217] | 0.651 [0.500, 0.658] |
+| Reverse | 0.207 [0.194, 0.213] | 0.083 [0.079, 0.117] |
+| Repeating 19 values | 2.123 [1.923, 3.041] | 0.153 [0.151, 0.197] |
 
 ## Buffer and GC checks
 

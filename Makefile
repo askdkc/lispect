@@ -403,6 +403,7 @@ test-emacs-editor: emacs-editor
 test-emacs-tools: emacs-module emacs-core
 	python3 bench/emacs/core/flow-check.py
 	python3 bench/emacs/core/memory-check.py $(ARM_OUT)/lispect-core
+	python3 bench/emacs/core/timsort-check.py $(ARM_OUT)/lispect-core
 	cat compiler/emacs-heap.lisp bench/emacs/core/heap-control.lisp | $(ARM_OUT)/lispect run -
 	@set -eu; dir=$$(mktemp -d "$(abspath $(ARM_OUT))/emacs.XXXXXXXX"); \
 	trap 'rm -rf "$$dir"' EXIT; \
@@ -412,7 +413,7 @@ test-emacs-tools: emacs-module emacs-core
 
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core
-$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
+$(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/emacs-heap.lisp compiler/emacs-memory.lisp compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-llvm.lisp emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp compiler/emacs-heap-bridge.lisp bootstrap/native.lisp $(SOURCE)
 	sed '$$d' $(SOURCE) > $(ARM_OUT)/core-tool.lisp
 	sed '$$d' bootstrap/native.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '(defun hp-source () str "' >> $(ARM_OUT)/core-tool.lisp
@@ -424,7 +425,7 @@ $(ARM_OUT)/lispect-core: $(ARM_OUT)/lispect compiler/emacs-core.lisp compiler/em
 	printf '%s\n' '(defun hp-emacs-source () str "' >> $(ARM_OUT)/core-tool.lisp
 	sed 's/\\/\\\\/g; s/"/\\"/g' emacs/alloc.lisp emacs/sort.lisp emacs/region-cache.lisp emacs/registry.lisp emacs/mark-stack.lisp >> $(ARM_OUT)/core-tool.lisp
 	printf '%s\n' '")' >> $(ARM_OUT)/core-tool.lisp
-	cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
+	cat compiler/emacs-memory-check.lisp compiler/emacs-flow.lisp compiler/emacs-posix.lisp compiler/emacs-sort.lisp compiler/emacs-llvm.lisp compiler/emacs-heap-bridge.lisp compiler/emacs-core.lisp >> $(ARM_OUT)/core-tool.lisp
 	$(ARM_OUT)/lispect build --arm64 $(ARM_OUT)/core-tool.lisp -o $@
 
 # Regenerate the optimized translation units in an isolated directory.
@@ -433,7 +434,7 @@ CORE_WORK ?= $(CURDIR)/target/emacs-core
 CORE_GEN = $(CORE_WORK)/generated
 CORE_TOOL = $(abspath $(ARM_OUT))/lispect-core
 CORE_JOBS ?= 7
-CORE_FILES = sort.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
+CORE_FILES = fns.c syntax.c floatfns.c image.c keyboard.c process.c xdisp.c macfont.m nsterm.m alloc.c insdel.c search.c character.c bidi.c dispnew.c frame.c
 .PHONY: prepare-emacs-core test-emacs-core build-emacs-core check-emacs-apps benchmark-emacs-core
 prepare-emacs-core: emacs-core
 	@test -n "$(EMACS_SOURCE)" && test -d "$(EMACS_SOURCE)/src"
@@ -448,6 +449,9 @@ prepare-emacs-core: emacs-core
 	"$(CORE_TOOL)" posix-assembly "$(CORE_GEN)/posix.lisp" > "$(CORE_GEN)/posix.s"
 	as -arch arm64 -o "$(CORE_GEN)/posix.o" "$(CORE_GEN)/posix.s"
 	"$(CORE_TOOL)" emacs-base - > "$(CORE_GEN)/emacs.s"
+	"$(CORE_TOOL)" sort-ir emacs/timsort.lisp > "$(CORE_GEN)/sort.ll"
+	cat compiler/emacs-sort.ll >> "$(CORE_GEN)/sort.ll"
+	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/sort.ll" -o "$(CORE_GEN)/sort.o"
 	"$(CORE_TOOL)" mark-ir - > "$(CORE_GEN)/lispect-mark.ll"
 	"$(CORE_TOOL)" heap-ir "$(EMACS_SOURCE)/src" > "$(CORE_GEN)/alloc-host.c"
 	cp compiler/emacs-mark.ll tools/emacs-flow.py "$(CORE_GEN)/"
@@ -479,9 +483,12 @@ verify-emacs-heap: prepare-emacs-core
 
 sanitize-emacs-core: test-emacs-core
 	cd "$(CORE_GEN)" && clang -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all check.m core.o -o check-san && ./check-san
+	sed -E '/^define /s/\{$$/sanitize_address {/' "$(CORE_GEN)/sort.ll" > "$(CORE_GEN)/sort-san.ll"
+	clang -arch arm64 -O1 -fsanitize=address -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/sort-san.ll" -o "$(CORE_GEN)/sort-san.o"
+	nm -u "$(CORE_GEN)/sort-san.o" | grep -q asan_report_load
 	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/heap-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/heap-san"
 	"$(CORE_GEN)/heap-san"
-	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/registry-san"
+	clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" "$(CORE_GEN)/sort-san.o" -o "$(CORE_GEN)/registry-san"
 	"$(CORE_GEN)/registry-san"
 
 test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
@@ -490,7 +497,7 @@ test-emacs-core: prepare-emacs-core $(ARM_OUT)/emacs-core-check
 	awk '/^  ptrdiff_t capacity = HASH_TABLE_SIZE/ { emit=1 } emit && /^h = h->next_weak;/ { exit } emit { print }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/links-under-test.inc"
 	awk '/^powerloop \(/ {print "static int"; show=1} /^merge_compute_minrun \(/ {print "static ptrdiff_t"; show=1} show; /^}/ {show=0}' "$(EMACS_SOURCE)/src/sort.c" > "$(CORE_GEN)/sort-original.inc"
 	awk -f bench/emacs/core/registry.awk "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/registry-under-test.inc"
-	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" -o "$(CORE_GEN)/registry-check"
+	clang -std=gnu23 -arch arm64 -O2 -I"$(CORE_GEN)" bench/emacs/core/registry-check.c "$(CORE_GEN)/core.o" "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/mark-check.o" "$(CORE_GEN)/sort.o" -o "$(CORE_GEN)/registry-check"
 	"$(CORE_GEN)/registry-check"
 	sed -n '/^lp_mark_run (Lisp_Object /,/^\/\* Traverse and mark objects/{ /^\/\* Traverse and mark objects/!p; }' "$(CORE_GEN)/alloc.c" > "$(CORE_GEN)/mark-under-test.inc"
 	sed -n '/^#if !HAVE_ALIGNED_ALLOC/,/^\/\* Number of intervals allocated/{ /^\/\* Number of intervals allocated/!p; }' \
@@ -526,14 +533,15 @@ build-emacs-core: test-emacs-core
 	$(MAKE) -j$(CORE_JOBS) > ../build.log 2>&1; $(MAKE) install > ../install.log 2>&1; \
 	cp -R nextstep/Emacs.app "$$work/Standard.app"; \
 	cp "$$work/generated/font-lock.el" lisp/font-lock.el; \
+	cp "$$work/generated/sort.o" src/lispect-sort.o; \
 	cp "$$work/generated/emacs.o" src/lispect-port.o; cp "$$work/generated/posix.o" src/lispect-posix.o; \
 	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll emacs-flow.py lispect-alloc.mk; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	cp "$$work/generated/alloc-host.c" src/alloc.c; \
 	grep -q '^TERMCAP_OBJ=terminfo.o$$' src/Makefile; \
-	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o,$$(doc_obj)) lispect-port.o lispect-posix.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \
+	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o sort.o,$$(doc_obj)) lispect-port.o lispect-posix.o lispect-sort.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \
 	printf '\ninclude lispect-alloc.mk\n' >> src/Makefile.in; \
 	./config.status src/Makefile; \
-	grep -q '^obj = .*lispect-port.o lispect-posix.o' src/Makefile; grep -q '^TERMCAP_OBJ=$$' src/Makefile; \
+	grep -q '^obj = .*lispect-port.o lispect-posix.o lispect-sort.o' src/Makefile; grep -q '^TERMCAP_OBJ=$$' src/Makefile; \
 	$(MAKE) -C src -W pdumper.c -W alloc.c -j2 CFLAGS="-O2 -flto=thin" alloc.o pdumper.o > ../mark-build.log 2>&1; \
 	$(MAKE) -j$(CORE_JOBS) LD_SWITCH_SYSTEM="$$work/generated/core.o" > ../candidate.log 2>&1; \
 	cp -R "$$work/Standard.app" "$$work/Lispect.app"; \
@@ -561,6 +569,7 @@ check-emacs-apps:
 	  tail -3 "$(CORE_WORK)/$$app.ert"; \
 	done
 	cmp "$(CORE_WORK)/Standard.buffer" "$(CORE_WORK)/Lispect.buffer"
+	"$(CORE_WORK)/Lispect.app/Contents/MacOS/Emacs" -Q --batch -l bench/emacs/core/timsort.el
 
 .PHONY: check-emacs-eln-gc
 check-emacs-eln-gc: emacs-module
