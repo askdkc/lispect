@@ -19,13 +19,16 @@ curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | ba
 
 ## macOS で Emacs をビルド
 
-Emacs 31.1.90 のソースを展開したフォルダで実行します。
+ターミナルで Emacs 31.1.90 のソースディレクトリに移動します。Lispect 0.13.2 以前で作った Emacs に起動時の修正を反映するには、再ビルドが必要です。
+
+1. 古い作業ディレクトリ `../lispect-emacs31` があれば、移動または削除します。ビルド時に自動で作成されます。
+2. `~/Applications/Lispect Emacs 31.app` があれば、アプリを終了し、移動または削除します。既存のアプリは上書きされません。
+3. 以下のコマンドでビルド、インストール、起動を行います。
 
 ```sh
 lispect emacs cross all
 lispect emacs install
+open "$HOME/Applications/Lispect Emacs 31.app"
 ```
-
-アプリは `~/Applications/Lispect Emacs 31.app` に入ります。既存のアプリは上書きしません。
 
 [Emacs の事前準備](docs/emacs-macos.ja.md) · [詳細ガイド](GUIDE.ja.md) · [Windows](docs/binaries.md#windows) · [Downloads](https://github.com/askdkc/lispect/releases/latest)

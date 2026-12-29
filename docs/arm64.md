@@ -12,35 +12,27 @@ Open a new terminal to use `lispect`.
 
 ## Build Emacs
 
-After upgrading from 0.13.2 or earlier, rebuild Emacs in a fresh work
-directory. Updating Lispect alone leaves the old font lookup in the app.
-From the Emacs source directory, use a new name for both outputs.
-
-```sh
-lispect emacs cross all . ../lispect-emacs31-0133
-lispect emacs install ../lispect-emacs31-0133 "$HOME/Applications/Lispect Emacs 0.13.3.app"
-```
-
 The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
-With Command Line Tools and Homebrew installed, run this inside the
-extracted Emacs source directory. Use paths without spaces.
+Choose a source path without spaces. Install Command Line Tools and Homebrew, then run the following command.
 
 ```sh
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
-lispect emacs cross all
-lispect emacs install
 ```
 
-The build uses `lispect-emacs31` beside the source. The install command creates
-`~/Applications/Lispect Emacs 31.app` and stops if that path already exists.
+Open the Emacs 31.1.90 source directory in your terminal. If you built Emacs with Lispect 0.13.2 or earlier, rebuild it to apply the startup fix.
 
-From another directory,
-pass just the source path instead.
+1. Move or delete the old build directory `../lispect-emacs31` if it exists. Lispect creates it automatically.
+2. If `~/Applications/Lispect Emacs 31.app` exists, quit the app and move or delete it. The installer will not overwrite it.
+3. Build, install and launch Emacs.
 
 ```sh
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
-lispect emacs cross all "$EMACS_SOURCE"
+lispect emacs cross all
+lispect emacs install
+open "$HOME/Applications/Lispect Emacs 31.app"
 ```
+
+To build from another directory, set `EMACS_SOURCE` to the source path and run
+`lispect emacs cross all "$EMACS_SOURCE"`. Return to the source directory before running `lispect emacs install`.
 
 ## Rebuild the compiler
 

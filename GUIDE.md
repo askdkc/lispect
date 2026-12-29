@@ -114,28 +114,27 @@ the selected Emacs 31.1.90 kernels, build steps, and measurements of
 rendering, input, garbage collection and local subprocess I/O.
 
 The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
-With Command Line Tools and Homebrew installed, run this inside the
-extracted Emacs source directory. Use paths without spaces.
+Choose a source path without spaces. Install Command Line Tools and Homebrew, then run the following command.
 
 ```sh
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+```
+
+Open the Emacs 31.1.90 source directory in your terminal. If you built Emacs with Lispect 0.13.2 or earlier, rebuild it to apply the startup fix.
+
+1. Move or delete the old build directory `../lispect-emacs31` if it exists. Lispect creates it automatically.
+2. If `~/Applications/Lispect Emacs 31.app` exists, quit the app and move or delete it. The installer will not overwrite it.
+3. Build, install and launch Emacs.
+
+```sh
 lispect emacs cross all
-```
-
-This builds both apps, compares them and generates ELNs in a new
-`lispect-emacs31` directory next to the source. From another directory,
-pass just the source path instead.
-
-```sh
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
-lispect emacs cross all "$EMACS_SOURCE"
-```
-
-Run this from the Emacs source directory to install `~/Applications/Lispect Emacs 31.app`.
-
-```sh
 lispect emacs install
+open "$HOME/Applications/Lispect Emacs 31.app"
 ```
+
+The build compares both apps and generates ELNs in `../lispect-emacs31`.
+To build from another directory, set `EMACS_SOURCE` to the source path and run
+`lispect emacs cross all "$EMACS_SOURCE"`. Return to the source directory before running `lispect emacs install`.
 
 For custom paths, use `lispect emacs install WORK DEST.app`. The app loads nine
 strictly compiled editor commands on ordinary startup. The full ELN
@@ -147,6 +146,7 @@ the configured build machine. Use a matching Lispect checkout and
 the same Darwin toolchain and libraries for the rebuild.
 
 ```sh
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
 tools/lispect emacs export "$EMACS_SOURCE/../lispect-emacs31" target/kit31
 tools/lispect emacs rebuild target/kit31 target/rebuilt31
 python3 tests/emacs-kit.py target/kit31 target/rebuilt31

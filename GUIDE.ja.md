@@ -93,28 +93,25 @@ DRAFT
 [macOS で Lispect を使って Emacs をソースからビルドし、インストールする手順](docs/emacs-macos.ja.md)
 
 Emacs 31.1.90 の ELN 生成は Apple シリコンの Darwin 27.2.0 と 27.3.0 に対応しています。
-Command Line Tools と Homebrew を用意し、Emacs の tar.gz を展開したディレクトリで
-実行します。パスに空白が入らない場所を選んでください。
+ソースのパスには空白を含めないでください。Command Line Tools と Homebrew を用意し、以下のコマンドで必要なツールをインストールします。
 
 ```sh
 brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+```
+
+ターミナルで Emacs 31.1.90 のソースディレクトリに移動します。Lispect 0.13.2 以前で作った Emacs に起動時の修正を反映するには、再ビルドが必要です。
+
+1. 古い作業ディレクトリ `../lispect-emacs31` があれば、移動または削除します。ビルド時に自動で作成されます。
+2. `~/Applications/Lispect Emacs 31.app` があれば、アプリを終了し、移動または削除します。既存のアプリは上書きされません。
+3. 以下のコマンドでビルド、インストール、起動を行います。
+
+```sh
 lispect emacs cross all
-```
-
-ソースの隣に `lispect-emacs31` を作り、標準版との比較と ELN の生成を行います。
-既存の作業先は上書きしません。別の場所から実行する場合は、ソースのパスだけを指定します。
-
-```sh
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
-lispect emacs cross all "$EMACS_SOURCE"
-```
-
-ビルド後に Emacs のソースディレクトリから次を実行すると、編集コマンドを同梱して
-`~/Applications/Lispect Emacs 31.app` にインストールします。既存のアプリは上書きしません。
-
-```sh
 lispect emacs install
+open "$HOME/Applications/Lispect Emacs 31.app"
 ```
+
+ビルド時に標準版との比較と ELN の生成を行います。別の場所からビルドする場合は、ソースのパスを `EMACS_SOURCE` に設定し、`lispect emacs cross all "$EMACS_SOURCE"` を実行します。`lispect emacs install` はソースディレクトリに戻ってから実行してください。
 
 `make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
 関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
