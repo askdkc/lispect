@@ -251,6 +251,7 @@ with patch.dict(namespace, fingerprint=fake_hash,
 records.clear()
 emit = [str(source), "--work", str(work), "--emit-lispect", str(kit)]
 with patch.dict(namespace, fingerprint=fake_hash, compiler_key=lambda: compiler,
+                prepare_tools=lambda *cmd: commands.append(cmd), prepared_tools=lambda _: {},
                 record=lambda path, state: records.append((path, dict(state))),
                 run=lambda *cmd: commands.append(cmd)), \
      patch.object(Path, "is_file", lambda p: p == receipt or is_file(p)), \
@@ -262,7 +263,7 @@ with patch.dict(namespace, fingerprint=fake_hash, compiler_key=lambda: compiler,
     driver["main"]([*emit, "--plan"])
     assert "C/Objective-C and Elisp import" in log.getvalue() and not commands and not records
     driver["main"](emit)
-    assert len(commands) == 1 and commands[0][0] == "make"
+    assert len(commands) == 1 and commands[0][0] == work / "compiler"
     assert len(records) == 1 and not records[0][1].get("import_pending")
     assert records[0][1]["kit_hash"] == "complete" and "configure_snapshot" not in records[0][1]
 print("Partial import checkpoint and source command retry passed")
@@ -357,7 +358,7 @@ for project_mode in (False, True):
               [*emit, "--bootstrap", str(bootstrap)])
 
     def prepare(*cmd):
-        assert cmd[0] == "make"
+        assert cmd[0] == work / "compiler"
         commands.append(cmd)
         if len(commands) == 1:
             completed["lispect-unit"] = "ok"
@@ -382,7 +383,7 @@ for project_mode in (False, True):
             return json.dumps({"format": "lispect-emacs-arm64-1"})
         return read_text(path)
 
-    with patch.dict(namespace, compiler_key=lambda: compiler, run=prepare,
+    with patch.dict(namespace, compiler_key=lambda: compiler, prepare_tools=prepare,
                     prepared_tools=lambda directory: dict(completed), fingerprint=fake_hash,
                     record=remember, compile_units=proceed), \
          patch.object(Path, "mkdir"), patch.object(Path, "is_file", mock_file), \
@@ -409,5 +410,6 @@ for project_mode in (False, True):
                 raise AssertionError("altered tool accepted")
         assert len(commands) == 1 and not attempts
         driver["main"](launch)
-        assert attempts == [kit if project_mode else source] and commands == [commands[0]] * 2
+        assert attempts == [kit if project_mode else source] and len(commands) == 2
+        assert commands[0][2] == {} and commands[1][2] == completed
 print("Tool preparation retry for both inputs, changed tool rejection and read-only plan passed")

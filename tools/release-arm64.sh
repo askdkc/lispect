@@ -32,6 +32,18 @@ mkdir -p "$dir/bootstrap" "$dir/bench/emacs/core" "$dir/emacs"
 cp bootstrap/native.lisp "$dir/bootstrap/"
 cp compiler/emacs-*.lisp "$dir/compiler/"
 cp emacs/*.lisp emacs/*.el "$dir/emacs/"
+mkdir -p "$dir/ports"
+cp -R ports/emacs-31.1.90 "$dir/ports/"
+# Resolve runtime libraries once, on the release Mac. The installed
+# compiler can then link and load the editor without a Homebrew prefix.
+if [ -n "${LISPECT_EMACS_LIBS:-}" ]; then
+    test -f "$LISPECT_EMACS_LIBS/libraries"
+    cp -R "$LISPECT_EMACS_LIBS" "$dir/emacs-libs"
+elif [ "${1-}" != --cross ] && [ "${1-}" != --ad-hoc ]; then
+    host="$PWD/target/arm64/lispect"
+    "$host" run --arm64 tools/emacs-prepare.lisp runtime "$host" "$tmp/emacs-runtime"
+    "$tmp/emacs-runtime" package ports/emacs-31.1.90/libraries "$dir/emacs-libs"
+fi
 cp tools/lispect tools/emacs-* "$dir/tools/"
 cp bench/emacs/editor.lisp bench/emacs/verify.lisp "$dir/bench/emacs/"
 cp bench/emacs/core/*.awk bench/emacs/core/*.c bench/emacs/core/*.h \

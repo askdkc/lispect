@@ -4,7 +4,8 @@
 (let* ((manifest (pop command-line-args-left))
        (dir (expand-file-name (concat comp-native-version-dir "/lispect/")
                               (car (last native-comp-eln-load-path))))
-       (count 0) (macros 0) (commands 0) (variadic 0) (seen (make-hash-table)))
+       (count 0) (macros 0) (commands 0) (variadic 0)
+       (seen (make-hash-table)) (units (make-hash-table)))
   (cl-assert (not (featurep 'range)))
   ;; A later global declaration must not invalidate lexical parameters.
   (defvar range 71)
@@ -53,8 +54,16 @@
           (cl-incf commands))
         (when (and (not (nth 3 expected)) (eq (cdar expected) 'many)) (cl-incf variadic))
         (cl-assert (equal (subr-name fn) (format "lp_%s" slot)))
-        (cl-assert (lispect-test-same-path-p (expand-file-name (format "lib-%d.eln" id) dir)
-                                 (native-comp-unit-file (subr-native-comp-unit fn))))
+        ;; Resolve the inode once per physical ELN. Subsequent functions
+        ;; must have the very same loaded compilation unit as slot zero.
+        (let ((unit (subr-native-comp-unit fn)))
+          (if (zerop slot)
+              (progn
+                (cl-assert (lispect-test-same-path-p
+                            (expand-file-name (format "lib-%d.eln" id) dir)
+                            (native-comp-unit-file unit)))
+                (puthash id unit units))
+            (cl-assert (eq unit (gethash id units)))))
         (cl-assert (= slot (gethash id seen 0)))
         (puthash id (1+ slot) seen)
         (cl-incf count))

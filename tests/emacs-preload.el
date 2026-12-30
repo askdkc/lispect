@@ -13,7 +13,7 @@
 (load (expand-file-name "emacs-unit-path.el" (file-name-directory load-file-name)) nil t t)
 (let* ((units (file-name-as-directory (expand-file-name (pop command-line-args-left))))
        (selection (pop command-line-args-left))
-       (count 0)
+       (count 0) current-unit
        (system-dir (expand-file-name "../.." units)))
   (cl-assert (lispect-test-same-path-p system-dir (car (last native-comp-eln-load-path))))
   (with-temp-buffer
@@ -22,8 +22,7 @@
       (let* ((row (read (current-buffer)))
              (name (car row)) (saved (gethash name lispect-test--startup)) (binding (car saved))
              (macro (eq (nth 3 (nth 2 row)) 'macro))
-             (fn (if macro (cdr-safe binding) binding))
-             (expected (expand-file-name (format "lispect-preload-%03d.eln" (/ count 100)) units)))
+             (fn (if macro (cdr-safe binding) binding)))
         (when macro (cl-assert (eq (car-safe binding) 'macro)))
         (let ((reloaded (lispect--p count)))
           (if macro
@@ -32,9 +31,14 @@
                               (not (eq reloaded (lispect--p count)))))
             (cl-assert (eq reloaded fn))))
         (cl-assert (and (subrp fn) (subr-native-elisp-p fn)) nil "%s is not native" name)
-        (let ((actual (native-comp-unit-file (subr-native-comp-unit fn))))
-          (cl-assert (lispect-test-same-path-p expected actual) nil
-                     "%s loaded from %s, expected %s" name actual expected))
+        (let ((unit (subr-native-comp-unit fn)))
+          (if (zerop (% count 100))
+              (let ((actual (native-comp-unit-file unit))
+                    (expected (expand-file-name (format "lispect-preload-%03d.eln" (/ count 100)) units)))
+                (cl-assert (lispect-test-same-path-p expected actual) nil
+                           "%s loaded from %s, expected %s" name actual expected)
+                (setq current-unit unit))
+            (cl-assert (eq unit current-unit))))
         (cl-assert (equal (append (lispect-test-signature fn) (when macro '(macro)))
                           (nth 2 row)))
         (cl-assert (string-suffix-p (concat "/" (cadr row) "c") (cdr saved)))

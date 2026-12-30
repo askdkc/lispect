@@ -1,5 +1,6 @@
 """Compile a trusted Emacs checkout or an exported Lispect project on Apple silicon."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
 import json
@@ -63,10 +64,8 @@ def source_preflight(bootstrap, plan):
     if bootstrap:
         for path in bootstrap_inputs(bootstrap):
             print("Bootstrap input:", path)
-    elif plan:
-        print("Missing bootstrap Emacs. Supply --bootstrap PATH before building.")
     else:
-        raise ValueError("Provide --bootstrap PATH to Emacs for the upstream Unicode and autoload generators")
+        print("Bootstrap: build temacs from the input sources (no installed Emacs)")
     missing = [name for name in ("make", "clang", "as", "ld", "ar", "xcrun", "codesign")
                if not shutil.which(name)]
     search = GENERATOR_PATH + os.environ.get("PATH", "")
@@ -184,6 +183,9 @@ def compiler_key():
             if not path.is_file() or not os.access(path, os.X_OK):
                 raise ValueError(f"Expected an executable file for {key}")
             tools[key] = [str(path), fingerprint([path])]
+    host = translator_host()
+    if host:
+        tools["translator_host"] = [str(host), fingerprint([host])]
     inputs = [fingerprint(compiler_inputs()), tools, settings,
               os.uname().release, os.uname().machine]
     return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
@@ -291,6 +293,54 @@ def build_environment(work, tools):
                 os.environ[name] = old
 
 
+def translator_host():
+    """Locate the native compiler, not the shell launcher or an editor."""
+    override = os.environ.get("LISPECT_PREBUILT")
+    candidates = [ROOT / override] if override else [ROOT / "lispect", ROOT / "target/arm64/lispect"]
+    if not override:
+        command = shutil.which("lispect")
+        if command:
+            path = Path(command).resolve()
+            candidates.append(path.parents[1] / "lispect" if path.parent.name == "tools" else path)
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return path.resolve(strict=True)
+    return None
+
+
+def prepare_tools(directory, jobs, known):
+    host = translator_host()
+    if not host:
+        raise ValueError("A native Lispect compiler is required. Set LISPECT_PREBUILT to its absolute path.")
+    directory.mkdir(parents=True, exist_ok=True)
+    client = directory / "lispect"
+    if not os.path.lexists(client):
+        client.symlink_to(host)
+    if client.resolve(strict=True) != host or not client.is_file():
+        raise ValueError("Private Lispect host changed")
+    completed = prepared_tools(directory)
+    pending = [name for name in ("core", "unit", "emacs") if
+               not completed.get("lispect-" + name) or
+               completed["lispect-" + name] != known.get("lispect-" + name)]
+    if not pending:
+        return
+    # Stage the translator builder only once. Its Lispect source assembles
+    # the same inputs on both a checkout and a standalone installation.
+    with tempfile.TemporaryDirectory(dir=directory) as staging:
+        builder = Path(staging) / "prepare"
+        run(host, "build", "--arm64", ROOT / "tools/emacs-prepare.lisp", "-o", builder)
+
+        def build_one(name):
+            binary = Path(staging) / ("lispect-" + name)
+            run(builder, name, host, binary)
+            if binary.is_symlink() or not binary.is_file() or not os.access(binary, os.X_OK):
+                raise ValueError(f"Invalid Lispect translator: {name}")
+            binary.replace(directory / binary.name)
+
+        with ThreadPoolExecutor(max_workers=min(len(pending), jobs)) as pool:
+            list(pool.map(build_one, pending))
+
+
 def prepared_tools(directory):
     # Only completed Make targets count. A release uses a symlink to its
     # packaged compiler, whereas a checkout bootstraps a private binary.
@@ -386,10 +436,10 @@ def compile_project(args):
             if state.get("source") != str(source) or state.get("source_hash") != fingerprint(
                     [source], source / "nextstep/Emacs.app" if in_tree else None):
                 raise ValueError("Source changed. Use a fresh work directory to import it.")
-            override = args.bootstrap or os.getenv("EMACS_BOOTSTRAP")
-            generator = Path(override or state["bootstrap"]).expanduser().resolve()
-            if (state.get("bootstrap") != str(generator) or
-                    state.get("bootstrap_hash") != fingerprint(bootstrap_inputs(generator))):
+            selected = args.bootstrap or state.get("bootstrap")
+            generator = Path(selected).expanduser().resolve() if selected else None
+            if (state.get("bootstrap") != (str(generator) if generator else None) or
+                    state.get("bootstrap_hash") != (fingerprint(bootstrap_inputs(generator)) if generator else None)):
                 raise ValueError("Bootstrap changed. Use a fresh work directory.")
             resume = not retry_import and not retry_tools
         if state.get("compiler") != compiler_key():
@@ -487,7 +537,9 @@ def compile_project(args):
               "Elisp" if retry_eln else "native modules")
     bootstrap = None
     if not resume:
-        selected = args.bootstrap or os.environ.get("EMACS_BOOTSTRAP") or state.get("bootstrap") or shutil.which("emacs")
+        # Do not discover an installed Emacs, even if the caller happens
+        # to run from an editor shell. Only an explicit override opts in.
+        selected = args.bootstrap or state.get("bootstrap")
         bootstrap = Path(selected).expanduser().resolve() if selected else None
         source_preflight(bootstrap, args.plan)
     if args.plan:
@@ -501,21 +553,22 @@ def compile_project(args):
     if fresh:
         state = {"version": 1, "kit": str(kit), "compiler": compiler_key()}
         if not project:
-            state.update(source=str(source), source_hash=fingerprint([source]), bootstrap=str(bootstrap),
-                         bootstrap_hash=fingerprint(bootstrap_inputs(bootstrap)))
+            state.update(source=str(source), source_hash=fingerprint([source]),
+                         bootstrap=str(bootstrap) if bootstrap else None,
+                         bootstrap_hash=fingerprint(bootstrap_inputs(bootstrap)) if bootstrap else None)
     if not work.exists():
         work.mkdir(parents=True)
     with build_environment(work, tools):
         if not retry_bundle and not retry_capture:
             try:
-                run("make", f"-j{min(3, args.jobs)}", "emacs-core", "emacs-module",
-                    f"ARM_OUT={tools}", f"OUT={work / 'selfhost'}", "EMACS_TOOL_BOOTSTRAP=1")
+                prepare_tools(tools, args.jobs, state.get("tools_pending", state.get("tools", {})))
             except (OSError, subprocess.CalledProcessError):
                 if fresh or retry_tools:
                     state["tools_pending"] = prepared_tools(tools)
                     record(receipt, state)
                 raise
             state.pop("tools_pending", None)
+            state["tools"] = prepared_tools(tools)
         compile_units(source, kit, work, dest, args.jobs, bootstrap, resume, retry_eln, output, state, receipt)
 
 
@@ -537,7 +590,8 @@ def compile_units(source, kit, work, dest, jobs, bootstrap, resume, retry_eln, o
                 raise exc.__cause__ from None
             raise
         state.pop("import_pending", None)
-        if (fingerprint([source]) != state["source_hash"] or fingerprint(bootstrap_inputs(bootstrap)) != state["bootstrap_hash"]
+        if (fingerprint([source]) != state["source_hash"]
+                or (bootstrap and fingerprint(bootstrap_inputs(bootstrap)) != state["bootstrap_hash"])
                 or compiler_key() != state["compiler"]):
             raise ValueError("Inputs changed during conversion")
     current = fingerprint([kit])
@@ -586,7 +640,7 @@ def main(argv):
     parser.add_argument("-o", "--output", type=Path, help="new installable .app path")
     parser.add_argument("--emit-lispect", type=Path, metavar="DIR", help="retain converted sources and stop unless -o is given")
     parser.add_argument("--work", type=Path, help="persistent work and incremental compiler cache")
-    parser.add_argument("--bootstrap", type=Path, help="existing Emacs for source generators (default EMACS_BOOTSTRAP or PATH)")
+    parser.add_argument("--bootstrap", type=Path, help="optional external generator instead of building one from source")
     parser.add_argument("--jobs", "-j", type=int, default=6)
     parser.add_argument("--plan", action="store_true", help="read-only source and path preflight")
     args = parser.parse_args(argv)

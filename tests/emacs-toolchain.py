@@ -49,7 +49,8 @@ prefix = compiler[:-7]
 runtime = read("bootstrap/native.lisp")
 assert runtime.endswith(b"(rt-bootstrap)\n")
 expected = {
-    "emacs": prefix + b"".join(map(read, ("compiler/emacs-native.lisp", "emacs/preload.lisp",
+    "emacs": prefix + b"".join(map(read, ("compiler/emacs-bytes.lisp", "compiler/emacs-native.lisp", "compiler/emacs-macho.lisp",
+                                         "compiler/emacs-eln-arm64.lisp", "emacs/preload.lisp",
                                          "bench/emacs/editor.lisp", "compiler/emacs-module.lisp"))),
     "unit": prefix + read("compiler/emacs-import.lisp") + read("compiler/emacs-unit.lisp"),
     "core": prefix + runtime[:-len(b"(rt-bootstrap)\n")]

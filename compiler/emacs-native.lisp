@@ -1,6 +1,6 @@
 ; Native compilation units for the macOS/arm64 Emacs 31.1.90 build.
-; Use the loader's own ABI check, relocation table and GC roots. C is
-; the intermediate language passed to Clang, never a separate runtime.
+; Use the loader's own ABI check, relocation table and GC roots.
+; Only emit-eln and the reference tests request a printable C rendering.
 (defun en-mode ((f node)) bool (> (size f) 9))
 (defun en-blob ((name str) (s str)) str
   (cat4 "struct {long length; char data[" (decimal (+ 1 (bytes s))) (cat3 "];} " name "_blob={")
@@ -239,17 +239,9 @@ V comp_unit;
     (put args meta) (put args "unit")
     (cat3 "SUBR(" (join args ",") ")")))
 (defun en-many ((ps node)) bool (or (= (get ps 1) "emacs_variadic_function") (> (pos (at ps 1)) 8)))
-(defun en-compile ((source str) (output str) (code str) (opt str)) unit
+(defun en-compile ((source str) (output str) (u node) (abi node)) unit
   (require (and (/= source output) (dialect-suffix output ".eln")) "expected a distinct .eln output")
-  (let ((cmd (node "clang")))
-    (put cmd "-arch") (put cmd "arm64") (put cmd "-std=c11") (put cmd "-dynamiclib") (put cmd "-fno-strict-aliasing")
-    (put cmd opt)
-    (put cmd "-mcpu=native") (put cmd "-Wl,-undefined,dynamic_lookup")
-    (put cmd "-x") (put cmd "c") (put cmd "-")
-    (put cmd "-o") (put cmd output)
-    (let ((r (run-process cmd code)))
-      (console "stderr" (get r 1))
-      (require (= (tag r) "0") "E_ELN: failed to link compilation unit"))))
+  (mo-write (ma-eln u abi) output))
 
 (defun en-small ((i i64)) bool
   (and (>= i -2305843009213693952) (<= i 2305843009213693951)))
@@ -942,7 +934,7 @@ static int lp_preloaded(V sym,V unit_file,V needle){
         (em-set f dst (cat4 prefix "run(" width (cat4 ",(V[" width "]){FIX(0)," (cat4 pool (if (> (size initial) 0) "," "") (join initial ",") "})"))))))
     dst))
 
-(defun en-unit ((s str) (strict bool) (stats node) (abi node) (dirs node)) str
+(defun en-lower-unit ((s str) (strict bool) (stats node) (dirs node)) node
   (let* ((u (en-context)) (forms (em-input-forms s)) (source (tag forms))
          (count (node "0")) (native (node "0"))
          (defs (node "0")) (other (node "0")) (pairs (em-shorthand-pairs source)) (lex (em-lexical source)))
@@ -985,6 +977,9 @@ static int lp_preloaded(V sym,V unit_file,V needle){
     (put stats (tag count)) (put stats (tag defs)) (put stats (tag native))
     (put stats (decimal (- (pos defs) (pos native))))
     (put stats (decimal (- (- (pos count) (pos defs)) (pos other)))) (put stats (tag other))
+    u))
+(defun en-unit ((s str) (strict bool) (stats node) (abi node) (dirs node)) str
+  (let ((u (en-lower-unit s strict stats dirs)))
     (if (or (and (en-check-mode) (= (tag abi) "")) (= (arg 0) "report-eln"))
         "" (en-finish u abi))))
 ; Perform the same strict lowering as a captured unit, without loading
@@ -994,17 +989,48 @@ static int lp_preloaded(V sym,V unit_file,V needle){
     (unless (= opt "-")
       (require (begins opt "--inline=") "E_ELN: invalid inline file")
       (put deps opt))
-    (let ((code (en-unit (read-file file) true stats abi deps)))
+    (let ((u (en-lower-unit (read-file file) true stats deps)))
       (require (and (> (pos (at stats 0)) 0) (= (get stats 3) "0") (= (get stats 4) "0"))
                "E_ELN: incomplete captured unit")
       (if (= (tag abi) "")
           (print (cat "checked\t" (get stats 0)))
-        (progn
-          (print (cat4 "checked\t" (get stats 0) "\t" (decimal (bytes code))))
-          (write code))))))
+        (let ((packet (if (= (arg 1) "--emit-arm64") (mo-image (ma-eln u abi)) (en-finish u abi))))
+          (print (cat4 "checked\t" (get stats 0) "\t" (decimal (bytes packet))))
+          (write packet))))))
+; The standalone driver provides one private output per checked input.
+; Consume the typed Elisp representation in memory, sharing only the
+; validated ABI across a bounded group. Never emit an interpreter fallback.
+(defun en-write-files ((manifest str)) unit
+  (let* ((rows (split-lines (read-file manifest))) (abi (en-layout (read-file (get rows 0))))
+         (record (= (arg 1) "--record-arm64")) (width (if record 5 4)))
+    (require (and (> (size rows) 1) (<= (size rows) (+ 1 (* 64 width))) (= (rem (- (size rows) 1) width) 0))
+             "E_ELN: invalid file group")
+    (fold (i 0 (/ (- (size rows) 1) width)) (k 0)
+      (let* ((p (+ 1 (* width i))) (src (get rows p)) (opt (get rows (+ p 1)))
+             (out (get rows (+ p 2))) (count (get rows (+ p 3))) (stats (node ""))
+             (dirs (node "")) (s (read-file src)))
+        (when (/= opt "") (put dirs (cat "--inline=" opt)))
+        (let* ((program (if (begins s "(elisp-module 1)\n") s (em-ir-convert s true)))
+               (unit0 (en-lower-unit program true stats dirs)))
+          (require (and (= (get stats 0) count) (> (pos (at stats 0)) 0)
+                        (= (get stats 3) "0") (= (get stats 4) "0"))
+                   (cat "E_ELN: incomplete native coverage: " src))
+          (en-compile src out unit0 abi)
+          ; One log is the journal for the entire batch. Flush each
+          ; successful unit so a later failure cannot erase its receipt.
+          (when record
+            (let ((key (get rows (+ p 4))))
+              (require (= (bytes key) 64) "E_ELN: invalid input digest")
+              (console "stderr" (cat4 "saved\t" key "\t" (cat (console "file-sha256" out) "\n")))
+              (progn0)))) 0))
+    (progn0)))
 (defun en-check-main () unit
-  (if (and (>= (argc) 4) (or (= (arg 1) "--batch") (= (arg 1) "--emit-batch")))
-      (let ((abi (if (= (arg 1) "--emit-batch") (en-layout (read-file "-")) (node ""))))
+  (if (and (= (argc) 3) (or (= (arg 1) "--write-arm64") (= (arg 1) "--record-arm64")))
+    (en-write-files (arg 2))
+    (en-check-arguments)))
+(defun en-check-arguments () unit
+  (if (and (>= (argc) 4) (or (= (arg 1) "--batch") (= (arg 1) "--emit-batch") (= (arg 1) "--emit-arm64")))
+      (let ((abi (if (= (arg 1) "--batch") (node "") (en-layout (read-file "-")))))
         (require (and (<= (argc) 130) (= (rem (argc) 2) 0)) "E_ELN: invalid check batch")
         (fold (i 1 (/ (argc) 2)) (k 0)
           (en-check-file (arg (* 2 i)) (arg (+ 1 (* 2 i))) abi) 0)
@@ -1021,10 +1047,9 @@ static int lp_preloaded(V sym,V unit_file,V needle){
     (fold (i (if (or report emit) 2 3) (argc)) (n 0)
       (when (begins (arg i) "--deps=") (put dirs (slice (arg i) 7 (bytes (arg i))))) 0)
     (let* ((abi (if report (node "") (en-layout (en-probe (en-target)))))
-           (code (en-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-captured-mode)) stats abi dirs)))
-      (if emit (write code)
-        (progn (unless report (en-compile (arg 1) (arg 2) code
-                                (if (and (>= (argc) 4) (= (arg 3) "-O0")) "-O0" "-O3")))
+           (u (en-lower-unit (read-file (arg 1)) (or (= (arg 0) "eln-strict") (en-captured-mode)) stats dirs)))
+      (if emit (write (en-finish u abi))
+        (progn (unless report (en-compile (arg 1) (arg 2) u abi))
                (print (cat3 (arg 1) "\t" (join stats "\t"))))))))
 
 ; Only immutable sibling names and the ABI are shared between units.
@@ -1037,8 +1062,8 @@ static int lp_preloaded(V sym,V unit_file,V needle){
         (let ((dir (one path (name-index (at rows i)))))
           (push! dirs dir) (at dirs i))))))
 (defun en-batch-file ((abi node) (src str) (out str) (dir node)) unit
-  (let* ((stats (node "")) (code (en-unit (read-file src) (en-captured-mode) stats abi (one "" dir))))
-    (en-compile src out code (if (en-captured-mode) "-O2" "-O0"))
+  (let* ((stats (node "")) (u (en-lower-unit (read-file src) (en-captured-mode) stats (one "" dir))))
+    (en-compile src out u abi)
     (print (cat3 src "\t" (join stats "\t")))))
 (defun en-batch-files () unit
   (require (and (>= (argc) 5) (<= (argc) 98) (= (rem (- (argc) 2) 3) 0))

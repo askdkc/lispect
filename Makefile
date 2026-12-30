@@ -418,11 +418,11 @@ sync-repl:
 # Optional hosted compiler. Its executable reuses the Lispect reader utilities.
 .PHONY: emacs-module
 emacs-module: $(ARM_OUT)/lispect-emacs
-$(ARM_OUT)/lispect-emacs: $(ARM_OUT)/lispect compiler/emacs-module.lisp compiler/emacs-native.lisp emacs/preload.lisp bench/emacs/editor.lisp $(SOURCE)
+$(ARM_OUT)/lispect-emacs: $(ARM_OUT)/lispect compiler/emacs-module.lisp compiler/emacs-native.lisp compiler/emacs-macho.lisp compiler/emacs-eln-arm64.lisp compiler/emacs-bytes.lisp emacs/preload.lisp bench/emacs/editor.lisp $(SOURCE)
 	mkdir -p $(ARM_OUT)
 	set -eo pipefail; { \
 	  sed '$$d' $(SOURCE); \
-	  cat compiler/emacs-native.lisp emacs/preload.lisp bench/emacs/editor.lisp compiler/emacs-module.lisp; \
+	  cat compiler/emacs-bytes.lisp compiler/emacs-native.lisp compiler/emacs-macho.lisp compiler/emacs-eln-arm64.lisp emacs/preload.lisp bench/emacs/editor.lisp compiler/emacs-module.lisp; \
 	} | $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
 EMACS_INCLUDE ?= $(HOME)/Applications/Emacs.app/Contents/Resources/include
@@ -495,6 +495,7 @@ test-emacs-editor: emacs-editor
 # Exercise both compiler frontends without an Emacs installation or source tree.
 .PHONY: test-emacs-tools
 test-emacs-tools: emacs-module emacs-core
+	/bin/sh tests/emacs-standalone-native.sh "$(abspath $(ARM_OUT))/lispect"
 	python3 tests/emacs-abi.py "$(ARM_OUT)/lispect-emacs"
 	python3 tests/emacs-resume.py
 	python3 tests/emacs-source.py

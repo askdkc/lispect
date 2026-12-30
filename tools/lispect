@@ -1,25 +1,85 @@
 #!/bin/sh
 set -eu
 
-root=$(cd "$(dirname "$(realpath "$0")")/.." && pwd -P)
+if [ -x /bin/realpath ]; then
+    script=$(/bin/realpath "$0")
+else
+    script=$(/usr/bin/realpath "$0")
+fi
+root=$(cd "${script%/*}/.." && pwd -P)
+compile_emacs_source() {
+    from=$(pwd -P)
+    if [ -n "${LISPECT_PREBUILT:-}" ]; then
+        case "$LISPECT_PREBUILT" in
+            /*) host=$LISPECT_PREBUILT ;;
+            *) host="$from/$LISPECT_PREBUILT" ;;
+        esac
+    elif [ -x "$root/lispect" ]; then
+        host="$root/lispect"
+    else
+        host="$root/target/arm64/lispect"
+    fi
+    if [ ! -x "$host" ]; then
+        echo 'lispect compile requires the macOS ARM64 Lispect compiler' >&2
+        exit 2
+    fi
+    # The two short-lived Lispect runners start before the driver can
+    # open its work directory. Stage them on the requested build volume.
+    if [ -z "${LISPECT_STAGE_DIR:-}" ]; then
+        scratch=
+        expect=
+        source_dir=
+        for item in "$@"; do
+            if [ -n "$expect" ]; then
+                if [ "$expect" = --work ]; then scratch=$item; fi
+                expect=
+                continue
+            fi
+            case "$item" in
+                --work|-o|--output|--emit-lispect|-j|--jobs) expect=$item ;;
+                -*) ;;
+                *) if [ -z "$source_dir" ]; then source_dir=$item; fi ;;
+            esac
+        done
+        if [ -n "$scratch" ] && [ -d "$scratch" ]; then
+            # A caller may have reserved the empty work directory.
+            scratch=$(cd -- "$scratch/.." && pwd -P)
+        elif [ -z "$scratch" ] && [ -d "$source_dir" ]; then
+            scratch=$(cd -- "$source_dir/.." && pwd -P)
+        fi
+        if [ -n "$scratch" ]; then
+            case "$scratch" in /*) ;; *) scratch="$from/$scratch" ;; esac
+            while [ -n "$scratch" ] && [ ! -d "$scratch" ]; do scratch=${scratch%/*}; done
+            if [ -n "$scratch" ] && [ -w "$scratch" ]; then
+                LISPECT_STAGE_DIR=$(cd -- "$scratch" && pwd -P)
+                export LISPECT_STAGE_DIR
+            fi
+        fi
+    fi
+    cd "$root"
+    set -o pipefail
+    "$host" run --arm64 tools/emacs-prepare.lisp driver |
+        "$host" run --arm64 - "$host" "$from" "$@"
+    exit "$?"
+}
 # Route source trees before delegating ordinary single-file compilations.
 case "${1-}" in
-    compile) shift; exec python3 -B "$root/tools/emacs-compile.py" "$@" ;;
+    compile) shift; compile_emacs_source "$@" ;;
     build)
-        case "${3-}/${4-}" in -o/*.app) shift; exec python3 -B "$root/tools/emacs-compile.py" "$@" ;; esac
-        if [ "${2-}" = --emacs ] || [ -f "${2-}/src/emacs.c" ] || [ -f "${2-}/kit.json" ]; then
+        case "${3-}/${4-}" in -o/*.app) shift; compile_emacs_source "$@" ;; esac
+        if [ "${2-}" = --emacs ] || [ -f "${2-}/src/emacs.c" ] || [ -f "${2-}/kit.json" ] || [ -f "${2-}/lispect.emacs" ]; then
             shift
-            exec python3 -B "$root/tools/emacs-compile.py" "$@"
+            compile_emacs_source "$@"
         fi
         ;;
     emacs)
         if [ "${2-}" = build ]; then
             shift 2
-            exec python3 -B "$root/tools/emacs-compile.py" "$PWD" --in-tree "$@"
+            compile_emacs_source "$PWD" --in-tree "$@"
         fi
         if [ "${2-}" = compile ]; then
             shift 2
-            exec python3 -B "$root/tools/emacs-compile.py" "$@"
+            compile_emacs_source "$@"
         fi
         ;;
 esac

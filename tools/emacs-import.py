@@ -355,6 +355,10 @@ def generate_input(tree, boot, env, folder, goals, jobs=1, extra=b""):
         # The manual executes Org code. Use the version being imported,
         # independent of the generator's preinstalled Org libraries.
         extra += b"emacs += -L ../../lisp/org\n"
+        # cl-lib was dumped before the cl-extra autoloads existed. Load
+        # the freshly generated index before interpreting Org's exporter.
+        if boot == tree / "src/lispect-generator":
+            extra += b"emacs += -l ../../lisp/emacs-lisp/cl-loaddefs.el\n"
     if folder == "admin/unidata":
         # The installed generator has no admin/unidata. Resolve its input
         # tables from the configured source copy after Emacs has started.
@@ -568,6 +572,7 @@ def checkpoint_key(tree, work, env, session):
     if any(p.is_symlink() for p in inputs):
         raise ValueError("Redirected import inputs")
     return REBUILD["key"]([import_environment(env), session["settings"], session.get("native_sources"), session.get("stage"),
+                            session.get("local_generator"), session.get("generator_stage"),
                             session.get("resources"), session.get("resource_step"), fingerprint(inputs),
                             dependency_key(tree, (tree / ".lispect-deps").glob("*/*.d"))])
 
@@ -579,9 +584,11 @@ def check_snapshot(work, snapshot, bootstrap, env):
     scratch = work / name
     tree = scratch / "src"
     boot = scratch / "generator-emacs"
+    local = bootstrap is None
     if (scratch.is_symlink() or tree.is_symlink() or not tree.is_dir()
-            or sorted(p.name for p in scratch.iterdir()) != ["generator-emacs", "src"]
-            or not boot.is_symlink() or boot.resolve(strict=True) != bootstrap
+            or bool(snapshot.get("local_generator")) != local
+            or sorted(p.name for p in scratch.iterdir()) != (["src"] if local else ["generator-emacs", "src"])
+            or (not local and (not boot.is_symlink() or boot.resolve(strict=True) != bootstrap))
             or checkpoint_key(tree, work, env, snapshot) != snapshot["key"]):
         raise ValueError("Configuration, dependency or tool changed. Use a new work directory.")
     return tree
@@ -610,7 +617,17 @@ def configured_tree(source, work, bootstrap, env, snapshot, jobs=1):
             subprocess.run([ELISP, "check-config", tree / "src/config.h"], env=env, check=True)
             subprocess.run(["make", f"-j{jobs}", "-C", tree / "lib", "-f", "Makefile", "-f", "-", "lp-headers"],
                            input=b"lp-headers: $(BUILT_SOURCES)\n", env=env, check=True)
-            (scratch / "generator-emacs").symlink_to(bootstrap)
+            if bootstrap is None:
+                session["local_generator"] = True
+                # The private input may have been built before. Never
+                # start from another tree's bytecode or portable dump.
+                for folder in ("lisp", "admin/unidata"):
+                    if (tree / folder).resolve() != tree / folder:
+                        raise ValueError("Redirected source in bootstrap tree")
+                    for file in (tree / folder).rglob("*.elc"):
+                        file.unlink()
+            else:
+                (scratch / "generator-emacs").symlink_to(bootstrap)
             settings = KIT["import_settings"](tree)
             session["native_sources"] = KIT["native_inventory"](tree, settings)
             session["settings"] = settings
@@ -652,7 +669,8 @@ def prepare_native(source, tree, kit, work, jobs, env, links, objects, session, 
     settings = session["settings"]
     core = settings["core"]
     src = tree / "src"
-    boot = tree.parent / "generator-emacs"
+    local = session.get("local_generator")
+    boot = Path("/usr/bin/false") if local else tree.parent / "generator-emacs"
     marks = None
     stage = session.get("stage", "globals")
     try:
@@ -685,6 +703,15 @@ def prepare_native(source, tree, kit, work, jobs, env, links, objects, session, 
                                         ("unicode", "admin/unidata", "ready")):
             if stage == step:
                 goals = ["all"]
+                if local and step == "unicode":
+                    # charscript and emoji-zwj need no Emacs. The pinned
+                    # tree already includes the macuvs.h needed by macfont.
+                    # Other Unicode data must wait until after linking.
+                    generate_input(tree, boot, env, folder, ["charscript.el", "emoji-zwj.el"], jobs=jobs)
+                    generate_input(tree, boot, env, "lisp", ["update-subdirs"])
+                    session["resource_step"] = 1
+                    stage = session["stage"] = following
+                    continue
                 if step == "unicode" and ((source / "admin/unidata/unidata-gen.elc").exists()
                                           or (source / "lisp/international/uni-category.el").exists()):
                     # An already built checkout can contain lazy accessors
@@ -703,7 +730,64 @@ def prepare_native(source, tree, kit, work, jobs, env, links, objects, session, 
         raise NativeImportError(f"Native preparation failed at {stage}: {exc}") from exc
 
 
-def convert(source, kit, work, jobs, bootstrap, *, compile_app=False, retry=False, snapshot=None):
+def local_generator(tree, kit, work, jobs, env, session, links):
+    """Make the data generator from the very native units we will install."""
+    stage = session.get("generator_stage", "link")
+    boot = tree / "src/bootstrap-emacs"
+    launcher = boot.parent / "lispect-generator"
+    build = work / "compiled/build"
+    if stage == "link":
+        groups = {g: [name for name, _ in session["native_sources"][g]] for g in ("gnu", "helpers", "core")}
+        with REBUILD["prepare"](work / "compiled", kit):
+            verified = KIT["compile_native"](kit, build, jobs, groups, None)
+            KIT["link"](build, None, session["settings"]["core"]["link"], links, jobs, verified)
+        binary = build / "core/temacs"
+        for path in (boot, boot.parent / "temacs"):
+            # Replace private copies atomically, never follow a stale link.
+            with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
+                copy = Path(tmp) / path.name
+                shutil.copy2(binary, copy)
+                copy.replace(path)
+        stage = session["generator_stage"] = "dump"
+    if stage == "dump":
+        print("Bootstrap: dumping the source-built temacs using ldefs-boot.el", flush=True)
+        (tree / "native-lisp").mkdir(exist_ok=True)
+        dump = boot.with_suffix(".pdmp")
+        dump.unlink(missing_ok=True)
+        start_env = dict(env, LC_ALL="C", EMACSPATH=str(boot.parent),
+                         EMACSDATA=str(tree / "etc"), EMACSDOC=str(tree / "etc"))
+        with (work / "generator.log").open("wb") as log:
+            subprocess.run(["./temacs", "-batch", "-l", "loadup", "--temacs=pbootstrap",
+                            "--bin-dest", str(boot.parent) + "/", "--eln-dest", str(tree) + "/"],
+                           env=start_env, cwd=boot.parent, stdout=log, stderr=subprocess.STDOUT, check=True)
+        if dump.is_symlink() or not dump.is_file() or not dump.stat().st_size:
+            raise ValueError("Source bootstrap did not produce a dump")
+        # Several nested upstream recipes explicitly unexport EMACS*.
+        # Restrict the source-built generator to this private tree even
+        # when invoked by an indirect sub-make from a different directory.
+        paths = {"EMACSLOADPATH": tree / "lisp", "EMACSDATA": tree / "etc",
+                 "EMACSDOC": tree / "etc", "EMACSPATH": boot.parent}
+        exports = "".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in paths.items())
+        REBUILD["save"](launcher, ("#!/bin/sh\nset -eu\n" + exports +
+                                    f'exec {shlex.quote(str(boot))} "$@"\n').encode())
+        launcher.chmod(0o700)
+        stage = session["generator_stage"] = "unicode"
+    if stage == "unicode":
+        # Do not regenerate the already compiled macuvs.h during this pass.
+        extra = (b".PHONY: lp-unicode\nlp-unicode: $(unifiles) $(addprefix $(unidir)/,"
+                 b"charprop.el emoji-labels.el uni-scripts.el uni-confusable.el idna-mapping.el)\n")
+        generate_input(tree, launcher, env, "admin/unidata", ["-W", "unidata-gen.el", "lp-unicode"],
+                       jobs=jobs, extra=extra)
+        stage = session["generator_stage"] = "resources"
+    if stage == "resources":
+        generate_resources(tree, launcher, env, session, lambda: jobs)
+        session["resources"] = True
+        stage = session["generator_stage"] = "ready"
+    if stage != "ready":
+        raise ValueError("Invalid source generator checkpoint")
+
+
+def convert(source, kit, work, jobs, bootstrap=None, *, compile_app=False, retry=False, snapshot=None):
     # Keep the bootstrap-only environment out of the object cache keys.
     kit.mkdir(parents=True, exist_ok=retry)
     try:
@@ -725,12 +809,24 @@ def convert(source, kit, work, jobs, bootstrap, *, compile_app=False, retry=Fals
         inventory = session["native_sources"]
         objects = [name for name, _ in inventory["core"]]
         boot = tree.parent / "generator-emacs"
-        marks = prepare_native(source, tree, kit, work, jobs, env, links, objects, session, compile_app, retry)
+        local = bootstrap is None
+        marks = prepare_native(source, tree, kit, work, jobs, env, links, objects, session, compile_app or local, retry)
         def generate(available):
             generate_resources(tree, boot, env, session, available)
-        native_group(tree, kit, "core", objects, jobs, core, work=work, retry=retry, marks=marks,
-                     build=build if compile_app else None, session=session,
-                     generate=None if session.get("resources") else generate)
+        # The snapshot includes the isolated generator and every configured
+        # dependency. A failure after linking can resume at that exact stage.
+        linked = (local and session.get("restored") and
+                  session.get("generator_stage") in ("dump", "unicode", "resources", "ready"))
+        if not linked:
+            native_group(tree, kit, "core", objects, jobs, core, work=work, retry=retry, marks=marks,
+                         build=build if compile_app or local else None, session=session,
+                         generate=None if local or session.get("resources") else generate)
+        if local:
+            try:
+                local_generator(tree, kit, work, jobs, env, session, links)
+            except (ValueError, OSError, subprocess.CalledProcessError, KeyboardInterrupt) as exc:
+                stage = session.get("generator_stage", "link")
+                raise NativeImportError(f"Source bootstrap failed at {stage}: {exc}") from exc
         import_elisp(tree, kit, work, jobs, retry, {
             "format": KIT["FORMAT"], "native": KIT["NATIVE_FORMAT"], "native_sources": inventory,
             "link": core["link"], "helper_links": links,

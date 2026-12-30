@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 from threading import Event, Lock
 import zlib
+import binascii
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("LISPECT_EMACS_BIN", ROOT / "target/arm64"))
@@ -257,7 +258,7 @@ def prepare_programs(build, rows, jobs, tool, version, order):
 
 
 class CheckedCode:
-    """Short-lived output from strict lowering. Never persist generated C."""
+    """Validated native images staged in memory before publication."""
     def __init__(self, profile, budget=96 << 20):
         self.profile = profile.encode()
         self.remaining = budget
@@ -313,7 +314,10 @@ class CheckedCode:
         if len(group) != len(spans):
             raise ValueError("Unexpected checked code")
         for src, (start, end) in zip(group, spans):
-            block = zlib.compress(memoryview(data)[start:end], 1)
+            image = binascii.unhexlify(memoryview(data)[start:end])
+            if not image.startswith(bytes.fromhex("cffaedfe0c0000010000000006000000")):
+                raise ValueError("Invalid ARM64 dynamic library")
+            block = zlib.compress(image, 1)
             with self.lock:
                 if len(block) <= self.remaining:
                     self.blocks[src] = block
@@ -403,14 +407,14 @@ def check(build, jobs, tool=TOOL, *, code=None):
             expected.append(f"checked\t{len(rows[src])}")
         try:
             if code is not None and code.remaining:
-                command[2] = "--emit-batch"
+                command[2] = "--emit-arm64"
                 proc = subprocess.run(command, capture_output=True, input=code.profile)
                 if not proc.returncode:
                     code.accept(group, expected, proc.stdout)
                     return [(pending[p][0], pending[p][1], [], False) for p in group]
                 # The checker stops at the first failed unit. Keep the exact
                 # prefix only if a complete, attributable rejection follows.
-                # No C from a failed batch can reach the linker.
+                # No image from a failed batch can be published.
                 try:
                     spans, lines = code.frames(expected, proc.stdout, diagnostics=True)
                     failed = rejected(group[len(spans)], lines)
@@ -559,15 +563,8 @@ def compile_units(build, stage, jobs, env, tool=TOOL):
     def link_checked(src):
         label, key, result = pending[src]
         out = Path(scratch) / result.name
-        # Match en-compile. Preloaded functions use -O3, lazy ones -O2.
-        opt = "-O3" if src.parent == build else "-O2"
-        command = ["clang", "-arch", "arm64", "-std=c11", "-dynamiclib",
-                   "-fno-strict-aliasing", opt, "-mcpu=native",
-                   "-Wl,-undefined,dynamic_lookup", "-x", "c", "-", "-o", out]
-        linked = subprocess.run(command, env=worker_env, capture_output=True,
-                                input=zlib.decompress(code.blocks.pop(src)))
-        if linked.returncode:
-            return label, None, linked.stderr.decode(errors="replace").strip() or "failed ELN", False
+        # Lispect has already emitted the signed Mach-O image.
+        save(out, zlib.decompress(code.blocks.pop(src)))
         return linked_unit(label, key, result, out)
 
     def compile_group(group):

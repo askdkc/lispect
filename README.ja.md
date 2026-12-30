@@ -19,12 +19,12 @@ curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | ba
 
 ## macOS で Emacs をビルド
 
-Apple Silicon 版 macOS で Emacs 31.1.90 のソースディレクトリに移動して実行します。データ生成には既存の Emacs が必要です。出力先には未使用の名前を指定します。
+Apple Silicon 向けのスタンドアロン配布物を使い、対応する Emacs 31.1.90 のソースディレクトリで実行します。変換済みの Lispect ソースから起動用エディタを生成します。既存の Emacs、Clang、LLVM の開発ツール、Python、Make は不要です。
 
 ```sh
 lispect compile . --plan
-lispect compile . -o "$HOME/Applications/Lispect Emacs 31.app"
-open "$HOME/Applications/Lispect Emacs 31.app"
+lispect compile .
+open "../Lispect Emacs.app"
 ```
 
 [Emacs の事前準備](docs/emacs-macos.ja.md) · [詳細ガイド](GUIDE.ja.md) · [Windows](docs/binaries.md#windows) · [Downloads](https://github.com/askdkc/lispect/releases/latest)

@@ -604,10 +604,34 @@
         (em-ir-check-source program s)
         program)
     (em-ir-project s)))
+; File jobs keep the transient Lispect program in the worker. The
+; lossless check walks each of its instructions against the exact
+; source sent to the loader. Keep code only for --emit-lispect.
+(defun em-ir-files ((emit bool) (manifest str) (inventory bool)) unit
+  (let ((rows (split-lines (read-file manifest))))
+    (require (= (rem (size rows) 3) 0) "E_ELISP_IR: incomplete file job")
+    (fold (i 0 (/ (size rows) 3)) (k 0)
+      (let* ((p (* i 3)) (from (get rows p)) (to (get rows (+ p 1))) (keep (get rows (+ p 2)))
+             (input (if emit (ez-input (console "read-hex" from)) (ez-decode (read-file from))))
+             (s (get input 0)) (program (em-ir-convert s emit))
+             (text (if emit s program)))
+        (when (/= keep "")
+          (require emit "E_ELISP_IR: cannot re-export during projection")
+          (ez-write keep (ez-module program (tag input)) ""))
+        (if (= from to)
+          (require emit "E_ELISP_IR: project output cannot replace its input")
+          (ez-write to text (tag input)))
+        (when inventory (print (cat (if (ez-source-only text 0) "S " "B ") to)))
+        0))
+    (progn0)))
 (defun em-ir-main () unit
   (require (>= (argc) 2) "usage: lispect-emacs emit-lispect|project-elisp FILE")
   (let ((emit (= (arg 0) "emit-lispect")))
-    (if (= (argc) 2) (write (em-ir-convert (read-file (arg 1)) emit))
+    (cond
+      ((= (argc) 2) (write (em-ir-convert (read-file (arg 1)) emit)))
+      ((and (= (argc) 3) (or (= (arg 1) "--files") (= (arg 1) "--inventory")))
+       (em-ir-files emit (arg 2) (= (arg 1) "--inventory")))
+      (else
       (let ((input (read-file "-")) (cursor (node "0")))
         (require (and (= (arg 1) "--batch") (<= (argc) 66)) "E_ELISP_IR: invalid batch")
         (fold (i 2 (argc)) (k 0)
@@ -615,7 +639,7 @@
                  (n (em-init-number (node (arg i)) (+ 1 (- (bytes input) start))))
                  (data (em-ir-convert (slice input start (+ start n)) emit)))
             (print (decimal (bytes data))) (write data) (em-advance cursor n) 0))
-        (require (= (pos cursor) (bytes input)) "E_ELISP_IR: trailing batch bytes")))))
+        (require (= (pos cursor) (bytes input)) "E_ELISP_IR: trailing batch bytes"))))))
 
 ; Escape all non-ASCII bytes for the intermediate C translation unit.
 (defun em-string ((s str)) str

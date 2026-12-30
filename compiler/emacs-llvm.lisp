@@ -26,10 +26,12 @@
 ; Alloca slots for value-producing branches are promoted by LLVM.
 (defun ml-id ((c node)) str
   (move c (+ (pos c) 1)) (cat "v" (tag c)))
-(defun ml-out ((c node) (line0 str)) unit (put (at c 0) line0))
+(defun ml-out ((c node) (line0 str)) unit
+  ; The typed object backend requires an explicit memory alignment.
+  (put (at c 0) (if (begins line0 "store i64 ") (cat line0 ", align 8") line0)))
 (defun ml-value ((c node) (rhs str)) str
   (let ((v (cat "%" (ml-id c))))
-    (ml-out c (cat3 v " = " rhs)) v))
+    (ml-out c (cat4 v " = " rhs (if (begins rhs "load i64, ptr ") ", align 8" ""))) v))
 (defun ml-test ((c node) (v str)) str
   (ml-value c (cat3 "icmp ne i64 " v ", 0")))
 (defun ml-seq ((c node) (env node) (x node) (start i64)) str

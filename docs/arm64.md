@@ -12,24 +12,27 @@ Open a new terminal to use `lispect`.
 
 ## Build Emacs
 
-The Emacs 31.1.90 ELN build supports Darwin 27.2.0 and 27.3.0 on Apple silicon.
-Choose a source path without spaces. Install Command Line Tools and Homebrew, then run the following command.
-
-```sh
-brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
-```
-
-From an Emacs 31.1.90 source directory, run the commands below. An existing Emacs generates Unicode tables, autoloads and manuals. Use `--bootstrap PATH` if Emacs is outside your PATH.
+Use the standalone Apple silicon package with GNU Emacs 31.1.90. From the top of a trusted source checkout, run
 
 ```sh
 lispect compile . --plan
-lispect compile . -o "$HOME/Applications/Lispect Emacs 31.app"
-open "$HOME/Applications/Lispect Emacs 31.app"
+lispect compile .
+open "../Lispect Emacs.app"
 ```
 
-Choose an unused destination. The command converts the configured C, Objective-C and Emacs Lisp inputs, builds the app and checks it after installation. Use `--work DIR` to place temporary files and caches on another volume. Repeating the same command checks the previous results before reusing them.
+The default output is a sibling of the checkout. To keep scratch files, build products and the application on an external drive, choose a private work directory and an unused application path.
 
-To keep an editable Lispect project, use `lispect compile . --emit-lispect ../emacs-project`. You can then run `lispect compile ../emacs-project -o "$HOME/Applications/Lispect Emacs 31.app"`. The existing `lispect emacs cross all` and `lispect emacs install` commands remain available for comparison builds.
+```sh
+lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app"
+```
+
+The packaged driver does not require an installed Emacs, Clang, LLVM toolchain, Python, Make, Autoconf or Texinfo. It uses the macOS shell, system frameworks and `codesign`. The package includes the runtime libraries for this profile, including GMP, GnuTLS, Tree-sitter and libgccjit. Lispect emits the distributed native Lisp units directly. A development checkout without the library pack uses the local runtime libraries listed in `ports/emacs-31.1.90/libraries`.
+
+Lispect matches the supplied C, Objective-C and header files against the supported sources. It compiles 177 editable native Lispect modules and five port objects. The modules preserve the earlier source conversion. Changed native sources that have no corresponding port stop the build and identify the affected paths. This is a version-specific frontend. Use `--emit-lispect ../emacs-project` for an editable project, then `lispect compile ../emacs-project` to build it. Pick a separate `--work` after editing a previously exported project.
+
+The driver converts Elisp in memory, generates the Unicode tables and autoloads with the newly built editor, and checks the actual primitive ABI. The pinned charset data and Info manuals have input digests. Lispect builds and signs the Mach-O images, verifies the startup dump, native functions, initializers, editor commands and garbage collection, then checks startup with both `-q` and `-Q`. The application still uses the Emacs object representation, its collector, bytecode for bootstrap and some nested closures, and macOS frameworks.
+
+Repeat the same command to resume an interrupted build or verify the installed app. The driver checks content hashes before reusing native objects, batches and native Lisp units. A new output path can reuse the signed application. Existing applications are preserved. The older `emacs cross` and comparison commands have separate development dependencies.
 
 ## Rebuild the compiler
 

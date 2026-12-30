@@ -4,7 +4,7 @@ set -euo pipefail
 
 install_package() {
     local src=$1 platform=$2 bin="$HOME/.local/bin" releases="$HOME/.local/share/lispect/releases"
-    local dest backup launcher profile line='export PATH="$HOME/.local/bin:$PATH"'
+    local dest backup launcher profile item line='export PATH="$HOME/.local/bin:$PATH"'
     mkdir -p "$bin" "$releases"
     if [[ -e "$bin/lispect" && ! -L "$bin/lispect" && ! -f "$bin/lispect" ]]; then
         echo "Cannot replace $bin/lispect: expected a file or symlink." >&2
@@ -12,7 +12,20 @@ install_package() {
     fi
     dest=$(mktemp -d "$releases/$platform.XXXXXXXX")
     if [[ $platform == macos-arm64 ]]; then
-        (cd "$src" && cp -R lispect LICENSE README.md Makefile bench bootstrap compiler docs emacs skills tests tools "$dest/")
+        (cd "$src" && cp -R lispect LICENSE bench bootstrap compiler emacs tests tools "$dest/")
+        # Older releases use a Makefile. Standalone builds carry editable
+        # ports and relocatable libraries with their notices instead.
+        for item in README.md Makefile docs skills ports emacs-libs; do
+            if [[ -e "$src/$item" ]]; then
+                cp -R "$src/$item" "$dest/"
+            fi
+        done
+        if [[ -f "$src/tools/emacs-driver.lisp" ]]; then
+            test -s "$dest/ports/emacs-31.1.90/units"
+            if [[ -d "$src/emacs-libs" ]]; then
+                test -s "$dest/emacs-libs/libraries"
+            fi
+        fi
         launcher=tools/lispect
         # The published 0.13.2 launcher requires both paths. Keep its signed
         # compiler intact and supply the defaults until the next release.

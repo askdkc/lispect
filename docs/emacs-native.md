@@ -20,7 +20,7 @@ target/arm64/lispect-emacs eln-strict tests/emacs-native.el target/sample.eln --
 ```
 
 Use a trusted executable. The default is `emacs` on PATH. The probe rejects
-unknown profiles before Clang is invoked. A new layout still needs a review
+unknown profiles before code generation. A new layout still needs a review
 of the helper slots, object representation and exported symbols. A matching
 profile cannot detect every local patch. Keep the generated units outside
 other builds' native caches. The [dynamic module](../bench/emacs/README.md)
@@ -93,7 +93,7 @@ Set `EMACS_TARGET=emacs-lispect` for the Lispect app. Use a separate
 `EMACS_OUT` directory for each target. This build uses Python 3 for
 scheduling and calls the Lispect frontend in batches of up to 16 files
 per worker. Each batch probes the target once. Each file has its own
-compiler state and Clang invocation at `-O0`. Lower `EMACS_JOBS` to
+compiler state and an independent native image. Lower `EMACS_JOBS` to
 reduce peak memory on smaller machines.
 
 Keep the source tree and build environment stable during the run. Use
@@ -117,9 +117,10 @@ and recovery.
 ## Implementation
 
 [emacs-native.lisp](../compiler/emacs-native.lisp) and the shared
-[frontend](../compiler/emacs-module.lisp) are written in Lispect. Apple
-Clang compiles the generated C translation unit and links the ARM64
-Mach-O file. The Lispect path does not invoke GCC's native Lisp compiler.
+[frontend](../compiler/emacs-module.lisp) are written in Lispect. The
+[ARM64 backend](../compiler/emacs-eln-arm64.lisp) and [Mach-O writer](../compiler/emacs-macho.lisp)
+emit each ELN directly. The diagnostic `emit-eln` command retains a C
+rendering. The standalone build uses the newly linked editor for the ABI probe.
 Both benchmarking paths use Emacs as the host.
 
 The generated entry points receive tagged Lisp objects. The Emacs ELN

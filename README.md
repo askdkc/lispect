@@ -19,12 +19,12 @@ In a new terminal, run `lispect` to start the REPL. Type `(quit)` or `:quit` to 
 
 ## Build Emacs on macOS
 
-Run these commands from the Emacs 31.1.90 source directory on Apple silicon. An existing Emacs generates build data. Choose an unused app name.
+From the supported Emacs 31.1.90 checkout on Apple silicon, the standalone package builds its own bootstrap editor. It reuses the matching Lispect port and requires no installed Emacs, Clang, LLVM toolchain, Python or Make.
 
 ```sh
 lispect compile . --plan
-lispect compile . -o "$HOME/Applications/Lispect Emacs 31.app"
-open "$HOME/Applications/Lispect Emacs 31.app"
+lispect compile .
+open "../Lispect Emacs.app"
 ```
 
 [Emacs prerequisites](docs/arm64.md#build-emacs) · [Full guide](GUIDE.md) · [Windows](docs/binaries.md#windows) · [Downloads](https://github.com/askdkc/lispect/releases/latest)

@@ -1,0 +1,41 @@
+; Bootstrap directly from the linked executable and ldefs-boot. All
+; later generators and the Elisp capture use the complete table set.
+; A generator dump has no Unicode data, so it must never be mistaken
+; for the byte compiler's bootstrap after generation has finished.
+(defun eb-editor-env ((env node)) unit
+  (eb-env "EMACSDATA" (eb-in env "work" "etc"))
+  (eb-env "EMACSDOC" (eb-in env "work" "etc"))
+  (eb-env "EMACSPATH" (eb-val env "bin")))
+(defun eb-bootstrap ((env node)) unit
+  (let* ((program (eb-in env "bin" "temacs")) (boot (eb-in env "bin" "bootstrap-emacs"))
+         (dump (cat boot ".pdmp")) (image (eb-sha program))
+         (unicode (eb-in env "work" "lisp/international/charprop.el"))
+         (loads (eb-in env "work" "lisp/loaddefs.el"))
+         (key (if (and (eb-file unicode) (eb-file loads))
+                (eb-hash (cat3 image (eb-sha unicode) (eb-sha loads))) image)))
+    (eb-editor-env env)
+    (unless (and (eb-hit dump key) (eb-check boot image))
+      (eb-log "Bootstrapping the source-built editor")
+      (eb-op "unset-environment" "EMACSLOADPATH")
+      (eb-mkdir (eb-in env "work" "native-lisp"))
+      (unless (eb-check boot image) (eb-unlink boot) (eb-binary program boot))
+      (eb-unlink dump)
+      (eb-cd (eb-val env "bin"))
+      (let ((cmd (eb-cmd program (eb-words "-batch -l loadup --temacs=pbootstrap --bin-dest"))))
+        (put cmd (cat (eb-val env "bin") "/")) (put cmd "--eln-dest")
+        (put cmd (cat (eb-val env "work") "/"))
+        (eb-logged cmd (eb-in env "logs" "bootstrap")))
+      (eb-commit dump key)
+      (eb-cd (eb-val env "root")))
+    (eb-set env "boot" boot)
+    (eb-set env "lisp" (eb-in env "work" "lisp"))
+    (eb-env "EMACSLOADPATH" (eb-val env "lisp"))))
+(defun eb-emacs ((env node)) node (two (eb-val env "boot") (node "-Q") (node "--batch")))
+(defun eb-eval ((cmd node) (expr str)) unit (put cmd "--eval") (put cmd expr))
+(defun eb-loader ((env node)) node
+  (let ((cmd (eb-emacs env)))
+    ; Limit GC churn in short-lived workers, with a shared budget even
+    ; when --jobs is large. This never changes the user's startup image.
+    (eb-eval cmd (cat3 "(setq native-comp-jit-compilation nil max-lisp-eval-depth 4200 org--inhibit-version-check t gc-cons-threshold "
+                       (decimal (dt-min 48000000 (/ 288000000 (eb-level env)))) ")"))
+    cmd))

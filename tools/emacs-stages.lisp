@@ -1,0 +1,125 @@
+; Each stage records the artifacts needed to resume it. Input roots and
+; published outputs are independent of transient working files and logs.
+(defun es-file-key ((base str) (names node)) str
+  (let ((parts (node "")))
+    (each names (lambda ((file node)) unit
+      (put parts (tag file)) (put parts (eb-sha (eb-path base (tag file))))))
+    (eb-hash (eb-text parts))))
+(defun es-tree-key ((base str)) str (es-file-key base (eb-files base "")))
+(defun es-raw-input ((name str)) bool
+  (and (not (or (dialect-suffix name ".elc") (dialect-suffix name ".eln")
+                (dialect-suffix name ".o") (dialect-suffix name ".pdmp")))
+       (or (and (begins name "etc/") (/= name "etc/DOC"))
+           (and (begins name "lisp/") (or (dialect-suffix name ".el") (eb-data-file name)))
+           (begins name "leim/") (begins name "admin/"))))
+(defun es-loader-key ((env node)) str
+  (let ((src (eb-val env "source")))
+    (if (eb-flag env "project")
+      (let ((names (node "")))
+        (each (eb-words "elisp.txt bytecode.txt") (lambda ((n node)) unit (put names (tag n))))
+        (each (eb-words "elisp Contents") (lambda ((n node)) unit (eb-all names (eb-files src (tag n)))))
+        (es-file-key src names))
+      (let ((names (node "")) (skip0 (eb-indexed (eb-rows (eb-in env "ports" "generated")))))
+        (each (eb-words "lisp etc leim admin/unidata admin/grammars admin/charsets")
+          (lambda ((dir node)) unit
+            (each (eb-files src (tag dir)) (lambda ((f node)) unit
+              (when (and (es-raw-input (tag f)) (not (found (named-lookup skip0 (tag f)))))
+                (put names (tag f)))))))
+        (es-file-key src names)))))
+(defun es-source-key ((env node)) str
+  (if (not (eb-flag env "adopt-export")) (es-loader-key env)
+    (let* ((src (eb-val env "source")) (receipt (eb-in env "work" "exported"))
+           (key (read-file (eb-in env "work" "source-key"))))
+      (require (and (= (bytes key) 64) (= (read-file receipt) (eb-pair src (es-tree-key src))))
+               "Edited export. Use a separate --work directory to compile the edited project.")
+      key)))
+(defun es-program-key ((env node)) str
+  (if (and (eb-flag env "project") (not (eb-flag env "adopt-export")))
+    (let ((src (eb-val env "source")) (paths (eb-words "core.lisp posix.lisp primitives.lisp")))
+      (each (eb-words "core gnu helpers runtime") (lambda ((part node)) unit
+        (when (eb-dir (eb-path src (tag part))) (eb-all paths (eb-files src (tag part))))))
+      (es-file-key src paths))
+    ""))
+(defun es-ready ((env node) (name str)) bool
+  (let ((p (eb-in env "work" (cat "stage-" name))))
+    (and (eb-file p) (= (read-file p) (eb-val env "source-key")))))
+(defun es-done ((env node) (name str)) unit
+  (eb-save (eb-in env "work" (cat "stage-" name)) (eb-val env "source-key")))
+(defun es-source ((env node)) unit
+  (let* ((stamp (eb-in env "work" "source-key")) (key (es-source-key env)))
+    (eb-set env "source-key" key)
+    (eb-set env "program-key" (es-program-key env))
+    (if (eb-missing stamp) (eb-write stamp key)
+      (require (and (eb-file stamp) (= (read-file stamp) key))
+               "Elisp or resource inputs changed. Choose another --work directory."))))
+(defun es-seal-inputs ((env node)) unit
+  (let ((key (eb-input-key env)))
+    (eb-save (eb-in env "work" "input-key") key)
+    (eb-set env "input-key" key)
+    (es-done env "inputs")))
+(defun es-tables ((env node)) unit
+  (require (= (bytes (eb-val env "source-key")) 64) "Missing source receipt")
+  (unless (es-ready env "inputs")
+    (if (eb-flag env "project") (ex-restore env)
+      (progn
+        (unless (es-ready env "checkout")
+          (eb-save (eb-in env "work" "elisp.txt") (eb-text (eb-checkout env)))
+          (es-done env "checkout"))
+        (eb-bootstrap env)
+        (unless (es-ready env "unicode") (eb-unicode env) (es-done env "unicode"))
+        (unless (es-ready env "dictionaries") (eb-dictionaries env) (es-done env "dictionaries"))
+        (unless (es-ready env "indexes") (eb-indexes env) (es-done env "indexes"))
+        (eb-finish-inputs env)))
+    (es-seal-inputs env))
+  (unless (eb-flag env "input-key")
+    (let ((key (eb-input-key env)))
+      (require (= key (read-file (eb-in env "work" "input-key"))) "Changed loader inputs")
+      (eb-set env "input-key" key))))
+(defun es-preload-digest ((env node)) str
+  (let* ((work (eb-val env "work"))
+         (n (size (eb-rows (eb-path work "selected.sexp"))))
+         (files (eb-words "selected.sexp preloaded.txt profile site-load.el inline.el library-loader.el lispect-runtime.el")))
+    (fold (i 0 (/ (+ n 99) 100)) (k 0) (put files (cat (ec-pre-name i) ".el")) 0)
+    (es-file-key work files)))
+(defun es-abi ((s str)) str
+  (require (and (= (bytes s) 16) (= s (eb-base s)) (begins s "31_1_90-")
+                (fold (i 8 16) (ok true)
+                  (let ((c (byte-at s i)))
+                    (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
+           "Invalid saved ABI")
+  s)
+(defun es-preloads ((env node) (book node) (key str)) unit
+  (let* ((path (eb-in env "work" "selection.id")) (record (if (eb-file path) (eb-split (read-file path) 10) (node ""))))
+    (if (and (= (size record) 3) (= (get record 0) key))
+      (progn
+        (require (= (get record 2) (es-preload-digest env)) "Preload outputs changed after selection")
+        (eb-set env "version" (es-abi (get record 1)))
+        (eb-log "Reusing verified preload selection"))
+      (progn
+        (ec-selection env book)
+        (eb-save path (eb-pair (eb-pair key (eb-val env "version")) (es-preload-digest env)))))))
+(defun es-captures ((env node)) unit
+  (let* ((work (eb-val env "work")) (stamp (eb-in env "work" "captured"))
+         (key (eb-hash (cat4 (eb-val env "byte-key") (eb-val env "byte-result")
+                            (eb-val env "tool-emacs") (eb-sha (eb-in env "root" "tools/emacs-inventory.el"))))))
+    (if (and (eb-file stamp) (begins (read-file stamp) (cat key "\n")))
+      (let* ((stored (eb-split (read-file stamp) 10)) (version (get stored 1)))
+        (eb-set env "version" (es-abi version))
+        (eb-log (cat "Reusing verified captured units for ABI " version)))
+      (let* ((book (ec-read env (eb-in env "work" "sites") true))
+             (scan (eb-in env "work" "unconverted.tsv")))
+        (eb-log "Selecting preloaded and on-demand definitions")
+        (es-preloads env book key)
+        (ec-bindings env book)
+        (unless (eb-hit scan key)
+          (ec-inventory env (eb-val env "lisp") scan "")
+          (eb-commit scan key))
+        (ec-expected env book scan true)
+        (ep-libraries env book)
+        (eb-save stamp (eb-pair key (eb-val env "version")))))))
+(defun es-code ((env node)) unit
+  (eb-bootstrap env)
+  (eb-hooks env)
+  (eb-bytecode env)
+  (es-captures env)
+  (el-build env))

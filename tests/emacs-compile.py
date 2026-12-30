@@ -56,7 +56,7 @@ for extra in (["--jobs", "0"], ["--jobs", "65"], ["--work", source / "bad"],
 with patch("shutil.which", side_effect=lambda name, **kw: None if name in ("makeinfo", "clang") else "/tool"), \
      redirect_stdout(StringIO()) as log:
     driver["source_preflight"](None, True)
-    assert "Missing bootstrap" in log.getvalue() and "clang, makeinfo" in log.getvalue()
+    assert "no installed Emacs" in log.getvalue() and "clang, makeinfo" in log.getvalue()
     try:
         driver["source_preflight"](tool, False)
     except ValueError as exc:
@@ -115,6 +115,8 @@ for emit_only in (True, False):
 
     states = []
     with patch.dict(driver["compile_project"].__globals__, run=run,
+                    prepare_tools=lambda directory, jobs, known: run("tools", directory, jobs, known),
+                    prepared_tools=lambda _: {},
                     fingerprint=lambda paths, *rest, published_as=None: str([published_as] if published_as else paths), compiler_key=lambda: "version",
                     record=lambda path, state: states.append(dict(state))), \
          patch.dict(driver["INSTALL"], install=publish), \
@@ -125,8 +127,7 @@ for emit_only in (True, False):
         assert mkdir.call_count == 3
         mkdir.assert_any_call(parents=True)
         mkdir.assert_any_call(mode=0o700, exist_ok=True)
-    assert events[:2] == [("make", "-j3", "emacs-core", "emacs-module", f"ARM_OUT={work / 'compiler'}",
-                           f"OUT={work / 'selfhost'}", "EMACS_TOOL_BOOTSTRAP=1"), ("convert", work / "kit")]
+    assert events[:2] == [("tools", work / "compiler", 3, {}), ("convert", work / "kit")]
     if emit_only:
         assert len(events) == 2 and len(states) == 1 and "audit" not in states[0]
     else:
@@ -301,15 +302,11 @@ fail_last = False
 
 def invoke(cmd, **options):
     commands.append(cmd)
-    if cmd[0] == "clang":
-        assert options["input"] == b"checked C" and cmd[-2] == "-o"
-        assert ("-O2" if cmd[-1].name.startswith("lib-") else "-O3") in cmd
-        put(cmd[-1], b"native")
-        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+    assert cmd[0] != "clang", "external ELN backend used"
     assert cmd[0] == compiler
-    if cmd[1].startswith("check-") and cmd[2] == "--emit-batch":
+    if cmd[1].startswith("check-") and cmd[2] == "--emit-arm64":
         assert options["input"] == b"validated test profile"
-        result = b"".join(f"checked\t{files[path].count(b'(defun ')}\t9\nchecked C".encode()
+        result = b"".join(f"checked\t{files[path].count(b'(defun ')}\t32\ncffaedfe0c0000010000000006000000".encode()
                           for path in cmd[3::2])
         return subprocess.CompletedProcess(cmd, 0, result, b"")
     if cmd[1].startswith("check-") and cmd[2] == "--batch":
@@ -375,7 +372,7 @@ def check_batch_retry():
     visited, attempts = [], []
 
     def check_batch(cmd, **opts):
-        assert cmd[1:3] == ["check-library", "--emit-batch"]
+        assert cmd[1:3] == ["check-library", "--emit-arm64"]
         attempts.append(len(cmd[3::2]))
         response = bytearray()
         for path in cmd[3::2]:
@@ -383,7 +380,7 @@ def check_batch_retry():
             if path.stem in rejected:
                 response.extend(f"reject\t1\tf{path.stem[4:]}\tunsupported\n".encode())
                 return subprocess.CompletedProcess(cmd, 1, bytes(response), b"rejected")
-            block = b"checked C\nreject\tinside C\n"
+            block = b"cffaedfe0c0000010000000006000000" + b"\nreject\tin data\n".hex().encode()
             response.extend(f"checked\t1\t{len(block)}\n".encode() + block)
         return subprocess.CompletedProcess(cmd, 0, bytes(response), b"")
 
@@ -510,7 +507,7 @@ with patch.object(Path, "mkdir"), patch.object(Path, "resolve", lambda path: pat
     plan["compile_units"](b, stage, 1, {}, compiler)
     assert len(probes) == 1
     assert [cmd[1] for cmd in commands].count("emit-lispect") == 1
-    assert sum(cmd[0] == "clang" for cmd in commands) == 3
+    assert sum(p.suffix == ".eln" for p in files if stage in p.parents) == 3
     assert not any(cmd[1].startswith("eln-") for cmd in commands)
     assert [cmd[1] for cmd in commands].count("check-library") == 1
     commands.clear()
@@ -518,7 +515,7 @@ with patch.object(Path, "mkdir"), patch.object(Path, "resolve", lambda path: pat
     assert not commands
     files[src] = header + b"(defun a () 3)\n"
     plan["compile_units"](b, stage, 1, {}, compiler)
-    assert [cmd[1] for cmd in commands] == ["emit-lispect", "check-library", "-arch"]
+    assert [cmd[1] for cmd in commands] == ["emit-lispect", "check-library"]
     try:
         list(kit["initializers"](raw, [(0, len(raw), "bad")], 0))
     except ValueError:
@@ -562,7 +559,7 @@ with patch.object(Path, "mkdir"), patch.object(Path, "resolve", lambda path: pat
               ("emit-lispect", "check-library", "eln-library-batch")}
     assert counts == {"emit-lispect": 26, "check-library": 26, "eln-library-batch": 0}
     assert len(probes) == 1
-    assert sum(cmd[0] == "clang" for cmd in commands) == len(extra)
+    assert all(stage / f"lispect/lib-{i}.eln" in files for i in extra)
     print("1618 changed mock units:", counts, "ABI probes:", len(probes))
 
     check_batch_retry()
@@ -579,7 +576,7 @@ for bad in (b"checked\t1\t0\n", b"checked\t2\t1\nx", b"checked\t1\t3\nx", b"chec
     else:
         raise AssertionError("invalid checked output accepted")
     assert not code.blocks
-code.accept([src], ["checked\t1"], b"checked\t1\t1\nx")
+code.accept([src], ["checked\t1"], b"checked\t1\t32\ncffaedfe0c0000010000000006000000")
 assert not code.blocks
 packets = [(i, "2 2 192 193 33 135", 0) for i in range(15223)]
 groups = list(kit["initializer_batches"](packets, 6))

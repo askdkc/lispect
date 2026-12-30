@@ -22,6 +22,45 @@
       (redirect input 0) (redirect out 1) (redirect errors 2)
       (sys_execvp (field v 8) (+ v 8)) (sys__exit 127))
     (sys_free v) (wait_child pid)))
+; Bounded build jobs. The first line names a new log file, the second
+; an absolute executable, and remaining lines are individual arguments.
+; The driver waits for its own children, including after a sibling fails.
+(defun io_start ((d i64) (src i64)) i64
+  (let* ((s (check_ptr (sys_strdup src))) (n (sys_strlen s))
+         (v (storage (* 8 4098))) (count (fold (i 0 n) (k 0)
+            (if (/= (ld8 (+ s i)) 10) k
+              (progn
+                (when (>= k 4096) (die (addr "too many arguments")))
+                (st8 (+ s i) 0)
+                (st (+ v (* k 8)) (+ (+ s i) 1)) (+ k 1))))))
+    (when (or (= count 0) (/= (ld8 s) 47) (/= (ld8 (ld v)) 47)) (die (addr "expected absolute job paths")))
+    (let* ((f (sys_fopen s (addr "wbx"))))
+      (when (= f 0) (die (addr "cannot create job log")))
+      (flush_output)
+      (let* ((pid (sys_fork)))
+        (when (= pid 0)
+          (let* ((fd (sys_fileno f)))
+            (when (or (< (sys_dup2 fd 1) 0) (< (sys_dup2 fd 2) 0)) (sys__exit 126))
+            (when (> fd 2) (sys_close fd)))
+          (sys_execv (ld v) v) (sys__exit 127))
+        (sys_fclose f) (sys_free s) (sys_free v)
+        (decimal_out d pid)))))
+(defun io_wait ((d i64) (s i64)) i64
+  (let* ((pid (sys_strtoll s 0 10)))
+    (when (or (<= pid 0) (> pid 2147483647)) (die (addr "invalid process ID")))
+    (decimal_out d (wait_child pid))))
+; Return the finished PID and exit status together. The project driver
+; owns its children and can immediately refill whichever slot became free.
+(defun io_wait_next ((d i64)) i64
+  (let* ((status (storage 16)) (slot (+ status 8)))
+    (st slot (sys_waitpid -1 status 0))
+    (while (and (< (ld slot) 0) (= (ld32 (sys___error)) 4))
+      (st slot (sys_waitpid -1 status 0)))
+    (when (<= (ld slot) 0) (die (addr "no pending build job")))
+    (let* ((s (ld32 status)) (signal0 (logand s 127))
+           (code (if (= signal0 0) (logand (shr s 8) 255) (+ 128 signal0))))
+      (decimal_out d (+ (shl (ld slot) 8) code)))
+    (sys_free status)))
 ; Project builds can keep compiler scratch I/O on the same volume as
 ; their outputs. Preserve the libc default for other invocations.
 (defun process_scratch () i64

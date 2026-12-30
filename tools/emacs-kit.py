@@ -403,20 +403,39 @@ def port_jobs(kit, work, runtime=None):
 def link(build, helpers, flags, helper_flags, jobs, verified):
     core = build / "core"
     archive, _ = REBUILD["bootstrap_links"](build, None, verified)
+    # A source-only bootstrap needs the same executable before the Lisp
+    # and manual generators can run. Do not relink it at bundle time.
+    names = REBUILD["objects"](core)
+    outputs = [core / "temacs", build / "link.map", build / "make-fingerprint"]
+    receipt = build / "temacs.json"
+    key = REBUILD["key"]([verified, names, PORTS, flags, helper_flags.get("make-fingerprint", []),
+                          REBUILD["digest"](archive)])
+    saved = json.loads(receipt.read_text()) if receipt.is_file() else {}
+    reuse = (saved.get("key") == key and all(not p.is_symlink() and p.is_file()
+             and REBUILD["digest"](p) == saved.get(p.name) for p in outputs)
+             and os.access(outputs[0], os.X_OK) and os.access(outputs[2], os.X_OK))
 
     def link_helper(prog):
         folder = helpers if PROGRAMS[prog] else build
         objs = [prog + '.o'] + (['pop.o'] if prog == 'movemail' else [])
         run('clang', '-arch', 'arm64', *objs, archive, *helper_flags.get(prog, []), '-o', folder / prog, cwd=build / 'helpers')
 
+    programs = [name for name, folder in PROGRAMS.items() if folder and helpers is not None]
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        main = pool.submit(run, "clang", "-arch", "arm64", "-O2", "-o", "temacs", "core.o",
-                           *REBUILD["objects"](core), *PORTS, archive, *flags,
-                           "-Wl,-map,../link.map", cwd=core)
-        list(pool.map(link_helper, [name for name in PROGRAMS if name != "make-docfile"]))
-        main.result()
-    run(build / 'make-fingerprint', 'temacs', cwd=core)
-    run('codesign', '--force', '--sign', '-', 'temacs', cwd=core)
+        if not reuse:
+            main = pool.submit(run, "clang", "-arch", "arm64", "-O2", "-o", "temacs", "core.o",
+                               *names, *PORTS, archive, *flags, "-Wl,-map,../link.map", cwd=core)
+            programs.append("make-fingerprint")
+        list(pool.map(link_helper, programs))
+        if not reuse:
+            main.result()
+    if reuse:
+        print("Reusing verified temacs link", flush=True)
+    else:
+        run(build / 'make-fingerprint', 'temacs', cwd=core)
+        run('codesign', '--force', '--sign', '-', 'temacs', cwd=core)
+        REBUILD["save"](receipt, json.dumps({"key": key, **{p.name: REBUILD["digest"](p)
+                                                           for p in outputs}}, sort_keys=True).encode())
 
 
 def byte_compile(kit, dest, jobs, env, progress):
@@ -1819,6 +1838,18 @@ def project_inputs(kit, config, *, native_only=False):
     return runtime, paths, groups
 
 
+def compile_native(kit, build, jobs, groups, runtime):
+    tasks = []
+    for group in groups:
+        edge = (runtime or ROOT / "emacs") / "closure-dispatch.lisp" if group == "core" else None
+        tasks.extend(REBUILD["unit_jobs"](BIN / "lispect-unit", kit / group, build / group, edge))
+    tasks.extend(port_jobs(kit, build / "core", runtime))
+    verified = REBUILD["run_jobs"](build, tasks, jobs, [BIN / "lispect-unit", BIN / "lispect-core", Path(__file__)])
+    if any(REBUILD["objects"](kit / g) != groups[g] or REBUILD["objects"](build / g) != groups[g] for g in groups):
+        raise ValueError("Native object inventory changed during compilation")
+    return verified
+
+
 def rebuild(kit, dest, jobs, *, native_only=False):
     config = json.loads((kit / 'kit.json').read_text())
     runtime, paths, groups = project_inputs(kit, config, native_only=native_only)
@@ -1826,14 +1857,8 @@ def rebuild(kit, dest, jobs, *, native_only=False):
         raise ValueError("use a separate destination")
     with REBUILD["prepare"](dest, kit) as marker:
         build = dest / "build"
-        tasks = []
-        for group in groups:
-            edge = (runtime or ROOT / "emacs") / "closure-dispatch.lisp" if group == "core" else None
-            tasks.extend(REBUILD["unit_jobs"](BIN / "lispect-unit", kit / group, build / group, edge))
-        tasks.extend(port_jobs(kit, build / "core", runtime))
-        verified = REBUILD["run_jobs"](build, tasks, jobs, [BIN / "lispect-unit", BIN / "lispect-core", Path(__file__)])
-        if (any(REBUILD["objects"](kit / g) != groups[g] or REBUILD["objects"](build / g) != groups[g] for g in groups)
-                or json.loads((kit / "kit.json").read_text()) != config):
+        verified = compile_native(kit, build, jobs, groups, runtime)
+        if json.loads((kit / "kit.json").read_text()) != config:
             raise ValueError("native build manifest changed during compilation")
         if native_only:
             return

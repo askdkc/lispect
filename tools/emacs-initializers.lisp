@@ -1,0 +1,72 @@
+; Reconstruct private constant pools from the byte compiler's preorder
+; traversal. Nested closures keep their original index, calling convention,
+; prototype size, and optional interactive command.
+(defun ei-numbers ((s str)) str
+  (require (and (> (bytes s) 0)
+                (= (fold (i 0 (bytes s)) (level 0)
+                     (let ((c (byte-at s i)))
+                       (cond ((= c 40) (+ level 1))
+                             ((= c 41) (require (> level 0) "Extra initializer delimiter") (- level 1))
+                             ((or (= c 32) (and (>= c 48) (<= c 57))) level)
+                             (else (error "Invalid initializer instructions") 0)))) 0))
+           "Unbalanced initializer instructions")
+  s)
+(defun ei-meta ((raw str) (interactive str)) str
+  (let* ((fields (eb-split raw 58)) (kind (get fields 0)))
+    (require (and (<= (size fields) 2) (<= (ec-number kind) 3)
+                  (= (= kind "3") (/= interactive ""))) "Invalid initializer flags")
+    (let ((doc (if (= kind "3") (cat3 "(command (" (ei-numbers interactive) "))") kind)))
+      (if (= (size fields) 1) doc
+        (cat4 "(proto " doc " " (cat (decimal (ec-number (get fields 1))) ")"))))))
+(defun ei-child ((root node) (s str)) unit
+  (let* ((fields (ec-fields s 3 32)) (path (eb-split (get fields 0) 46))
+         (n (size path)) (code (get fields 3)) (sep (eb-find code " | " 0)))
+    (require (and (> n 0) (<= n 64)) "Initializer closure nesting limit")
+    (let* ((parent (fold (i 0 (- n 1)) (p root)
+                     (let ((child (lookup p (get path i))))
+                       (require (found child) "Missing initializer parent") (at child 1))))
+           (idx (decimal (ec-number (get path (- n 1)))))
+           (meta (ei-meta (get fields 2) (if (< sep 0) "" (eb-tail code (+ sep 3)))))
+           (body (ei-numbers (if (< sep 0) code (slice code 0 sep))))
+           (arity0 (decimal (ec-number (get fields 1))))
+           (header (cat4 arity0 " " meta (cat3 " (" body ")"))))
+      (require (not (found (lookup parent idx))) "Duplicate initializer closure")
+      (push! parent (two idx (node header) (node ""))))))
+(defun ei-children ((children node) (out node)) unit
+  (each children (lambda ((row node)) unit
+    (put out (cat4 " (" (tag row) " " (get row 0)))
+    (ei-children (at row 1) out)
+    (put out ")"))))
+(defun ei-code ((row node)) str
+  (require (>= (size row) 5) "Missing initialization packet")
+  (let ((first (ei-numbers (get row 4))))
+    (if (= (size row) 5) (cat3 "(" first ")")
+      (let ((root (node "")) (out (node "")))
+        (fold (i 5 (size row)) (k 0) (ei-child root (get row i)) 0)
+        (put out (cat3 "(nested (" first ")"))
+        (ei-children root out) (put out ")") (join out "")))))
+(defun ei-lower ((env node) (packets node) (rows node) (from i64)) unit
+  (let* ((cmd (two (eb-tool env "emacs") (node "lower-init") (node "-")))
+         (output (split-lines (eb-run cmd (eb-text packets)))))
+    (require (= (size packets) (size output)) "Missing initializer code")
+    (fold (i 0 (size output)) (k 0)
+      (let* ((row (at rows (+ i from))) (s (get output i)))
+        (require (if (> (size row) 5)
+                   (or (begins s "(let ((lp-pool (copy-sequence lp-pool))) ")
+                       (begins s "(let ((lp-pool (vconcat lp-pool "))
+                   (or (begins s "(:lispect-init lp-pool ") (begins s "(:lispect-flow lp-pool ")))
+                 (cat4 "Unsupported initializer in " (get row 0) " at " (get row 1)))
+        (set-at! row 4 (at output i)) 0))
+    (progn0)))
+(defun ei-initializers ((env node) (book node)) i64
+  (let ((rows (node "")) (p (iv-num 0)))
+    (each (at book 1) (lambda ((file node)) unit
+      (set-at! file 1 (eb-sorted (at file 1)))
+      (eb-all rows (at file 1))))
+    (while (< (pos p) (size rows))
+      (let ((first (pos p)) (packets (iv-num 0)))
+        (while (and (< (pos p) (size rows)) (< (size packets) 1024) (< (pos packets) 524288))
+          (let ((s (ei-code (at rows (pos p)))))
+            (move packets (+ (pos packets) (bytes s))) (put packets s) (tick p)))
+        (ei-lower env packets rows first)))
+    (size rows)))

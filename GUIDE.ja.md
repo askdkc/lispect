@@ -88,38 +88,27 @@ DRAFT
 前提の抜けや式と文章の対応も確認してください。
 [スキルの導入方法、推敲の流れ、任意の Ollama・OpenCode 連携](docs/reasoning.md)を参照してください。
 
-## Emacs 本体の C と Objective-C を変換する実験
+## Apple Silicon で Emacs をビルドする
 
-[macOS で Lispect を使って Emacs をソースからビルドし、インストールする手順](docs/emacs-macos.ja.md)
-
-Emacs 31.1.90 の ELN 生成は Apple シリコンの Darwin 27.2.0 と 27.3.0 に対応しています。
-ソースのパスには空白を含めないでください。Command Line Tools と Homebrew を用意し、以下のコマンドで必要なツールをインストールします。
+Apple Silicon 用のスタンドアロン配布物と、対応する GNU Emacs 31.1.90 のソースを使います。信頼できるソースの最上位で実行してください。
 
 ```sh
-brew install autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
+lispect compile . --plan
+lispect compile .
+open "../Lispect Emacs.app"
 ```
 
-ターミナルで Emacs 31.1.90 のソースディレクトリに移動します。Lispect 0.13.2 以前で作った Emacs に起動時の修正を反映するには、再ビルドが必要です。
+既定の出力先はソースの隣の `Lispect Emacs.app` です。作業先にはソースのディレクトリ名に `-lispect-build` を加えた名前を使います。既存のアプリは上書きしません。
 
-1. 古い作業ディレクトリ `../lispect-emacs31` があれば、移動または削除します。ビルド時に自動で作成されます。
-2. `~/Applications/Lispect Emacs 31.app` があれば、アプリを終了し、移動または削除します。既存のアプリは上書きされません。
-3. 以下のコマンドでビルド、インストール、起動を行います。
+外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。
 
 ```sh
-lispect emacs cross all
-lispect emacs install
-open "$HOME/Applications/Lispect Emacs 31.app"
+lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app"
 ```
 
-ビルド時に標準版との比較と ELN の生成を行います。別の場所からビルドする場合は、ソースのパスを `EMACS_SOURCE` に設定し、`lispect emacs cross all "$EMACS_SOURCE"` を実行します。`lispect emacs install` はソースディレクトリに戻ってから実行してください。
+既存の Emacs、Clang、LLVM の開発ツール、Python、Make、Autoconf、Texinfo は不要です。macOS 標準のシェル、フレームワーク、`codesign` を使います。配布物の `emacs-libs/` には GMP、GnuTLS、Tree-sitter、libgccjit など、この構成が使う共有ライブラリが入ります。Lispect が配布対象の ELN を直接生成します。開発用チェックアウトに `emacs-libs/` がない場合は `ports/emacs-31.1.90/libraries` に記載したローカルライブラリを参照します。
 
-`make emacs-core` で Apple シリコン向けの変換器をビルドできます。整数演算を中心とする
-関数やメソッドを Lispect に変換し、ARM64 オブジェクトを生成します。
-変換済みのキットを作ると、Emacs の C ソースなしで新しい実行ファイルとダンプを生成できます。
-[キットの作成と再構築の手順](docs/emacs-macos.ja.md)を参照してください。
-[標準版との実測比較と再現方法](bench/emacs/core/README.md)を掲載しています。
-200万個の整数を格納したベクターの GC 時間は約44%短縮しました。
-文字入力と再描画を合わせた時間はほぼ同じでした。
+[変換と再開の手順](docs/emacs-macos.ja.md) · [比較用ベンチマーク](bench/emacs/core/README.md)
 
 ## Common Lisp と Emacs Lisp をネイティブコンパイルする
 

@@ -234,9 +234,23 @@ def exercise_link_commands():
             events.append("signature")
 
     action = driver["link"]
+    files = {archive: "lib", core / "temacs": "exe", build / "link.map": "map",
+             build / "make-fingerprint": "fingerprint"}
     with patch.dict(action.__globals__, run=invoke), patch.dict(
             driver["REBUILD"], bootstrap_links=lambda *args: (archive, None),
-            objects=lambda folder: ["eval.o", "alloc.o"]):
+            digest=lambda path: files[path], save=lambda path, data: files.update({path: data}),
+            objects=lambda folder: ["eval.o", "alloc.o"]), \
+            patch.object(Path, "is_file", lambda p: p in files), \
+            patch.object(Path, "read_text", lambda p: files[p].decode()), \
+            patch("os.access", return_value=True):
+        action(build, None, ["-framework", "AppKit"], flags, 3, "verified")
+        assert sorted(events[:-2]) == ["make-fingerprint", "temacs"]
+        assert events[-2:] == ["fingerprint", "signature"]
+        events.clear()
+        action(build, helpers, ["-framework", "AppKit"], flags, 3, "verified")
+        assert sorted(events) == sorted(name for name, folder in driver["PROGRAMS"].items() if folder)
+        events.clear()
+        files[core / "temacs"] = "modified"
         action(build, helpers, ["-framework", "AppKit"], flags, 3, "verified")
     assert sorted(events[:-2]) == sorted({"temacs", *driver["PROGRAMS"]} - {"make-docfile"})
     assert events[-2:] == ["fingerprint", "signature"]

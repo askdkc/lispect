@@ -1559,7 +1559,7 @@ check:
       (name-insert table sig)
       (cat4 "define " (if (= prefix "") "" (cat prefix " ")) ret
         (cat4 " " fn "(" (cat4 (join args ", ") ")" (if (= suffix "") "" (cat " " suffix)) " {\n"))))))
-(defun eu-compile ((header str) (signatures node) (records node) (f node) (runtime node)) unit
+(defun eu-checked-body ((header str) (signatures node) (records node) (f node) (runtime node)) node
   (require (and (= (head f) "native") (> (size f) 5)) "unit: expected native function")
   (let ((incoming (node "")) (ends (node "")) (sites (node "")) (out (node "")) (next (iv-num (eu-num (at f 3)))))
     (require (and (>= (pos next) 0) (<= (pos next) (size (at f 4)))) "unit: argument count")
@@ -1605,8 +1605,11 @@ check:
           (set-at! out line0 (node (cat (get out line0) (eu-text (at note 1)))))
           line0))
       (eu-instrument signatures records f (eu-memory signatures records f) sites out runtime)
-      (write header) (print (join out "\n"))
-      (unless (= header "") (write "}")))))
+      out)))
+(defun eu-compile ((header str) (signatures node) (records node) (f node) (runtime node)) unit
+  (let ((body (eu-checked-body header signatures records f runtime)))
+    (write header) (print (join body "\n"))
+    (unless (= header "") (write "}"))))
 
 ; Match the pinned Emacs 31 closure layout at the typed block level.
 ; Do not splice through the byte-code, module, or ordinary lambda paths.
@@ -1647,12 +1650,15 @@ check:
         (fold (i 1 (size layout)) (k 0) (put row (get (at layout i) 0)) 0)
         (print (join row " ")))))))
 
-(defun eu-helpers ((runtime node)) unit
-  (write (eu-runtime (found (lookup runtime "symbols"))))
-  (when (= (tag runtime) "tag") (write (eu-tag-check)))
-  (when (found (lookup runtime "pattern32")) (write (eu-pattern-check)))
-  (when (found (lookup runtime "drop")) (write (eu-nullable-drop)))
-  (when (found (lookup runtime "callee")) (write (eu-callee-check))))
+(defun eu-helper-text ((runtime node)) str
+  (let ((parts (node "")))
+    (put parts (eu-runtime (found (lookup runtime "symbols"))))
+    (when (= (tag runtime) "tag") (put parts (eu-tag-check)))
+    (when (found (lookup runtime "pattern32")) (put parts (eu-pattern-check)))
+    (when (found (lookup runtime "drop")) (put parts (eu-nullable-drop)))
+    (when (found (lookup runtime "callee")) (put parts (eu-callee-check)))
+    (join parts "")))
+(defun eu-helpers ((runtime node)) unit (write (eu-helper-text runtime)))
 (defun eu-module ((forms node) (records node)) unit
   (let* ((runtime (node "")) (patched (node "")) (last-native (iv-num -1)) (headers (node ""))
          (n (fold (i 0 (size forms)) (k 0)
@@ -1800,11 +1806,13 @@ check:
     (require (and (> n 0) (> m 0) (< n (bytes s)) (< m (- (bytes s) n))) "heap: invalid input sizes")
     (li-merge (slice s 0 n) (slice s n (+ n m)) (slice s (+ n m) (bytes s)))))
 
-(cond
+(defun eu-main () unit
+ (cond
   ((and (= (argc) 3) (= (arg 0) "--merge-heap-stream"))
    (write (eu-merge-stream (read-file "-") (arg 1) (arg 2))))
   ((and (= (argc) 4) (= (arg 0) "--merge-heap"))
    (write (li-merge (read-file (arg 1)) (read-file (arg 2)) (read-file (arg 3)))))
   ((and (= (argc) 1) (or (= (arg 0) "--import") (= (arg 0) "--import-checked")))
    (eu-import (read-file "-") (= (arg 0) "--import-checked")))
-  (else (eu-input (read-file (arg 0)) (and (= (argc) 2) (= (arg 1) "--layouts")))))
+  (else (eu-input (read-file (arg 0)) (and (= (argc) 2) (= (arg 1) "--layouts"))))))
+(eu-main)

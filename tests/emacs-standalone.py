@@ -1,6 +1,7 @@
 """Exercise the standalone project entry point from a checkout or release."""
 from contextlib import redirect_stdout, redirect_stderr
 from io import BytesIO, StringIO
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def distribution_inputs():
     # Check the actual extracted files before switching to the synthetic
     # project below. Include tools first needed during the final app audit.
     make = (root / "Makefile").read_text()
-    paths = {"Makefile", "tools/lispect", "bench/emacs/core/source.sha256", "emacs/mark-abi.lisp",
+    paths = {"Makefile", "tools/lispect", "tools/emacs-prepare.lisp", "bench/emacs/core/source.sha256", "emacs/mark-abi.lisp",
              "tests/emacs-unit-path.el", "tools/emacs-inventory.el", "tools/emacs-unit.py"}
     for tool in ("core", "unit", "emacs"):
         rule = re.search(rf"^\$\(ARM_OUT\)/lispect-{tool}: (.+)$", make, re.M)
@@ -59,7 +60,32 @@ untracked = {name for name in required if not ({root / name, *(root / name).pare
 assert not untracked, untracked
 assert not {root / "compiler", root / "compiler/sbcl", root / "bench/emacs"} & hashed
 assert os.access(root / "tools/lispect", os.X_OK)
-assert "emacs-compile.py" in (root / "tools/lispect").read_text()
+entry = (root / "tools/lispect").read_text().split('if [ -x "$root/lispect" ] &&', 1)[0]
+assert "tools/emacs-prepare.lisp driver" in entry and "python" not in entry.lower()
+preparer = (root / "tools/emacs-prepare.lisp").read_text()
+drivers = set(re.findall(r'\(read-file "(tools/emacs-[a-z-]+\.lisp)"\)', preparer))
+assert {"tools/emacs-driver.lisp", "tools/emacs-build.lisp", "tools/emacs-link.lisp",
+        "tools/emacs-runtime.lisp", "tools/emacs-checkout.lisp"} <= drivers
+assert all((root / file).is_file() for file in drivers)
+external_tool = re.compile(r'"(?:[^"]*/)?(?:python3?|clang(?:\+\+)?|make|xcrun|llvm-as|ld|as|ar)"|\.py"')
+assert all(not external_tool.search((root / file).read_text()) for file in drivers)
+assert "tools/emacs-archive.lisp" in drivers and "tools/emacs-runtime-paths.lisp" in drivers
+port = root / "ports/emacs-31.1.90"
+assert (port / "COPYING").is_file() and (port / "NOTICES").is_file()
+source_names = {row.split()[0] for row in (port / "sources").read_text().splitlines()}
+modules = (port / "units").read_text().splitlines()
+assert len(modules) == 177
+assert len({row.split()[0] for row in modules}) == len(modules)
+for line in modules:
+    module, src, expected = line.split()
+    body = (port / module).read_bytes()
+    assert src in source_names and src.endswith((".c", ".m"))
+    assert body.startswith(b"(native-module 1)\n")
+    assert hashlib.sha256(body).hexdigest() == expected
+for candidate in port.rglob("*"):
+    assert not candidate.is_symlink()
+    assert candidate.suffix not in {".o", ".a", ".ll", ".elc", ".eln", ".dylib", ".pdmp"}
+print("Checked native driver and 177 editable Lispect modules")
 runpy.run_path(str(root / "tools/emacs-import.py"))
 runpy.run_path(str(root / "tests/emacs-kit.py"))
 print(f"Verified {len(required)} direct compilation, runtime and audit inputs")
