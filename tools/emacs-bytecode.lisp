@@ -10,16 +10,30 @@
 (defun eb-hook-files () node
   (eb-words "library-forms library-packets library-capture library-loader preload preload-check site-start"))
 (defun eb-hooks ((env node)) unit
-  (let ((src (eb-in env "runtime" "hooks")) (jobs (node "")) (paths (node "")))
-    (eb-set env "hooks" (eb-in env "work" "runtime"))
-    (eb-mkdir (eb-val env "hooks"))
+  (let* ((src (eb-in env "runtime" "hooks")) (project (eb-dir src))
+         (jobs (node "")) (paths (node "")) (hashes (node "")) (collectors (node ""))
+         (names (eb-collector-names)))
+    ; Packaged hooks are read-only inputs. Only a projected source tree
+    ; needs a private directory in which to decode its Lispect modules.
+    (eb-set env "hooks" (if project (eb-in env "work" "runtime") (eb-in env "root" "emacs")))
+    (when project (eb-mkdir (eb-val env "hooks")))
     (each (eb-hook-files) (lambda ((entry node)) unit
-      (let* ((s (tag entry)) (name (cat s ".el")) (dest (eb-in env "hooks" name)))
-        (if (eb-dir src) (eb-file-job jobs (eb-path src (cat s ".lisp")) dest "")
-          (eb-sync (eb-in env "root" (cat "emacs/" name)) dest))
+      (let* ((s (tag entry)) (dest (eb-in env "hooks" (cat s ".el"))))
+        (when project (eb-file-job jobs (eb-path src (cat s ".lisp")) dest ""))
         (put paths dest))))
-    (when (> (size jobs) 0) (eb-file-batches env jobs "runtime" false))
-    (eb-set env "hook-key" (eb-join-hashes paths))))
+    (when project (eb-file-batches env jobs "runtime" false))
+    (each paths (lambda ((p node)) unit
+      (let ((digest (eb-sha (tag p))))
+        (put hashes digest)
+        (when (found (lookup names (eb-base (tag p)))) (put collectors digest)))))
+    (require (= (size collectors) (size names)) "Incomplete byte compiler hooks")
+    (eb-set env "hook-key" (eb-hash (join hashes "")))
+    ; A custom collector can load any sibling. Only narrow the key for
+    ; the known collectors. Downstream selection still checks every hook.
+    (let ((standard (or (not project) (eb-default-collectors env names))))
+      (eb-set env "standard-collectors" (if standard "yes" ""))
+      (eb-set env "collector-key"
+        (if standard (eb-hash (join collectors "")) (eb-val env "hook-key"))))))
 (defun eb-bytes-env ((env node)) unit
   (eb-env "EMACSLOADPATH" (eb-val env "lisp"))
   (eb-env "LISPECT_TREE" (eb-val env "lisp"))
@@ -39,11 +53,13 @@
   (fold (i 0 (size names)) (ok true)
     (let ((name (get names i)))
       (and ok (eb-check (eb-in env "hooks" name) (eb-sha (eb-in env "root" (cat "emacs/" name))))))))
+(defun eb-collector-names () node
+  (eb-words "library-forms.el library-packets.el library-capture.el"))
 (defun eb-fast-collectors ((env node)) unit
-  (let* ((names (eb-words "library-forms.el library-packets.el library-capture.el"))
+  (let* ((names (eb-collector-names))
          (dir (eb-in env "work" "collectors"))
          (key (eb-hash (cat "byte-collectors-1" (eb-val env "byte-key")))))
-    (when (eb-default-collectors env names)
+    (when (eb-flag env "standard-collectors")
       (eb-mkdir dir)
       (unless (fold (i 0 (size names)) (ok true)
                 (and ok (eb-hit (eb-path dir (cat (get names i) "c")) key)))
@@ -117,6 +133,17 @@
 (defun eb-byte-cmd ((env node) (job node)) node
   (let* ((cmd (eb-loader env)) (early (= (get job 5) "boot")) (replay (get job 4)))
     (eb-env "LISPECT_REPLAY" replay) (eb-env "LISPECT_SITES" (get job 3))
+    ; Check the image in the worker itself. A full cache hit launches no editor.
+    (eb-eval cmd "(unless (and (featurep 'charprop) (char-table-p unicode-category-table)) (error \"Incomplete character tables in bootstrap\"))")
+    ; The dump contains interpreted macro expansion and closure
+    ; conversion. Never load the file being bootstrapped or a stale
+    ; successor. All capture workers start after both receipts passed.
+    (when (eb-flag env "standard-collectors")
+      (let ((ready (if early (pos (at job 0)) 2)))
+        (when (> ready 0)
+          (put cmd "-l") (put cmd (eb-in env "lisp" "emacs-lisp/macroexp.elc")))
+        (when (> ready 1)
+          (put cmd "-l") (put cmd (eb-in env "lisp" "emacs-lisp/cconv.elc")))))
     (put cmd "-l")
     (put cmd (if early (eb-in env "hooks" "library-packets.el") (eb-capture-path env)))
     (unless (= replay "")
@@ -144,9 +171,6 @@
     (push! env (one "source-digests" idx))
     (eb-hash (eb-text out))))
 (defun eb-bytecode ((env node)) unit
-  (let ((cmd (eb-emacs env)))
-    (eb-eval cmd "(unless (and (featurep 'charprop) (char-table-p unicode-category-table)) (error \"Incomplete character tables in bootstrap\"))")
-    (eb-exec cmd))
   (eb-set env "byte-logs" (eb-in env "work" "byte-compile"))
   (eb-mkdir (eb-val env "byte-logs")) (eb-mkdir (eb-in env "work" "sites"))
   (unless (eb-flag env "input-key") (eb-set env "input-key" (eb-input-key env)))
@@ -154,7 +178,8 @@
   (let ((files (eb-unique-paths (eb-val env "work") "bytecode.txt")) (rest (node ""))
         (first (eb-words "emacs-lisp/macroexp.el emacs-lisp/cconv.el emacs-lisp/byte-opt.el emacs-lisp/bytecomp.el"))
         (tasks (node "")) (done (iv-num 0)) (proofs (node "")))
-    (eb-set env "byte-key" (eb-hash (cat3 (eb-val env "hook-key") (eb-sha (cat (eb-val env "boot") ".pdmp"))
+    (require (= (bytes (eb-val env "boot-digest")) 64) "Missing verified bootstrap digest")
+    (eb-set env "byte-key" (eb-hash (cat3 (eb-val env "collector-key") (eb-val env "boot-digest")
                                          (eb-val env "input-key"))))
     (each files (lambda ((name node)) unit
       (unless (found (lookup first (tag name))) (put rest (tag name)))))
@@ -165,7 +190,10 @@
           (eb-log (cat "Bootstrapping " (get first i)))
           (eb-byte-reset job)
           (eb-logged (eb-byte-cmd env job) (tag job))
-          (eb-byte-save env job)) 0))
+          (eb-byte-save env job))
+        ; A repair that changes any compiler input invalidates its
+        ; successors. A byte-identical repair preserves their receipts.
+        (eb-set env "byte-key" (eb-hash (cat (eb-val env "byte-key") (get (at job 6) 0)))) 0))
     (let ((total (+ 4 (/ (+ 9 (size rest)) 10))))
       (fold (i 0 total) (k 0)
         (let* ((lo (* (- i 4) 10))

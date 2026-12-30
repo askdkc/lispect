@@ -100,7 +100,7 @@
         (eb-save path (eb-pair (eb-pair key (eb-val env "version")) (es-preload-digest env)))))))
 (defun es-captures ((env node)) unit
   (let* ((work (eb-val env "work")) (stamp (eb-in env "work" "captured"))
-         (key (eb-hash (cat4 (eb-val env "byte-key") (eb-val env "byte-result")
+         (key (eb-hash (cat4 (cat (eb-val env "hook-key") (eb-val env "byte-key")) (eb-val env "byte-result")
                             (eb-val env "tool-emacs") (eb-sha (eb-in env "root" "tools/emacs-inventory.el"))))))
     (if (and (eb-file stamp) (begins (read-file stamp) (cat key "\n")))
       (let* ((stored (eb-split (read-file stamp) 10)) (version (get stored 1)))

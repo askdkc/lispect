@@ -16,12 +16,23 @@
   (let ((lispect--building-closure (length (nth 2 form))))
     (funcall old form)))
 (defvar lispect--optimized nil)
+(defvar lispect--outer-body nil)
 (defvar lispect--macro-site nil)
 
 (defvar lispect--loaddefs-check nil)
+(defvar lispect--file-path nil)
+
+(defun lispect--capture-path ()
+  ;; Nested compiler invocations bind their own entry. A batch may
+  ;; visit several directories, including files with the same basename.
+  (unless (equal (car lispect--file-path) byte-compile-current-file)
+    (setq lispect--file-path
+          (cons byte-compile-current-file
+                (file-relative-name byte-compile-current-file (getenv "LISPECT_TREE")))))
+  (cdr lispect--file-path))
 
 (defun lispect--capture-file (old &rest args)
-  (let ((lispect--loaddefs-check nil))
+  (let ((lispect--loaddefs-check nil) (lispect--file-path nil))
     (apply old args)))
 
 (defun lispect--generated-loaddefs-p (file)
@@ -55,7 +66,12 @@
               (lispect--capture-enabled-p)
               (consp body) (proper-list-p args)
               (list name args body))))
-    (funcall old name macro args body rest)))
+    ;; Match the original tail by identity after skipping metadata.
+    ;; Compute it once per definition, outside the optimizer's hot loop.
+    (let* ((tail (and lispect--candidate body))
+           (tail (if (and (cdr tail) (stringp (car tail))) (cdr tail) tail))
+           (lispect--outer-body (if (eq (car-safe (car tail)) 'interactive) (cdr tail) tail)))
+      (funcall old name macro args body rest))))
 
 (defun lispect--capture-constant-lambda (old fun &optional reserved)
   ;; eval-when-compile can place a compiled lambda in a quoted cons.
@@ -77,13 +93,12 @@
 (defun lispect--capture-optimized (old form &rest args)
   ;; Only the outer function has this exact body tail. In particular an
   ;; interactive spec or an inner lambda must not replace its definition.
-  (let* ((body (nth 2 lispect--candidate))
-         (body (if (and (cdr body) (stringp (car body))) (cdr body) body))
-         (body (if (eq (car-safe (car body)) 'interactive) (cdr body) body))
-         (outer (and body (eq (car-safe form) 'progn) (eq (cdr form) body)))
-         (result (apply old form args)))
-    (when outer (setq lispect--optimized (list result)))
-    result))
+  (if (and lispect--outer-body (eq (car-safe form) 'progn)
+           (eq (cdr form) lispect--outer-body))
+      (let ((result (apply old form args)))
+        (setq lispect--optimized (list result))
+        result)
+    (apply old form args)))
 
 (defun lispect--capture-call (form)
   ;; Includes forward references and autoloads that the byte compiler
@@ -276,7 +291,7 @@
               (let ((bytes (encode-coding-string (buffer-substring-no-properties start (point))
                                                  'no-conversion)))
                 (push (format "%s\t%d\t%d\t%s%s\n"
-                              (file-relative-name byte-compile-current-file (getenv "LISPECT_TREE"))
+                              (lispect--capture-path)
                               (1- (position-bytes start)) (length bytes) (secure-hash 'sha256 bytes)
                               (if packet (lispect--packet-fields value) ""))
                       lispect--initializers))))))
@@ -311,7 +326,7 @@
                                                    'no-conversion))
                      (print-escape-newlines t) (print-escape-control-characters t)
                      (print-length nil) (print-level nil)
-                     (path (file-relative-name byte-compile-current-file (getenv "LISPECT_TREE"))))
+                     (path (lispect--capture-path)))
                 (push (format "%s\t%s\t%d\t%d\t%s\t%s\t%s\n"
                               path (prin1-to-string name) (1- (position-bytes start))
                               (length bytes) (secure-hash 'sha256 bytes)

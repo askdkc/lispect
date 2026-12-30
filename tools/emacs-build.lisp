@@ -137,11 +137,15 @@
     (each (eb-words "tools objects logs") (lambda ((k node)) unit (eb-mkdir (eb-val env (tag k)))))))
 ; A cache hit requires both the exact input key and a hash of the
 ; resulting file. Leave complete entries alone after an interrupted run.
-(defun eb-hit ((file str) (key str)) bool
+(defun eb-verified-hash ((file str) (key str)) str
   (let ((stamp (cat file ".id")))
-    (and (eb-file stamp) (eb-file file)
-         (let ((s (read-file stamp)))
-           (and (= (bytes s) 129) (= (slice s 0 64) key) (= (eb-tail s 65) (eb-sha file)))))))
+    (if (and (eb-file stamp) (eb-file file))
+      (let ((s (read-file stamp)))
+        (if (and (= (bytes s) 129) (= (slice s 0 64) key) (= (eb-tail s 65) (eb-sha file)))
+          (eb-tail s 65) ""))
+      "")))
+(defun eb-hit ((file str) (key str)) bool
+  (/= (eb-verified-hash file key) ""))
 (defun eb-commit ((file str) (key str)) unit
   (eb-save (cat file ".id") (eb-pair key (eb-sha file))))
 (defun eb-tool ((env node) (name str)) str (eb-in env "tools" (cat "lispect-" name)))
