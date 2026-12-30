@@ -51,3 +51,28 @@ if PATH=/nonexistent "$dir/lispect-link" "$dir/objects" "$dir/simple" 2>/dev/nul
     exit 1
 fi
 printf '%s\n' 'Freestanding ARM64 assembler, executable linker and exclusive publication passed'
+
+# draw_glyphs pushes a new glyph_string per visit to the same block.
+# Reusing an entry slot makes the second node point back to itself.
+cat > "$dir/loop-stack.ll" <<'IR'
+define i32 @main() {
+entry:
+  br label %body
+body:
+  %prev = phi ptr [ null, %entry ], [ %current, %body ]
+  %current = alloca [272 x i8], align 8
+  store ptr %prev, ptr %current, align 8
+  %first = icmp eq ptr %prev, null
+  br i1 %first, label %body, label %end
+end:
+  %tail = load ptr, ptr %prev, align 8
+  %cycle = icmp ne ptr %tail, null
+  %result = zext i1 %cycle to i32
+  ret i32 %result
+}
+IR
+PATH=/nonexistent "$dir/lispect-object" --port "$dir/loop-stack.ll" "$dir/loop-stack.o"
+printf 'obj %s\nlib /usr/lib/libSystem.B.dylib\n' "$dir/loop-stack.o" > "$dir/loop-input"
+PATH=/nonexistent "$dir/lispect-link" "$dir/loop-input" "$dir/loop-stack"
+PATH=/nonexistent "$dir/loop-stack"
+printf '%s\n' 'Distinct live stack objects across loop iterations passed'

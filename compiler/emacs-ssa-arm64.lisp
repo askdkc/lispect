@@ -264,7 +264,10 @@
               (let* ((x (at s 2)) (n (eu-stride records (eu-text (at x 1))))
                      (align (eu-num (at x 2))))
                 (require (and (>= n 0) (<= align 16)) "ARM64: stack object layout")
-                (push! (ea-at f (eu-num (at s 1))) (iv-num (ea-reserve f n align)))))
+                ; Only the entry block runs exactly once. Even a literal
+                ; size needs fresh storage each time a loop revisits it.
+                (when (= j 5)
+                  (push! (ea-at f (eu-num (at s 1))) (iv-num (ea-reserve f n align))))))
             0)) 0))
     (move (at f 6) (ea-reserve f (pos max-edge) 8))
     f))
@@ -390,17 +393,20 @@
 (defun ea-over ((o node) (test i64)) i64
   (arm-word o test)
   (let ((pc (arm-pc o))) (arm-word o 0) pc))
+(defun ea-stack-space ((o node) (n i64)) unit
+  (require (and (>= n 0) (<= n 16777200) (= (logand n 15) 0)) "ARM64: stack allocation size")
+  (when (>= n 16384)
+    (arm-imm o 10 (shr n 14))
+    (arm-word o 3510637567) (arm-word o 4177527807)
+    (arm-word o 4043310410) (arm-word o 1426063265))
+  (unless (= (logand n 12288) 0) (arm-word o (+ 3510633471 (shr (logand n 12288) 2))))
+  (unless (= (logand n 4095) 0) (arm-word o (+ 3506439167 (shl (logand n 4095) 10)))))
 (defun ea-prologue ((f node)) unit
   (let* ((o (ea-obj f)) (n (mo-align (pos (at f 5)) 16)))
     (arm-word o 2847898621)
     (arm-word o 2432697341)
     (arm-word o 2847888371)
-    (when (>= n 16384)
-      (arm-imm o 10 (shr n 14))
-      (arm-word o 3510637567) (arm-word o 4177527807)
-      (arm-word o 4043310410) (arm-word o 1426063265))
-    (unless (= (logand n 12288) 0) (arm-word o (+ 3510633471 (shr (logand n 12288) 2))))
-    (unless (= (logand n 4095) 0) (arm-word o (+ 3506439167 (shl (logand n 4095) 10))))
+    (ea-stack-space o n)
     (arm-word o 2432697331)))
 (defun ea-ret ((o node)) unit
   (arm-word o 2843694003) (arm-word o 2432697279)
@@ -571,7 +577,11 @@
 (defun ea-stack ((f node) (id i64) (x node)) unit
   (let ((o (ea-obj f)))
     (if (ea-stack-fixed x)
-      (arm-add o 9 19 (pos (at (ea-at f id) 1)))
+      (if (= (size (ea-at f id)) 2)
+        (arm-add o 9 19 (pos (at (ea-at f id) 1)))
+        (progn
+          (ea-stack-space o (mo-align (eu-stride (ea-records f) (eu-text (at x 1))) 16))
+          (arm-word o 2432697321)))
       (progn
         (require (and (or (= (eu-text (at x 1)) "i8") (= (eu-text (at x 1)) "i64")) (<= (eu-num (at x 2)) 16))
                  "ARM64: dynamic alloca")
