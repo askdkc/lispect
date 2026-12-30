@@ -208,7 +208,7 @@ lispect: E_PROOF: keep-valid-percentages: theorem (counterexample to obligation:
 
 Lispect から MLX でテンソル演算を実行できます。SafeTensors 形式の重みの読み込み、
 JPEG 画像の切り抜きやサイズ変更、JSON の読み込みにも対応しています。
-v0.14.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
+v0.15.0 の配布版には、MLX 用のビルドスクリプト、ランタイムのヘッダー、
 [画像処理のテスト](tests/vision.lisp)が含まれています。
 
 テストのビルドには Clang、Z3、MLX（ヘッダー、ネイティブライブラリ、Metal シェーダーを含む）、

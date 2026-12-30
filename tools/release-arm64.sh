@@ -87,6 +87,10 @@ esac
     tar -xzf "$name.tar.gz" -C verify
     cd "verify/$name"
     cmp "$dir/lispect" ./lispect
+    case "${1-}" in
+        --cross|--ad-hoc) ;;
+        *) test -s emacs-libs/libraries ;;
+    esac
     python3 -B tests/emacs-standalone.py
     if [ "${1-}" = --cross ]; then
         export LISPECT_RUNTIME_DIR="$PWD/compiler"
@@ -120,9 +124,10 @@ esac
             cd "$tmp/source"
             test "$(lispect eval '(+ 20 22)')" = 42
             for cli in "$tmp/verify/$name/lispect" lispect; do
-                "$cli" compile --help | grep -q -- '--emit-lispect'
-                "$cli" compile "$tmp/source" --plan > "$tmp/out" 2>&1 && exit 1
-                grep -q 'Expected an Emacs source tree' "$tmp/out"
+                compiler=$(command -v "$cli")
+                PATH=/nonexistent "$compiler" compile --help | grep -q -- '--emit-lispect'
+                PATH=/nonexistent "$compiler" compile "$tmp/source" --plan > "$tmp/out" 2>&1 && exit 1
+                grep -Fq 'Missing or changed source for the Emacs 31.1.90 port:' "$tmp/out"
                 test ! -e "$tmp/source-lispect-build"
                 "$cli" emacs cross all > "$tmp/out" 2>&1 && exit 1
                 grep -q 'Use a fresh WORK directory' "$tmp/out"

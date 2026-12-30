@@ -86,6 +86,23 @@ for candidate in port.rglob("*"):
     assert not candidate.is_symlink()
     assert candidate.suffix not in {".o", ".a", ".ll", ".elc", ".eln", ".dylib", ".pdmp"}
 print("Checked native driver and 177 editable Lispect modules")
+runtime = root / "emacs-libs"
+if runtime.exists():
+    libs = set()
+    for line in (runtime / "libraries").read_text().splitlines():
+        name, expected, package = line.split()
+        assert Path(name).name == name and name.endswith(".dylib") and name not in libs
+        lib = runtime / name
+        assert not lib.is_symlink() and hashlib.sha256(lib.read_bytes()).hexdigest() == expected, name
+        assert re.fullmatch(r"[A-Za-z0-9_+.-]+/[A-Za-z0-9_+.-]+", package) and ".." not in package
+        assert any(p.is_file() for p in (runtime / "licenses" / package).iterdir()), package
+        libs.add(name)
+    assert libs and libs == {p.name for p in runtime.glob("*.dylib")}
+    for row in (port / "libraries").read_text().splitlines():
+        _, lib = row.split()
+        if not lib.startswith(("/System/Library/", "/usr/lib/")):
+            assert Path(lib).name in libs, lib
+    print(f"Checked {len(libs)} bundled runtime libraries and their notices")
 runpy.run_path(str(root / "tools/emacs-import.py"))
 runpy.run_path(str(root / "tests/emacs-kit.py"))
 print(f"Verified {len(required)} direct compilation, runtime and audit inputs")
