@@ -53,7 +53,7 @@ with tempfile.TemporaryDirectory() as tmp:
     check(False)
     (work / "core.version").write_text("0.13.2")
     check(False)
-    (work / "core.version").write_text("0.15.0")
+    (work / "core.version").write_text("0.15.1")
     check(True)
     (work / "core.source").write_text("another tree")
     check(False)

@@ -5174,7 +5174,7 @@
 (defun repl ((json bool)) unit
   (let* ((tty (= (console "tty" "") "yes")) (state (node "")) (done (node ""))
          (history (if tty (repl-history (console "load-history" "")) (node ""))))
-    (when tty (print "Lispect 0.15.0   :help for commands"))
+    (when tty (print "Lispect 0.15.1   :help for commands"))
     (while (not (found done))
       (let* ((s (if tty (repl-edit history (tag state) done) (repl-pipe done))) (cmd (repl-trim s)))
         (cond ((repl-quit? cmd) (set-tag! done "yes"))
@@ -8421,6 +8421,6 @@
          (print "lispect build --shared [--batch LAYOUT] FILE -o LIB")
          (print "lispect optimize|emit-kernel|emit-proof FILE  |  --no-interval disables CPU specialization")
          (print "lispect eval FORMS  |  lispect --json verify FILE"))
-        ((or (= (arg 0) "--version") (= (arg 0) "-V")) (print "lispect 0.15.0"))
+        ((or (= (arg 0) "--version") (= (arg 0) "-V")) (print "lispect 0.15.1"))
         (else (command (if json 1 0))))))
 (main)
