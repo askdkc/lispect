@@ -502,6 +502,13 @@
        (require (< (+ 1 index) (size layout)) "ARM64: record index")
        (at layout (+ 1 index)))
       (else (fail (cat "ARM64: not an aggregate " ty))))))
+; insertvalue and extractvalue can descend through several records and
+; arrays. A CGRect's size.height, for example, uses both indices 1, 1.
+(defun ea-aggregate-field ((r node) (ty str) (x node) (start i64)) node
+  (require (< start (size x)) "ARM64: missing aggregate index")
+  (fold (i start (size x)) (field (one ty (iv-num 0)))
+    (let ((part (ea-field r (tag field) (eu-num (at x i)))))
+      (one (tag part) (iv-num (+ (pos (at field 0)) (pos (at part 0))))))))
 (defun ea-aggregate ((f node) (id i64) (x node)) unit
   (let* ((o (ea-obj f)) (r (ea-records f)) (op (head x)) (ty (eu-ty (at x 1)))
          (base (at x 2)) (dst (ea-off f id)) (target (ea-ty f id)))
@@ -522,7 +529,7 @@
        (ea-arg f 9 (eu-ty (at (at x 3) 0)) (at (at x 3) 1))
        (ea-store-lane f id 9 (ea-integer (eu-text (at (at x 4) 1)))))
       (else
-        (let* ((insert (= op "insertvalue")) (field (ea-field r ty (eu-num (at x (if insert 4 3)))))
+        (let* ((insert (= op "insertvalue")) (field (ea-aggregate-field r ty x (if insert 4 3)))
                (offset (pos (at field 0))) (member (tag field)) (n (ea-size r member)))
           (if insert
             (progn

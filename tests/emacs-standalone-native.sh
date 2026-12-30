@@ -2,6 +2,7 @@
 # All outputs stay in a private test directory. No editor build or
 # installed Emacs is required. Run from the repository root.
 set -eu
+/bin/sh tests/emacs-stage-cleanup.sh
 host=$1
 case "$host" in /*) ;; *) host="$PWD/$host" ;; esac
 scratch="${LISPECT_STAGE_DIR:-${TMPDIR:-/tmp}}"

@@ -181,14 +181,20 @@ the ordinary Lispect host backend, ELN emission or previously built apps.
 
 ### macOS GUI redisplay
 
-In a logged-in macOS desktop session, run the built application through
+In a logged-in Apple silicon desktop session, run the built application through
 both clean startup modes with an isolated home directory.
 
 ```sh
 python3 -B tests/emacs-gui.py "/path/to/Lispect Emacs.app"
 ```
 
-The test renders several faces on each line, waits for a timer after
-redisplay, and measures CPU time during six idle seconds after startup. It fails
-if the editor spends more than 25% of one core during that interval or
-if the event loop stops responding. Batch startup skips AppKit drawing.
+The test renders several faces on each line and requests a 72-column,
+27-row frame. It checks that the frame dimensions settle, that both
+startup modes complete Metal blits, and that `LISPECT_METAL=0` uses
+the CPU copy. Each run must process the exit timer and stay within 5%
+of one core over six idle seconds. Batch startup skips AppKit drawing.
+
+The standalone native suite also runs `tests/emacs-nested-aggregate.lisp`.
+It writes and reads all four coordinates of a nested rectangle. Dropping
+the second field index used to corrupt the rectangle AppKit received,
+triggering repeated resizing and redisplay while the editor was idle.

@@ -3,6 +3,7 @@ lib /System/Library/Frameworks/IOKit.framework/Versions/A/IOKit
 lib /System/Library/Frameworks/Carbon.framework/Versions/A/Carbon
 lib /System/Library/Frameworks/IOSurface.framework/Versions/A/IOSurface
 lib /System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore
+lib /System/Library/Frameworks/Metal.framework/Versions/A/Metal
 lib /System/Library/Frameworks/UniformTypeIdentifiers.framework/Versions/A/UniformTypeIdentifiers
 lib /opt/homebrew/opt/libtiff/lib/libtiff.6.dylib
 lib /opt/homebrew/opt/jpeg-turbo/lib/libjpeg.8.dylib

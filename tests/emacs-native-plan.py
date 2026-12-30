@@ -99,7 +99,7 @@ catalog = {
 }
 rebuild = module["REBUILD"]
 with patch.object(Path, "is_file", lambda p: p in catalog), \
-     patch.object(Path, "open", lambda p, mode: io.BytesIO(catalog[p])):
+     patch.object(Path, "open", lambda p, mode, **kwargs: io.BytesIO(catalog[p])):
     names = ["reader.o", "other.o", "provider.o"]
     jobs = list(rebuild["unit_sources"](group, names))
     assert [j[1] for j in jobs] == [[reader, provider], [other], [provider]]

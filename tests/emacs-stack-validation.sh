@@ -26,6 +26,8 @@ native_result() {
 }
 PATH=/nonexistent "$obj" --unit "$module" "$dir/list.o"
 native_result list "$expected"
+PATH=/nonexistent "$obj" --unit tests/emacs-nested-aggregate.lisp "$dir/rect.o"
+native_result rect 15
 echo "Reference and ARM64 agree on value, alias, lifetime and identity"
 cat > "$dir/probe.ll" <<'IR'
 define i32 @main() {

@@ -7,6 +7,27 @@ else
     script=$(/usr/bin/realpath "$0")
 fi
 root=$(cd "${script%/*}/.." && pwd -P)
+# The native driver exits immediately on an error. Keep the cleanup
+# records private to this invocation, separate from reusable build files.
+cleanup_emacs_stages() {
+    result=$?
+    trap - EXIT HUP INT TERM
+    for kind in project app; do
+        record="$LISPECT_CLEANUP_DIR/$kind"
+        [ -L "$record" ] || continue
+        stage=$(/usr/bin/readlink "$record") || stage=
+        case "${stage##*/}" in
+            ".lispect-install.${LISPECT_CLEANUP_DIR##*.}."????????)
+                if [ "${stage#/}" != "$stage" ] && [ -d "$stage" ] && [ ! -L "$stage" ]; then
+                    /bin/rm -rf -- "$stage" || result=1
+                fi ;;
+            *) echo "lispect: invalid staging record: $record" >&2; result=1 ;;
+        esac
+        /bin/rm -f -- "$record" || result=1
+    done
+    /bin/rmdir "$LISPECT_CLEANUP_DIR" || result=1
+    exit "$result"
+}
 compile_emacs_source() {
     from=$(pwd -P)
     if [ -n "${LISPECT_PREBUILT:-}" ]; then
@@ -56,6 +77,13 @@ compile_emacs_source() {
             fi
         fi
     fi
+    control_parent=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+    LISPECT_CLEANUP_DIR=$(/usr/bin/mktemp -d "$control_parent/lispect-cleanup.XXXXXXXX")
+    export LISPECT_CLEANUP_DIR
+    trap cleanup_emacs_stages EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
     cd "$root"
     set -o pipefail
     "$host" run --arm64 tools/emacs-prepare.lisp driver |

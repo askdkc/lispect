@@ -92,7 +92,6 @@
     (eb-cd (eb-val env "root"))))
 (defun er-build-app ((env node) (app str)) unit
   (let* ((contents (eb-path app "Contents")) (res (eb-path contents "Resources")))
-    (eb-log (cat "Staging application: " app))
     (eb-mkdir contents)
     (er-resources env contents) (er-binaries env contents)
     (ed-copy env contents)
