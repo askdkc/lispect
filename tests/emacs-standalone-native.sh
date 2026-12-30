@@ -5,6 +5,7 @@ set -eu
 host=$1
 case "$host" in /*) ;; *) host="$PWD/$host" ;; esac
 scratch="${LISPECT_STAGE_DIR:-${TMPDIR:-/tmp}}"
+scratch=$(cd "$scratch" && pwd -P)
 dir=$(mktemp -d "$scratch/lispect-standalone.XXXXXXXX")
 trap 'rm -rf -- "$dir"' EXIT
 export TMPDIR="$dir" LISPECT_STAGE_DIR="$dir"

@@ -11,9 +11,10 @@
 (defun es-claim ((env node) (name str) (dest str)) bool
   (let ((receipt (es-receipt env name dest)))
     (and (eb-dir dest) (eb-file receipt) (begins (read-file receipt) (eb-pair dest "")))))
+(defun es-build-key ((env node)) str
+  (cat3 (eb-val env "source-key") (eb-val env "program-key") (eb-val env "compiler-key")))
 (defun es-delivery-id ((env node) (app str)) str
-  (let ((id (es-application-id app)) (native (eb-val env "program-key")))
-    (if (= native "") id (eb-hash (cat id native)))))
+  (eb-hash (cat (es-build-key env) (es-application-id app))))
 (defun es-installed ((env node) (dest str)) bool
   (and (es-claim env "installed" dest)
        (= (read-file (es-receipt env "installed" dest)) (eb-pair dest (es-delivery-id env dest)))))
@@ -56,7 +57,7 @@
 ; signature provides the resource seal, so the ordinary path doesn't hash
 ; the entire staged app an extra time.
 (defun es-signing-key ((env node) (app str)) str
-  (cat "sign " (eb-hash (cat3 (eb-val env "source-key") (eb-val env "program-key") (es-tree-key app)))))
+  (cat "sign " (eb-hash (cat (es-build-key env) (es-tree-key app)))))
 ; These non-Mach-O files live in nested code directories. Their
 ; signatures are extended attributes, so restore them on data-only copies.
 (defun es-sign-data ((env node) (app str)) unit
@@ -81,17 +82,15 @@
 (defun es-stage-path ((dest str) (stage str)) bool
   (and (= (eb-parent stage) (eb-parent dest)) (begins (eb-base stage) ".lispect-install.")))
 (defun es-app-token ((env node)) str
-  (eb-hash (cat3 (eb-val env "source-key") (eb-val env "program-key")
-                 (eb-sha (eb-in env "work" "captured")))))
+  (eb-hash (cat (es-build-key env) (eb-sha (eb-in env "work" "captured")))))
 (defun es-assembly ((env node) (dest str) (token str)) str
   (let* ((path (es-stage-record env dest))
          (record (if (eb-file path) (eb-split (read-file path) 10) (node ""))))
     (unless (eb-missing path)
-      (require (and (= (size record) 2) (= (get record 0) token)
-                    (es-stage-path dest (get record 1))
+      (require (and (= (size record) 2) (es-stage-path dest (get record 1))
                     (or (eb-dir (get record 1)) (eb-missing (get record 1))))
                "Changed or redirected installation staging directory"))
-    (if (and (= (size record) 2) (eb-dir (get record 1))) (get record 1)
+    (if (and (= (size record) 2) (= (get record 0) token) (eb-dir (get record 1))) (get record 1)
       (let ((dir (console "make-temp-directory" (eb-path (eb-parent dest) ".lispect-install"))))
         (if (eb-missing path) (eb-write path (eb-pair token dir)) (eb-save path (eb-pair token dir)))
         dir))))
@@ -118,7 +117,8 @@
          (require (and (eb-dir app) (= (get stored 2) (es-delivery-id env app))) "Changed staged app")))
       (er-audit env app)
       (require (and (= (eb-val env "source-key") (es-source-key env))
-                    (= (eb-val env "program-key") (es-program-key env))) "Input files changed during compilation")
+                    (= (eb-val env "program-key") (es-program-key env))
+                    (= (eb-val env "compiler-key") (eb-compiler-key env))) "Input files changed during compilation")
       (es-note-install env dest app)
       (eb-op "rename-new" (eb-pair app dest))
       (er-startup env dest)
@@ -148,16 +148,21 @@
 (defun es-pending ((env node) (dest str)) bool
   (let ((path (eb-in env "work" "pending-app")))
     (if (or (= dest "") (not (eb-file path)) (not (begins (read-file path) (eb-pair dest "")))) false
-      (let* ((stored (eb-split (read-file path) 10)) (record (es-stage-record env dest)))
-        (require (and (= (size stored) 3) (es-stage-path dest (get stored 1))) "Invalid pending application")
-        (if (not (eb-missing (get stored 1))) true
-          (progn
-            ; Only discard a stale signing receipt when both records agree.
-            (require (and (eb-file record) (= (read-file record) (eb-pair (es-app-token env) (get stored 1))))
-                     "Inconsistent installation staging records")
-            (eb-log "Staging directory missing. Reassembling from the build cache.")
-            ; Recompilation can change the capture token before publication.
-            (eb-unlink path) (eb-unlink record) false))))))
+      (let* ((stored (eb-split (read-file path) 10)) (stage (get stored 1))
+             (record (es-stage-record env dest)))
+        (require (and (= (size stored) 3) (es-stage-path dest stage)
+                      (or (eb-dir stage) (eb-missing stage))) "Invalid pending application")
+        (let ((assembly (if (eb-file record) (eb-split (read-file record) 10) (node "")))
+              (app (eb-path stage (eb-base dest))))
+          (require (and (= (size assembly) 2) (= (get assembly 1) stage))
+                   "Inconsistent installation staging records")
+          (require (or (eb-dir app) (eb-missing app)) "Invalid staged application")
+          (if (and (eb-dir app) (= (get assembly 0) (es-app-token env))) true
+            (progn
+              (eb-log (if (eb-missing app) "Staged application missing. Reassembling from the build cache."
+                        "Staged application uses different build inputs. Starting a new assembly."))
+              ; Preserve the old stage and any files it still contains.
+              (eb-unlink path) (eb-unlink record) false)))))))
 (defun es-resume-audit ((env node)) unit
   (let* ((data (eb-split (read-file (eb-in env "work" "captured")) 10)) (version (get data 1)))
     (eb-set env "version" (es-abi version))
@@ -167,6 +172,8 @@
   (cond
     ((and (= dest "") (not (eb-flag env "emit"))) "exported")
     ((and (/= dest "") (es-installed env dest)) "verify")
+    ((and (/= dest "") (es-claim env "installed" dest))
+     (error "Existing app changed or uses different build inputs. Choose a new .app output.") "")
     ((or (eb-flag env "verify-install") (and (/= dest "") (not (eb-missing dest))))
      (error "Choose a new .app output. Existing apps are preserved.") "")
     ((es-pending env dest) "audit")
@@ -177,6 +184,7 @@
 (defun es-compile ((env node) (units node)) unit
   (eb-open env)
   (es-source env)
+  (eb-set env "compiler-key" (eb-compiler-key env))
   (es-start-project env)
   (when (and (eb-flag env "emit") (es-ready env "inputs"))
     (eb-prepare-tools env "emacs")

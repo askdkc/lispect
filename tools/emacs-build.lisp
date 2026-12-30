@@ -149,21 +149,22 @@
 (defun eb-commit ((file str) (key str)) unit
   (eb-save (cat file ".id") (eb-pair key (eb-sha file))))
 (defun eb-tool ((env node) (name str)) str (eb-in env "tools" (cat "lispect-" name)))
-(defun eb-prepare ((env node)) unit (eb-prepare-tools env "core unit object link emacs"))
+(defun eb-tool-names () str "core unit object link emacs")
+(defun eb-compiler-key ((env node)) str
+  (let ((inputs (node "")))
+    (put inputs (eb-sha (eb-val env "compiler")))
+    (each (eb-words (cat "driver " (eb-tool-names))) (lambda ((tool node)) unit
+      (put inputs (eb-hash (et-source (tag tool))))))
+    (eb-hash (join inputs ""))))
+(defun eb-prepare ((env node)) unit (eb-prepare-tools env (eb-tool-names)))
 (defun eb-prepare-tools ((env node) (names str)) unit
   (let* ((host (eb-val env "compiler")) (base (eb-sha host)))
     (each (eb-words names) (lambda ((n node)) unit
       (let* ((name (tag n)) (source0 (et-source name)) (out (eb-tool env name))
-             (origin (cat out ".host")) (prior (if (eb-file origin) (read-file origin) base))
-             (old-key (eb-hash (cat prior source0)))
-             (reuse (and (= (bytes prior) 64) (eb-hit out old-key)))
-             (key (if reuse old-key (eb-hash (cat base source0))))
+             (key (eb-hash (cat base source0)))
              (cmd (two host (node "build") (node "--arm64"))))
-        ; Generated translators embed their own runtime. A change to the
-        ; launcher alone must not invalidate a verified native project.
-        (unless (or reuse (eb-hit out key))
+        (unless (eb-hit out key)
           (eb-log (cat "Building Lispect tool " name))
           (put cmd "-") (put cmd "-o") (put cmd out)
           (eb-run cmd source0) (eb-commit out key))
-        (when (or (not reuse) (eb-missing origin)) (eb-save origin base))
         (eb-set env (cat "tool-" name) key))))))
