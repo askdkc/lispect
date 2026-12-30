@@ -6,6 +6,15 @@
   (eb-env "EMACSDATA" (eb-in env "work" "etc"))
   (eb-env "EMACSDOC" (eb-in env "work" "etc"))
   (eb-env "EMACSPATH" (eb-val env "bin")))
+; A replacement temacs must bootstrap from source. Otherwise loadup and
+; the first compiler jobs can import stale bytecode that capture removes
+; before replay (for example a subr-x.elc documentation reference).
+(defun eb-clear-bootstrap-bytecode ((work str)) unit
+  (when (eb-file (eb-path work "bytecode.txt"))
+    (each (eb-unique-paths work "bytecode.txt") (lambda ((file node)) unit
+      (let ((name (tag file)))
+        (require (dialect-suffix name ".el") "Invalid bootstrap source")
+        (eb-unlink (eb-path work (cat3 "lisp/" name "c"))))))))
 (defun eb-bootstrap ((env node)) unit
   (let* ((program (eb-in env "bin" "temacs")) (boot (eb-in env "bin" "bootstrap-emacs"))
          (dump (cat boot ".pdmp")) (image (eb-sha program))
@@ -18,6 +27,7 @@
     (eb-set env "boot-digest" (eb-verified-hash dump key))
     (unless (and (eb-flag env "boot-digest") (eb-check boot image))
       (eb-log "Bootstrapping the source-built editor")
+      (eb-clear-bootstrap-bytecode (eb-val env "work"))
       (eb-op "unset-environment" "EMACSLOADPATH")
       (eb-mkdir (eb-in env "work" "native-lisp"))
       (unless (eb-check boot image) (eb-unlink boot) (eb-binary program boot))

@@ -178,3 +178,17 @@ The reference interpreter supports only the fixture's instruction
 subset. These checks do not establish termination or full semantic
 equivalence of all ARM64 output. They do not cover handwritten assembly,
 the ordinary Lispect host backend, ELN emission or previously built apps.
+
+### macOS GUI redisplay
+
+In a logged-in macOS desktop session, run the built application through
+both clean startup modes with an isolated home directory.
+
+```sh
+python3 -B tests/emacs-gui.py "/path/to/Lispect Emacs.app"
+```
+
+The test renders several faces on each line, waits for a timer after
+redisplay, and measures CPU time during six idle seconds after startup. It fails
+if the editor spends more than 25% of one core during that interval or
+if the event loop stops responding. Batch startup skips AppKit drawing.
