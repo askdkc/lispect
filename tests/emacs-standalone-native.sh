@@ -76,3 +76,4 @@ printf 'obj %s\nlib /usr/lib/libSystem.B.dylib\n' "$dir/loop-stack.o" > "$dir/lo
 PATH=/nonexistent "$dir/lispect-link" "$dir/loop-input" "$dir/loop-stack"
 PATH=/nonexistent "$dir/loop-stack"
 printf '%s\n' 'Distinct live stack objects across loop iterations passed'
+sh tests/emacs-stack-validation.sh "$host" "$dir/lispect-object" "$dir/lispect-link"

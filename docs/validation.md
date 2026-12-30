@@ -132,3 +132,49 @@ standard library. Times include file reads, process startup and output.
 Compilation and oracle generation are outside the measurements. The
 runner alternates order after one warmup and reports raw samples and
 medians. Speedups are specific to these transformations and file sizes.
+
+## ARM64 stack and control-flow checks for native modules
+
+Lispect runs these checks automatically when its Darwin ARM64 object
+emitter lowers typed native modules (`--unit`) and port functions
+(`--port`). They execute before the object writer. The checker reads
+the ARM64 instruction words after branch patching and compares storage
+effects with the typed blocks. It does not run the program being built.
+
+| Diagnostic | Rejected condition |
+| --- | --- |
+| `E_TRANSLATION` | Frame setup, teardown, address or size calculation, stack probes, pointer spill, or a direct block transfer disagrees with the expected lowering. |
+| `E_LIFETIME` | Two live SSA values occupy the same slot, or a returned pointer can be traced to local stack storage through SSA copies, casts, offsets, selections or block arguments. |
+| `E_ALIAS` | A slot falls outside its frame region, or the decoded range of a fixed allocation overlaps live storage or scratch space. |
+| `E_LOOP` | A jump re-enters the entry block, a probe has an invalid counter, or a repeated constant-size allocation fails to advance the stack by its aligned size. |
+
+For a positive constant size outside the entry block, the checked
+transition is `SP_after + roundUp(size, 16) = SP_before`. The result must
+be the new SP. This invariant applies to each visit, including through
+a back edge. A fixed frame address fails this check even if a single
+iteration would produce the right value. Variable-size allocations
+must match the checked multiply, alignment and page-probe sequence.
+
+Run the small regression suite on Apple silicon from the repository root
+with a native Lispect host. It needs no Emacs binary or source checkout.
+
+```sh
+sh tests/emacs-standalone-native.sh /absolute/path/to/lispect
+```
+
+The suite runs `tests/emacs-stack-list.lisp` through a small reference
+interpreter and the ARM64 object emitter and linker. The interpreter
+models cells by identity, independent of physical addresses. The four
+result bits check the value observed after an aliased write, the alias
+itself, survival of the previous cell's field and distinct object
+identities. The expected mask is 15. The historical fixed-slot bug
+returns 3. The test also builds a private faulty emitter and requires
+rejection before it can create an object file.
+
+These are targeted checks. The interval check uses the compiler's
+liveness information. Pointer provenance is conservative at joins
+and does not follow arbitrary loads, foreign calls or heap lifetimes.
+The reference interpreter supports only the fixture's instruction
+subset. These checks do not establish termination or full semantic
+equivalence of all ARM64 output. They do not cover handwritten assembly,
+the ordinary Lispect host backend, ELN emission or previously built apps.

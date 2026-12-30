@@ -89,6 +89,7 @@
        (et-add out (read-file "compiler/emacs-macho.lisp"))
        (et-add out (read-file "compiler/emacs-object.lisp"))
        (et-add out (read-file "compiler/emacs-asm.lisp"))
+       (et-add out (read-file "compiler/emacs-stack-validation.lisp"))
        (et-add out (read-file "compiler/emacs-ssa-arm64.lisp")))
       ((= tool "link")
        (et-add out (read-file "compiler/emacs-macho.lisp"))
