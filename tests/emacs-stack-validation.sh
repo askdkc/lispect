@@ -1,5 +1,5 @@
 #!/bin/sh
-# Only synthetic modules. Run in the Lispect root with the ARM64 host,
+# Synthetic modules and the guarded scratch buffer in careadlinkat. Run in the Lispect root with the ARM64 host,
 # object emitter and linker (also called by emacs-standalone-native.sh).
 set -eu
 host=$1
@@ -72,6 +72,14 @@ reject() {
   grep -F "$4" "$dir/error"
 }
 reject "$obj" --port "$dir/escape.ll" E_LIFETIME
+# The scratch buffer is copied before return. Reversing that check or
+# introducing a path around it must still reject the frame escape.
+guard=ports/emacs-31.1.90/gnu/careadlinkat.lisp
+"$obj" --unit "$guard" "$dir/guard.o"
+sed 's/(branch 26 (6) (8))/(branch 26 (8) (6))/' "$guard" > "$dir/reversed.lisp"
+reject "$obj" --unit "$dir/reversed.lisp" E_LIFETIME
+sed 's/(branch 18 (20 "null") (3))/(branch 18 (20 15) (3))/' "$guard" > "$dir/bypass.lisp"
+reject "$obj" --unit "$dir/bypass.lisp" E_LIFETIME
 # Simulate independent backend regressions only in this private compiler.
 # Production flags never turn validation off or inject faulty code.
 cat > "$dir/faults.sed" <<'SED'

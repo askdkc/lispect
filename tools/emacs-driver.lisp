@@ -50,14 +50,25 @@
       (ex-export env units)
       (eb-save (eb-in env "work" "exported") (eb-pair dest (es-tree-key temp)))
       (eb-op "rename-new" (eb-pair temp dest))
-      (eb-unlink (eb-in env "work" (cat "assembling-" (eb-hash dest))))
+      (eb-unlink (es-stage-record env dest))
       (eb-log (cat "Exported editable sources: " dest)))))
 ; Record a complete tree digest only on a signing failure. A successful
 ; signature provides the resource seal, so the ordinary path doesn't hash
 ; the entire staged app an extra time.
 (defun es-signing-key ((env node) (app str)) str
   (cat "sign " (eb-hash (cat3 (eb-val env "source-key") (eb-val env "program-key") (es-tree-key app)))))
+; These non-Mach-O files live in nested code directories. Their
+; signatures are extended attributes, so restore them on data-only copies.
+(defun es-sign-data ((env node) (app str)) unit
+  (let* ((parts (eb-words "MacOS/libexec/rcs2log MacOS/libexec/Emacs.pdmp"))
+         (version (es-abi (get (eb-split (read-file (eb-in env "work" "captured")) 10) 1))))
+    (put parts (cat3 "Frameworks/native-lisp/" version "/lispect/inline.dat"))
+    (each parts (lambda ((part node)) unit
+      (let ((path (eb-path (eb-path app "Contents") (tag part))))
+        (require (eb-file path) (cat "Missing nested file: " path))
+        (eb-exec (er-sign-command path true)))))))
 (defun es-sign ((env node) (app str) (pending str) (header str)) unit
+  (es-sign-data env app)
   (let ((reply (run-process (er-sign-command app true) "")))
     (unless (= (tag reply) "0")
       (eb-save pending (eb-pair header (es-signing-key env app)))
@@ -65,20 +76,27 @@
     (eb-save pending (eb-pair header (es-delivery-id env app)))))
 ; Register the private staging directory before copying the first
 ; resource. A retry checks files individually and continues in place.
+(defun es-stage-record ((env node) (dest str)) str
+  (eb-in env "work" (cat "assembling-" (eb-hash dest))))
+(defun es-stage-path ((dest str) (stage str)) bool
+  (and (= (eb-parent stage) (eb-parent dest)) (begins (eb-base stage) ".lispect-install.")))
+(defun es-app-token ((env node)) str
+  (eb-hash (cat3 (eb-val env "source-key") (eb-val env "program-key")
+                 (eb-sha (eb-in env "work" "captured")))))
 (defun es-assembly ((env node) (dest str) (token str)) str
-  (let* ((parent (eb-parent dest)) (path (eb-in env "work" (cat "assembling-" (eb-hash dest))))
+  (let* ((path (es-stage-record env dest))
          (record (if (eb-file path) (eb-split (read-file path) 10) (node ""))))
-    (if (eb-missing path)
-      (let ((dir (console "make-temp-directory" (eb-path parent ".lispect-install"))))
-        (eb-write path (eb-pair token dir)) dir)
-      (progn
-        (require (and (= (size record) 2) (= (get record 0) token)
-                      (= (eb-parent (get record 1)) parent)
-                      (begins (eb-base (get record 1)) ".lispect-install.")
-                      (eb-dir (get record 1))) "Changed or redirected installation staging directory")
-        (get record 1)))))
+    (unless (eb-missing path)
+      (require (and (= (size record) 2) (= (get record 0) token)
+                    (es-stage-path dest (get record 1))
+                    (or (eb-dir (get record 1)) (eb-missing (get record 1))))
+               "Changed or redirected installation staging directory"))
+    (if (and (= (size record) 2) (eb-dir (get record 1))) (get record 1)
+      (let ((dir (console "make-temp-directory" (eb-path (eb-parent dest) ".lispect-install"))))
+        (if (eb-missing path) (eb-write path (eb-pair token dir)) (eb-save path (eb-pair token dir)))
+        dir))))
 (defun es-close-stage ((env node) (dest str) (stage str)) unit
-  (eb-unlink (eb-in env "work" (cat "assembling-" (eb-hash dest))))
+  (eb-unlink (es-stage-record env dest))
   (eb-op "remove-directory" stage))
 (defun es-publish ((env node)) unit
   (let* ((dest (eb-val env "out")) (parent (eb-parent dest)) (pending (eb-in env "work" "pending-app"))
@@ -86,11 +104,9 @@
     (eb-mkdir parent)
     (let* ((reuse (and (= (size stored) 3) (= (get stored 0) dest)))
            (stage (if reuse (get stored 1)
-                    (es-assembly env dest (eb-hash (cat3 (eb-val env "source-key") (eb-val env "program-key")
-                                                        (eb-sha (eb-in env "work" "captured")))))))
+                    (es-assembly env dest (es-app-token env))))
            (app (eb-path stage (eb-base dest))))
-      (require (and (= (eb-parent stage) parent) (begins (eb-base stage) ".lispect-install.")
-                    (eb-dir stage)) "Unexpected installation staging directory")
+      (require (and (es-stage-path dest stage) (eb-dir stage)) "Unexpected installation staging directory")
       (cond
         ((not reuse)
          (er-build-app env app)
@@ -122,6 +138,7 @@
       (each (eb-words "Emacs bin/emacsclient bin/ebrowse bin/etags libexec/hexl libexec/movemail libexec/rcs2log")
         (lambda ((n node)) unit (eb-op "make-executable" (eb-path bin (tag n)))))
       (require (= (es-application-id temp) (es-application-id previous)) "Changed application copy")
+      (es-sign-data env temp)
       (er-startup env temp)
       (es-note-install env dest temp)
       (eb-op "rename-new" (eb-pair temp dest))
@@ -130,7 +147,17 @@
       (eb-log (cat "Installed and verified " dest)))))
 (defun es-pending ((env node) (dest str)) bool
   (let ((path (eb-in env "work" "pending-app")))
-    (and (/= dest "") (eb-file path) (begins (read-file path) (eb-pair dest "")))))
+    (if (or (= dest "") (not (eb-file path)) (not (begins (read-file path) (eb-pair dest "")))) false
+      (let* ((stored (eb-split (read-file path) 10)) (record (es-stage-record env dest)))
+        (require (and (= (size stored) 3) (es-stage-path dest (get stored 1))) "Invalid pending application")
+        (if (not (eb-missing (get stored 1))) true
+          (progn
+            ; Only discard a stale signing receipt when both records agree.
+            (require (and (eb-file record) (= (read-file record) (eb-pair (es-app-token env) (get stored 1))))
+                     "Inconsistent installation staging records")
+            (eb-log "Staging directory missing. Reassembling from the build cache.")
+            ; Recompilation can change the capture token before publication.
+            (eb-unlink path) (eb-unlink record) false))))))
 (defun es-resume-audit ((env node)) unit
   (let* ((data (eb-split (read-file (eb-in env "work" "captured")) 10)) (version (get data 1)))
     (eb-set env "version" (es-abi version))

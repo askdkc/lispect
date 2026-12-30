@@ -35,6 +35,11 @@
 (defun ed-stage ((env node)) unit
   (when (ed-installed env)
     (let ((dir (ed-runtime-root env)) (local (eb-in env "work" "Frameworks")))
+      ; A package reinstall changes the release path. Only migrate a
+      ; symlink whose previous manifest matches the validated package.
+      (when (and (= (eb-kind local) "link") (/= (console "realpath" local) (eb-root dir))
+                 (eb-check (eb-path local "libraries") (eb-sha (eb-path dir "libraries"))))
+        (eb-unlink local))
       (when (eb-missing local) (eb-op "symlink-new" (eb-pair dir local)))
       (require (and (= (eb-kind local) "link") (= (eb-root dir) (eb-root local)))
                "Runtime path changed in build workspace"))))

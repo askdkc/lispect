@@ -110,9 +110,46 @@
 ; Deliberately conservative at joins. Does not model memory or FFI.
 (defun av-dep ((out node) (value node)) unit
   (when (integer? (tag value)) (put out (tag value))))
+; A scratch buffer can flow through a loop phi, then be copied to
+; heap storage only when it still points at the entry allocation.
+; Walk forward from the phi definition. The unequal edge of a direct
+; pointer comparison cannot carry that exact allocation to the use.
+(defun av-excludes ((fn node) (value str) (base str) (use str)) bool
+  (let ((todo (node "")) (idx (iv-num 0)))
+    (fold (i 5 (size fn)) (k 0)
+      (when (found (lookup (at (at fn i) 2) value)) (put todo (decimal (- i 5)))) 0)
+    (and (> (size todo) 0)
+      (progn
+        (while (< (pos idx) (size todo))
+          (let* ((b (at fn (+ 5 (pos (at todo (pos idx)))))) (n (size b))
+                 (term (at b (- n 1))) (s (at b (- n 2))))
+            (if (and (> n 4) (= (head term) "branch") (= (head s) "bind") (= (get s 1) (get term 1))
+                     (let ((x (at s 2)))
+                       (and (= (head x) "compare") (= (get x 1) "icmp") (= (eu-text (at x 2)) "eq")
+                            (= (get x 3) "ptr") (= (get x 4) value) (= (get x 5) base))))
+              (let ((target (get (at term 2) 0)))
+                (unless (found (lookup todo target)) (put todo target)))
+              (av-edges term true (lambda ((edge node)) unit
+                (unless (found (lookup todo (get edge 0))) (put todo (get edge 0)))))))
+          (tick idx))
+        (not (found (lookup todo use)))))))
+; Recheck only ambiguous returns, separately for each entry allocation.
+; The equality proof is valid for identity-preserving joins only.
+(defun av-guarded-return ((fn node) (graph node) (roots node) (base str)) bool
+  (let ((todo (node "")) (idx (iv-num 0)))
+    (each roots (lambda ((v node)) unit (put todo (tag v))))
+    (while (< (pos idx) (size todo))
+      (let ((v (at graph (pos (at todo (pos idx))))))
+        (each v (lambda ((dep node)) unit
+          (unless (or (found (lookup todo (tag dep)))
+                      (and (= (size dep) 1) (av-excludes fn (tag dep) base (get dep 0))))
+            (put todo (tag dep))))))
+      (tick idx))
+    (not (found (lookup todo base)))))
 (defun av-returns ((fn node)) unit
   (when (= (eu-ty (at fn 2)) "ptr")
-    (let ((graph (node "")) (pending (node "")) (idx (iv-num 0)))
+    (let ((graph (node "")) (pending (node "")) (idx (iv-num 0))
+          (roots (node "")) (bases (node "")) (derived (node "")))
       (fold (i 0 (size (at fn 4))) (k 0) (put graph "") 0)
       (fold (i 5 (size fn)) (k 0)
         (let* ((b (at fn i)) (term (at b (- (size b) 1))))
@@ -121,24 +158,31 @@
               (when (= (head s) "bind")
                 (let* ((x (at s 2)) (op (head x)) (out (at graph (eu-num (at s 1)))))
                   (cond
-                    ((= op "stack") (set-tag! out "stack"))
-                    ((or (= op "offset") (= op "cast")) (av-dep out (at x 4)))
+                    ((= op "stack") (set-tag! out (if (= i 5) "entry-stack" "stack")))
+                    ((or (= op "offset") (= op "cast")) (set-tag! out "derived") (av-dep out (at x 4)))
                     ((= op "freeze") (av-dep out (at x 1)))
                     ((= op "choose") (av-dep out (at x 3)) (av-dep out (at x 4)))
                     (else (progn0))))) 0))
-          (when (= (head term) "return") (av-dep pending (at term 1)))
+          (when (= (head term) "return") (av-dep roots (at term 1)))
           (av-edges term true (lambda ((edge node)) unit
             (let ((params (at (at fn (+ 5 (eu-num (at edge 0)))) 2)))
               (fold (j 1 (size edge)) (z 0)
-                (av-dep (at graph (pos (at params (- j 1)))) (at edge j)) 0)
+                (when (integer? (get edge j))
+                  (push! (at graph (pos (at params (- j 1)))) (one (get edge j) (iv-num (- i 5))))) 0)
               (progn0)))) 0))
+      (each roots (lambda ((v node)) unit (put pending (tag v))))
       (while (< (pos idx) (size pending))
-        (let ((value (at graph (pos (at pending (pos idx))))))
+        (let* ((id (at pending (pos idx))) (value (at graph (pos id))))
           (require (/= (tag value) "stack") "E_LIFETIME: returning frame storage")
-          (unless (found value)
+          (when (= (tag value) "entry-stack") (put bases (tag id)))
+          (when (= (tag value) "derived") (set-tag! derived "yes"))
+          (unless (= (tag value) "seen")
             (set-tag! value "seen")
             (each value (lambda ((v node)) unit (put pending (tag v)))))
-          (tick idx))))))
+          (tick idx)))
+      (each bases (lambda ((base node)) unit
+        (require (and (not (found derived)) (av-guarded-return fn graph roots (tag base)))
+                 "E_LIFETIME: returning frame storage"))))))
 ; Entry objects grow monotonically above all SSA homes, ending before
 ; the parallel-copy scratch region. For every other block, interpret
 ; SP as an arbitrary aligned input. The resulting address must be the
