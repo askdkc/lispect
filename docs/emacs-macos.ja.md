@@ -79,6 +79,48 @@ D-Bus 有効時は kqueue の直前にある6件の名前、引数の個数、�
 ブートストラップ、マクロ展開、定数中の入れ子の関数などには Emacs のバイトコードが残ります。
 他の OS 向けコードやテスト専用ファイルはアプリに含めません。
 
+## 直接ビルドの実用互換性を標準 Emacs と比較する
+
+直接ビルドした Lispect Emacs と、同じ上流バージョンの標準 Emacs を指定します。
+macOS 向けの Emacs 31.1.90 ポートでは、標準版にも Emacs 31.1.90 を使います。
+比較は既存のアプリを読み取り、
+`tests/emacs-installed.el` で Lispect の `-q` と `-Q` の起動を先に確認します。
+各操作は標準版を `-Q`、Lispect 版を `-q` で起動して実行します。`-q` では
+アプリに同梱された編集用 ELN が有効になります。各起動のホーム、一時ファイル、
+キャッシュは個別の一時ディレクトリに置きます。
+
+`--load-path` には、信頼できるパッケージのソースまたは展開済みのパッケージを指定します。
+両方の Emacs が同じディレクトリを使います。gptel の `compat` などの依存パッケージと、
+sqlformat.el の `reformatter` も検索パスに含めます。
+コマンドは PATH 上のものを使うか、`--sbcl`、`--sqlformat`、`--hunspell` で指定できます。
+`sqlformat` コマンドは Python の `sqlparse` に含まれます。
+
+```sh
+DEPS=/path/to/test-packages
+python3 -B tests/emacs-practical.py "/path/to/Emacs.app" "/path/to/Lispect Emacs.app" \
+  --load-path "$DEPS/gptel" --load-path "$DEPS/compat" \
+  --load-path "$DEPS/slime" --load-path "$DEPS/sqlformat" --load-path "$DEPS/reformatter"
+```
+
+| 項目 | 比較する操作 |
+| --- | --- |
+| gptel | ループバック上の模擬 Ollama に日本語の質問を送り、返答をバッファに挿入する。API キーは不要 |
+| SLIME / SBCL | SBCL を起動し、ローカルの Swank に接続して評価値と日本語の標準出力を受け取る |
+| sqlformat | SQL の選択範囲を外部コマンドで整形し、日本語のリテラルと範囲外の行を保持する |
+| Flyspell | 一時辞書を使って Hunspell で誤綴りを検出し、訂正後に強調表示を解除する |
+| 日本語編集 | Quail のローマ字入力、行内移動、範囲内の置換と日本語ファイル名での UTF-8 保存を確認する |
+
+`--case japanese` のように対象を絞れます。`--case` を省略すると全 5 項目を試します。
+パッケージ本体や外部コマンドが見つからない項目は `SKIP` と表示します。
+パッケージの読み込みや実行で起きたエラーは失敗として報告します。終了コードは全選択項目が一致した場合に
+`0`、失敗がある場合に `1`、失敗がなく未実行項目がある場合に `2` です。
+gptel と SLIME の実行にはループバック接続が必要です。gptel は Emacs 内蔵の
+HTTP クライアントで非ストリーミング送信を行います。
+SLIME 読み込み時に libgccjit が `emutls_w` を見つけられない場合は、使用中の GCC で
+`gcc-16 -print-file-name=libemutls_w.a` のように配置先を調べ、ライブラリのある
+ディレクトリを `LIBRARY_PATH` に指定できます。指定値は両方の Emacs に渡します。
+macOS の GUI での操作、システム IME、フォント描画、gptel の curl 経由の送信、
+ストリーミング、外部 LLM サービスとの通信はバッチテストの対象外です。
 ## 開発用の変換器を単独で検査する
 
 以下の検査と比較用ビルドには個別の開発ツールが必要です。通常の `lispect compile .` では実行しません。
