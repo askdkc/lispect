@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/askdkc/lispect/main/install.sh | ba
 
 In a new terminal, run `lispect` to start the REPL. Type `(quit)` or `:quit` to exit. Running code on Linux requires Clang.
 
-## Build Emacs on macOS
+## Build Emacs on macOS just for fun
 
 From the supported Emacs 31.1.90 checkout on Apple silicon, the standalone package builds its own bootstrap editor. It reuses the matching Lispect port and requires no installed Emacs, Clang, LLVM toolchain, Python or Make.
 
