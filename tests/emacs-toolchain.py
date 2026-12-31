@@ -52,7 +52,12 @@ expected = {
     "emacs": prefix + b"".join(map(read, ("compiler/emacs-bytes.lisp", "compiler/emacs-native.lisp", "compiler/emacs-macho.lisp",
                                          "compiler/emacs-eln-arm64.lisp", "emacs/preload.lisp",
                                          "bench/emacs/editor.lisp", "compiler/emacs-module.lisp"))),
-    "unit": prefix + read("compiler/emacs-import.lisp") + read("compiler/emacs-unit.lisp"),
+    "unit": prefix + b"".join(read(f"compiler/{name}.lisp") for name in
+                               ("llvm-import", "native-ir", "ir-rewrite", "ir-arm64", "emacs-import", "emacs-unit",
+                                "emacs-macho", "emacs-object", "emacs-asm", "emacs-stack-validation"))
+            + read("compiler/emacs-ssa-arm64.lisp").removesuffix(b"(ea-main)\n")
+            + read("compiler/emacs-link.lisp").removesuffix(b"(lk-main)\n")
+            + read("compiler/ir-c-family.lisp") + read("compiler/ir-cli.lisp"),
     "core": prefix + runtime[:-len(b"(rt-bootstrap)\n")]
             + embedded("hp-source", ["compiler/emacs-heap.lisp"])
             + embedded("hp-memory-source", ["compiler/emacs-memory.lisp"])
@@ -65,6 +70,8 @@ for name, data in expected.items():
     rule = make.split(f"$(ARM_OUT)/lispect-{name}:", 1)[1].split("\n\n", 1)[0]
     assert rule.endswith('$(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"')
     script = rule[rule.index("set -eo pipefail;"):].replace("$$", "$").replace("$(SOURCE)", "compiler/lispect.lisp")
+    objects = make.split("DARWIN_OBJECT_SOURCES = ", 1)[1].splitlines()[0]
+    script = script.replace("$(DARWIN_OBJECT_SOURCES)", objects)
     script = script.replace("$(EMACS_CORE_STREAM)", "").split("$(ARM_OUT)/lispect build", 1)[0] + "cat"
     subprocess.run(["/bin/sh", "-n"], text=True, input=script, check=True)
     source = bytearray()
@@ -73,7 +80,7 @@ for name, data in expected.items():
         assert args[0] in ("sed", "cat", "printf")
         source.extend(subprocess.check_output(args, cwd=root))
     assert source == data, name
-    subprocess.run(["lispect", "check", "-"], input=source, cwd=root, check=True)
+    subprocess.run([root / "target/arm64/lispect", "check", "-"], input=source, cwd=root, check=True)
     print(f"lispect-{name} matched {len(data)} source bytes")
 print(f"{sum(map(len, expected.values()))} intermediate bytes streamed")
 

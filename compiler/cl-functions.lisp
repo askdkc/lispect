@@ -619,7 +619,7 @@
        (= (ci-key (at (at pool 2) 0)) "typep")
        (not (found (cf-defined-type-expander s (at pool 1))))
        (= (get unit-data 4)
-          (sx-lower (node "args")
+          (sx-lower-cl (node "args")
             (one "sequence" (add (two "call" (at (at pool 2) 0) (at pool 0))
                                  (one "constant" (at pool 1))))))))
 (defun cf-standard-predicate? ((s node) (fn node)) bool
@@ -2152,6 +2152,12 @@
                (else (cq-compare s env op args)))
          (ci-nil)))
       ((= family "pretty-list") (ct-pretty-list-call s env op args))
+      (else (cf-call-remaining s env op args name entry)))))
+; Keep each dispatch tree within the bootstrap compiler's depth budget.
+(defun cf-call-remaining ((s node) (env node) (op str) (args node) (name node) (entry node)) node
+  (let* ((x (ci-arg args 0)) (y (ci-arg args 1)) (z (ci-arg args 2)) (n (size args)) (k (tag x))
+         (family (tag entry)))
+    (cond
       ((= family "pretty-dispatch") (ct-pretty-dispatch-call s env op args))
       ((= family "write-printer") (ct-write-printer s env op args))
       ((= op "lispect-sb::format-logical-body") (ct-format-logical-body s args))

@@ -32,6 +32,30 @@ target/checksum 100000000
 [ブートストラップ](docs/self-hosting.md)ではランタイムとコンパイラを2世代分ビルドし、
 バイナリが1バイト単位で一致することを確認します。証明と区間の自動最適化には Z3 が必要です。
 
+## x86_64 Windows 版
+
+Apple シリコン搭載 Mac で `brew install zig` のあとに `make windows-kit` を実行すると、
+`target/windows/Lispect-Windows-x86_64.zip` ができます。
+Windows で展開すると、PowerShell から `.\lispect.exe check .\closures.lisp` で
+型検査できます。`eval`、`run`、`build` には Windows 版 Zig が、`verify` と
+検証付きビルドには Z3 が必要です。詳しくは [Windows 版の使い方](docs/windows.md)を参照してください。
+
+同梱の `.\Rosetta.exe .\closures.arm64` は Zig や Python を使わずに `42` を表示します。
+外部プロセスも起動できるため、信頼できる Lispect の実行ファイルだけを渡してください。
+
+## x86_64 Linux 版
+
+Linux では Python 3.9 以降、Make、Clang、静的リンク用の libc 開発ファイルを用意します。
+リポジトリに同梱したコンパイラを使うので、Mac は不要です。
+
+```sh
+make linux-x86_64
+tools/lispect run examples/closures.lisp
+```
+
+実行すると `42` と表示されます。Mac でも `brew install zig` のあとに
+`make linux-x86_64` を実行すると、Linux 用の `target/x86_64/lispect` が生成されます。
+
 ## 型を推論し、メモリアクセスの安全性を検証する
 
 ソース版では、関数の引数や戻り値の型を省略すると、コンパイラが自動で推論します。
@@ -57,6 +81,33 @@ target/arm64/lispect run --safe examples/safe.lisp
 ARM64 版は最初の 10 億個の正の奇数の和を定数時間で求めます。
 共有ノードや循環参照、クロージャが保持する値は引き続き GC で管理します。
 [検証の範囲と制約](docs/verification.md#safe-mode)も確認してください。
+
+## 代数的データ型と網羅性検査
+
+`defdata` で型とコンストラクタを宣言します。`match` は値を一度だけ評価し、
+コンストラクタごとに分岐します。次の例は `42` を出力します。
+
+```lisp
+(defdata expr (literal i64) (sum expr expr))
+(defun evaluate ((e expr)) i64
+  (match e
+    ((literal n) n)
+    ((sum x y) (+ (evaluate x) (evaluate y)))))
+(print (evaluate (sum (literal 40) (literal 2))))
+```
+
+型に `(neg expr)` を追加して分岐を増やし忘れると、`check` で
+`E_MATCH: missing case neg` が出ます。重複した分岐やフィールドの型の誤りも検出します。
+使わないフィールドには `_` を書けます。すべてのコンストラクタが引数を持たない型は
+整数だけで表現し、値の生成にヒープを使いません。フィールドを持つ型は GC の管理対象です。
+
+```sh
+tools/lispect run examples/data.lisp
+tools/lispect --json describe examples/data.lisp
+tools/lispect translate --infer examples/data.lisp
+```
+
+[構文木の例](examples/data.lisp)と[型の仕様](docs/language.md#closed-algebraic-data-types)を参照してください。
 
 ## 変更後も仕様と実行結果を確認する
 
@@ -109,6 +160,166 @@ lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lisp
 既存の Emacs、Clang、LLVM の開発ツール、Python、Make、Autoconf、Texinfo は不要です。macOS 標準のシェル、フレームワーク、`codesign` を使います。配布物の `emacs-libs/` には GMP、GnuTLS、Tree-sitter、libgccjit など、この構成が使う共有ライブラリが入ります。Lispect が配布対象の ELN を直接生成します。開発用チェックアウトに `emacs-libs/` がない場合は `ports/emacs-31.1.90/libraries` に記載したローカルライブラリを参照します。
 
 [変換と再開の手順](docs/emacs-macos.ja.md) · [比較用ベンチマーク](bench/emacs/core/README.md)
+
+## Lispect で S 式を書き換える
+
+`match-node` は入力を一度だけ評価し、形と型が一致した最初の節を実行します。
+次の例では、`(? x node)` が左辺を受け取り、準クォートで新しい式を作ります。
+
+```lisp
+(defun simplify ((expr node)) node
+  (match-node expr
+    ((mul i64 (? x node) 8) `(shl i64 ,x ,(sexp i64 3)))
+    (else expr)))
+```
+
+`(sexp i64 3)` は整数からノードを作ります。`i64`、`bool`、`str`、`node` を
+構築とパターンの両方で指定できます。`defmacro` の引数の末尾に `&rest clauses` と書くと、
+残りの引数をまとめて受け取り、`,@clauses` で規則を並べられます。
+
+```sh
+tools/lispect run examples/ir-rewrite.lisp
+tools/lispect translate --infer examples/ir-rewrite.lisp
+make test-ir-rewrite
+```
+
+[実際の共通 IR の規則](compiler/ir-rewrite.lisp)は、結果の型が `i64` で演算フラグのない乗算だけを対象にします。
+`target/arm64/lispect-unit --rewrite` は標準入力からネイティブモジュールの S 式を読み、
+書き換え後に検査して LLVM IR を出力します。簡易 ARM64 生成器でも同じ規則を適用します。通常の LLVM 経由の取り込みでは適用しません。
+[構文と使い方](docs/language.md#constructing-and-matching-s-expressions)も参照してください。
+
+### defrewrite で意味保存を検証する
+
+```lisp
+(defrewrite add-zero (add i64 ?x 0) ?x)
+(defrewrite mul-eight (mul i64 ?x 8) (shl i64 ?x 3))
+
+(let ((tree `(add i64 (mul i64 input 8) 0)))
+  (print (match-node (mul-eight (add-zero tree))
+           ((shl i64 input 3) true)
+           (else false))))
+```
+
+規則名は関数名になります。呼び出すと根の式を一度照合し、一致しなければ元のノードを返します。
+複数の規則を使うときは上の例のように適用順を指定します。
+
+コンパイル時に Z3 がすべての 64 ビット整数について左右の値が一致するか調べます。
+`check` だけでも未使用の規則を含めて検証します。例えばシフト量を 3 から 2 に変えると、
+`E_PROOF` と反例が表示されます。証明が完了しない場合もビルドは止まります。
+規則を含むソースのコンパイル時には `z3` を PATH に置いてください。
+
+対象は副作用のない `i64` の値を表す式です。シフト量は 0〜63 の整数リテラルに限ります。
+任意の関数呼び出しやメモリ操作の意味保存は検証対象外です。
+[規則の文法と対応演算](docs/language.md#verified-rewrite-rules)も参照してください。
+
+macOS の C・Objective-C・C++ は、既定で Emacs と同じ ARM64 直接生成器を使います。
+対応するソースは Lispect が直接型付き S 式に変換し、所有権と境界を検査します。互換経路では Clang の LLVM IR を取り込みます。
+対応する整数演算では Lispect 本体と同じ式グラフ、レジスタ割り当て、命令選択を使い、
+条件を満たす等差数列ループは `fold` と同じ計算に置き換えます。
+[共通化の範囲と制約](docs/native-ir.md#shared-native-optimization)を参照してください。
+
+比較用の LLVM 経路は `tools/lispect compile table.c --llvm -o table` と指定できます。
+単一ファイルの比較用経路では、共通 IR の検査後に LLVM で機械語を生成します。Emacs 本体の直接ビルドには不要です。
+[Emacs の全翻訳単位を使う回帰テスト](docs/emacs-macos.ja.md#直接生成器の回帰テスト)
+も用意しています。
+
+## 共通 IR から ARM64 の機械語を直接生成する
+
+Apple シリコン搭載 Mac で次の例を実行できます。最初のプログラムは
+`scale(5)` が 40 を返すと終了コード 0 で終了します。
+
+```sh
+make test-native-ir
+tools/lispect compile examples/arm64.lir -o target/scale-test
+target/scale-test
+tools/lispect compile examples/native-ir.ll --emit-ir -o target/compute.lir
+target/arm64/lispect-unit --check-ir < target/compute.lir
+tools/lispect compile target/compute.lir -c -o target/compute.o
+```
+
+`.lir` は型付き S 式の共通 IR、`.ll` は LLVM IR です。C・Objective-C・C++ 由来の
+ファイル名が残る場合は、保存した IR からも Lispect が直接 Mach-O を生成します。
+その他の IR では、小規模な整数演算や直接呼び出しに対応する生成器を使い、Python が
+機械語をオブジェクトに格納します。未対応の処理があると既存の出力を残して停止します。
+[共通 IR の形式と対応範囲](docs/native-ir.md)を参照してください。
+
+## C と C++ を共通 IR 経由で ARM64 にコンパイルする
+
+Apple シリコン搭載 Mac で Xcode Command Line Tools と Z3 を用意します。
+テスト、保存済み IR の読み込み、比較用の `--llvm` には Python 3 も使います。
+[Lispect のフロントエンド](compiler/ir-c-family.lisp)は、対応するソースの前処理、
+構文解析、型検査、Darwin ARM64 の ABI 決定を行い、共通 IR を直接生成します。
+`--no-clang` を選ぶと単一ファイルのリンクまで Lispect が行い、未対応の入力で停止します。
+通常の単一ファイルでは、ソースの解析に失敗すると理由を表示して Clang の互換経路を試す場合があります。
+`--no-clang-opt` は Clang の最適化を止める指定で、構文解析には Clang を使います。
+
+```sh
+tools/lispect compile examples/native-scalar.cpp --no-clang -o target/native-scalar
+target/native-scalar
+tools/lispect compile examples/native-message.m --no-clang -c -o target/message.o
+```
+
+C++ の例は二乗和を検査し、成功すると終了コード 0 を返します。
+Objective-C の例は別途実装したオブジェクトにメッセージを送る関数です。
+次の `native-cpp.cpp` は標準ライブラリを使うため、Clang の互換経路が必要です。
+
+```sh
+make test-c-family
+tools/lispect compile examples/native-c.c --no-clang -o target/native-c
+target/native-c a b
+tools/lispect compile examples/native-cpp.cpp --arm64 -o target/native-cpp
+target/native-cpp a b
+```
+
+出力は順に `argc=3 sum=3` と `square=9` です。次の例では共通 IR を保存し、
+ソースファイルを読み直さずに Mach-O オブジェクトを作ります。
+
+```sh
+tools/lispect compile examples/native-cpp.cpp --emit-ir -o target/square.lir
+target/arm64/lispect-unit --check-ir < target/square.lir
+tools/lispect compile target/square.lir -c -o target/square.o
+clang++ target/square.o -o target/square
+```
+
+`.c` の既定は C17、`.cpp`、`.cc`、`.cxx`、`.c++`、`.C` の既定は C++17 です。
+`-std=c++20` などで規格を選べます。`-I` と `-D` は複数指定できます。
+複数の翻訳単位がある場合は、それぞれ `-c` でコンパイルしてからリンクしてください。
+
+互換経路では C++ でも Clang のベクトル化を有効にし、
+対応する SIMD 命令、テンプレートの弱いシンボル、配列境界の実行時検査を生成します。
+独自の優先順位を持つ初期化処理やスレッドローカル変数を受け取ると停止し、
+既存の出力を残します。
+[共通 IR と直接生成の仕様](docs/native-ir.md)も参照してください。
+
+## macOS の Objective-C と Swift をコンパイルする（実験的機能）
+
+Apple シリコン搭載 Mac で、Xcode Command Line Tools、Python 3、変換器のビルドに使う Z3 を用意します。
+ソースツリーから試す場合は、下の `lispect` を `tools/lispect` に置き換えてください。
+
+```sh
+cat > hello.m <<'EOF'
+#import <Foundation/Foundation.h>
+int main(void) {
+    @autoreleasepool { puts([@"hello" uppercaseString].UTF8String); }
+    return 0;
+}
+EOF
+lispect compile hello.m -o hello
+./hello
+
+printf '%s\n' 'import AppKit' 'print(NSStringFromClass(NSWindow.self))' > window.swift
+lispect compile window.swift -framework AppKit -o window
+./window
+```
+
+最初の例は `HELLO`、次の例は `NSWindow` を表示します。Objective-C では ARC を有効にし、
+Foundation をリンクします。他のフレームワークは `-framework 名前` で追加できます。
+`lispect compile hello.m -c -o hello.o` でリンク前の ARM64 オブジェクトを生成できます。
+
+対象は単一ファイルです。上記の AppKit の例では、Clang または Swift が出力した LLVM IR を Lispect の型付きブロックに変換し、
+Objective-C は Lispect が直接 ARM64 命令を生成します。Swift は既定で検査後の IR から Clang が機械語を生成します。
+未対応の命令があると処理を中止し、
+既存の出力を残します。ARC の所有権やプログラム全体の意味等価性は証明しません。
 
 ## Common Lisp と Emacs Lisp をネイティブコンパイルする
 

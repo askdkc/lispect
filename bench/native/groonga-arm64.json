@@ -1,0 +1,23 @@
+{
+  "arm64_objects": {
+    ".c -O1": 191,
+    ".cpp -O0": 1,
+    ".cpp -O1": 28
+  },
+  "version": "Groonga 16.1.8 [Darwin,arm64,utf8,match-escalation-threshold=0,nfkc,mecab,message-pack,onigmo,zlib,lz4,zstandard,kqueue,rapidjson]",
+  "loaded": "libgroonga.0.0.0.dylib",
+  "rows_loaded": 5,
+  "reopened_filter": [
+    [
+      "Groonga テスト"
+    ]
+  ],
+  "reopened_fulltext": [
+    [
+      "one"
+    ],
+    [
+      "three"
+    ]
+  ]
+}

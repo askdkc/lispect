@@ -389,6 +389,11 @@
                              (mul (* a b)) (udiv (floor a b)) (add (+ a b)) (sub (- a b)) (ashr (ash (signed-word a) (- b))) (lshr (ash a (- b))) (shl (ash a b))))))
                    (compare
                     (let ((a (val (fifth x))) (b (val (sixth x))))
+                      ;; Negative host arguments carry the same low bits as
+                      ;; native register arguments on unsigned comparisons.
+                      (when (char= (char (third x) 0) #\u)
+                        (let ((bits (case (fourth x) (i1 1) (i8 8) (i16 16) (i32 32) (otherwise 64))))
+                          (setf a (ldb (byte bits 0) a) b (ldb (byte bits 0) b))))
                       (when (and (eq (fourth x) 'i32) (char= (char (third x) 0) #\s))
                         (when (logbitp 31 a) (decf a (ash 1 32)))
                         (when (logbitp 31 b) (decf b (ash 1 32))))
@@ -478,6 +483,7 @@
 (defun dp_ct_invoke (test a b) (native-call "@dp_ct_invoke" test a b))
 (defun dp_ct_root (table i) (native-call "@dp_ct_root" table i))
 (defun dp_sub_info (sub) (native-call "@dp_sub_info" sub))
+(defun dp_ascii_get (sub i) (native-call "@dp_ascii_get" sub i))
 (defun dp_sub_get (sub i) (native-call "@dp_sub_get" sub i))
 (defun dp_sub_new (depth base init n) (native-call "@dp_sub_new" depth base init n))
 (defun dp_sub_write (sub i v depth) (native-call "@dp_sub_write" sub i v depth))

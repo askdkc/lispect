@@ -48,7 +48,7 @@
         ir))))
 (defun sn-unit ((s node) (ir node)) node
   (if (not (ci-ok s)) (missing)
-    (let* ((pool (node "args")) (text (sx-lower pool (sn-partition s ir 0)))
+    (let* ((pool (node "args")) (text (sx-lower-cl pool (sn-partition s ir 0)))
            (entry (sn-code s text)) (code (at entry 0)))
       (if (= (tag code) "machine-code")
         (progn (move (at s 44) (+ 1 (pos (at s 44))))

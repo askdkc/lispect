@@ -13,7 +13,7 @@
   (eb-cd (eb-val env "lisp"))
   (let* ((dirs (node "")) (jobs (node ""))
          (loads (eb-gen-load env "-l ../generators/loaddefs-gen.elc -f loaddefs-generate--emacs-batch"))
-         (custom (eb-gen-load env "-l cus-dep")) (finder (eb-gen-load env "-l finder")))
+         (custom (eb-gen-load env "-L ../generators -l macroexp.elc -l cus-dep.elc")) (finder (eb-gen-load env "-L ../generators -l finder.elc")))
     (eb-subtrees (eb-val env "lisp") "." dirs)
     (eb-all loads (eb-sorted dirs))
     (eb-logged loads (eb-in env "logs" "autoloads"))

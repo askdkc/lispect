@@ -21,7 +21,14 @@
 (defun ao-is ((v node) (n i64)) bool (and (= (tag v) "imm") (= (get v 0) (decimal n))))
 (defun ao-stop ((c node)) node (move c 0) (ao-const c 0))
 (defun ao-bin ((c node) (op str) (l node) (r node)) node
-  (cond ((and (or (= op "+") (= op "logior") (= op "logxor")) (ao-is l 0)) r)
+  (cond ((and (= (tag l) "imm") (= (tag r) "imm") (/= (ao-op op) 0)
+              (not (or (= op "shl") (= op "shr"))))
+         (let ((a (integer (get l 0))) (b (integer (get r 0))))
+           (ao-const c (cond ((= op "+") (+ a b)) ((= op "-") (- a b)) ((= op "*") (* a b))
+                             ((or (= op "and") (= op "logand")) (logand a b))
+                             ((or (= op "or") (= op "logior")) (logior a b))
+                             (else (logxor a b))))))
+        ((and (or (= op "+") (= op "logior") (= op "logxor")) (ao-is l 0)) r)
         ((and (or (= op "+") (= op "-") (= op "logior") (= op "logxor")) (ao-is r 0)) l)
         ((and (or (= op "*") (= op "and")) (ao-is l 1)) r)
         ((and (or (= op "*") (= op "and")) (ao-is r 1)) l)
@@ -155,16 +162,161 @@
         ((or (= op "logior") (= op "or")) 2852126720)
         ((= op "logxor") 3388997632) ((= op "shl") 2596282368) ((= op "shr") 2596284416)
         (else 0)))
-(defun ao-scalar ((f node) (v node)) unit
+; Prefer MOVN when the upper halfwords are all ones. For a
+; zero-extended negative i32, the W form clears the upper 32 bits.
+(defun ao-literal ((o node) (reg i64) (n i64)) unit
+  (cond
+    ((and (< n 0) (>= n -65536))
+     (arm-word o (+ 2457862144 (shl (- -1 n) 5) reg)))
+    ((and (>= n 4294901760) (<= n 4294967295))
+     (arm-word o (+ 310378496 (shl (- 4294967295 n) 5) reg)))
+    ((and (>= n 0) (< n 65536)) (arm-imm o reg n))
+    (else
+     ; Select the cheaper default halfword, then patch only the
+     ; remaining exceptions. MOVZ/MOVN may start at any halfword.
+     (let* ((cost (fold (i 0 4) (k 0)
+                    (let ((v (logand (shr n (* i 16)) 65535)))
+                      (+ k (cond ((= v 65535) 1) ((= v 0) -1) (else 0))))))
+            (default (if (> cost 0) 65535 0)) (started (node "")))
+       (fold (i 0 4) (k 0)
+         (let ((v (logand (shr n (* i 16)) 65535)))
+           (unless (= v default)
+             (let ((first (not (found started))))
+               (arm-word o (+ (cond ((not first) 4068474880) ((> cost 0) 2457862144) (else 3531603968))
+                              (shl i 21) (shl (if first (logxor v default) v) 5) reg))
+               (set-tag! started "yes")))) 0)
+       (require (found started) "ARM64: missing constant seed")))))
+; Ordinary Lispect expressions and imported SSA share scalar selection.
+; Reject shadowed operators, borrowed views, calls and all effects. Keep
+; normal typed lowering for diagnostics, ownership and the reference IR.
+(defun ao-pure-tree ((f node) (x node) (depth i64)) bool
+  (if (group? x)
+    (let ((op (head x)) (m (at f 0)))
+      (and (< depth 16) (= (size x) 3) (not (found (lookup (at m 4) op)))
+           (or (= op "+") (= op "*")
+               (and (or (= op "-") (= op "logand") (= op "logior") (= op "logxor"))
+                    (= (size (named-lookup (at m 7) op)) 2)))
+           (ao-pure-tree f (at x 1) (+ depth 1)) (ao-pure-tree f (at x 2) (+ depth 1))))
+    (or (integer? (tag x))
+        (let ((b (lookup (scope f) (tag x))))
+          (and (= (size b) 1) (= (get (at b 0) 0) "i64"))))))
+(defun ao-native-tree ((c node) (f node) (x node)) node
+  (cond ((group? x) (ao-bin c (head x) (ao-native-tree c f (at x 1)) (ao-native-tree c f (at x 2))))
+        ((integer? (tag x)) (ao-const c (integer (tag x))))
+        (else (ao-value c "slot" (get (lookup (scope f) (tag x)) 0) (node "")))))
+(defun ao-checked-expression ((f node) (x node) (tail node)) node
+  (let* ((code (at f 3)) (fixups (size (at f 4))) (plain (node "ao:checking")))
+    (set-at! f 3 (share plain))
+    (let* ((dst (expr-standard f x tail))
+           (root (ao-selected (ao-native-tree (one "0" (node "")) f x) 64))
+           (seq (ao-schedule root false)))
+      (require (and (= (get dst 0) "i64") (= (size (at f 4)) fixups)) "ARM64: impure numeric expression")
+      (set-at! f 3 (share code))
+      (if (found seq)
+        (progn (each seq (lambda ((v node)) unit (ao-scalar f v)))
+               (arm-mem f false (ao-reg root) (tag dst)))
+        (each plain (lambda ((word node)) unit (push! code word))))
+      dst)))
+; Scalar selection runs after the affine and vector decisions. Rebuild
+; the DAG before allocation so a fused operand stays live until MADD.
+(defun ao-selected ((root node) (bits i64)) node
+  (let ((c (one "0" (node ""))) (mapped (node "")))
+    (ao-select-tree c mapped root bits)))
+; Logical-immediate helpers must live in the optimizer itself, since the
+; standalone compiler does not load the typed emacs backend.
+(defun ao-mask-width ((n i64)) i64
+  (if (= n 64) -1 (- (shl 1 n) 1)))
+(defun ao-mask-run ((mask i64) (start i64) (length i64)) i64
+  (cond
+    ((= mask 0) (if (or (= length 0) (= length 64)) -1
+                  (+ (shl (logand (- 0 start) 63) 16) (shl (- length 1) 10))))
+    ((= (logand mask 1) 1) (ao-mask-run (shr mask 1) start (+ length 1)))
+    ((= length 0) (ao-mask-run (shr mask 1) (+ start 1) 0))
+    (else -1)))
+; A contiguous, non-full logical mask can be encoded without materializing a register.
+(defun ao-select-mask ((c node) (op str) (a node) (b node) (bits i64)) node
+  (if (and (= (tag a) "imm") (/= (tag b) "imm")) (ao-select-mask c op b a bits)
+    (if (and (= (tag b) "imm")
+             (let ((n (integer (get b 0)))) (and (> n 0) (= (logand n (ao-mask-width bits)) n) (not (= n (ao-mask-width bits))))))
+      (let ((encoded (ao-mask-run (integer (get b 0)) 0 0)))
+        (if (>= encoded 0)
+          (ao-value c (cond ((= op "logand") "mask-and") ((= op "logior") "mask-or") (else "mask-xor"))
+                    (decimal (if (= bits 32) (logand encoded 2097151) encoded)) (one "" a))
+          (ao-value c op "" (two "" a b))))
+      (ao-value c op "" (two "" a b)))))
+(defun ao-select-tree ((c node) (mapped node) (v node) (bits i64)) node
+  (let* ((key (get v 5)) (hit (lookup mapped key)) (op (tag v)))
+    (if (found hit) (at hit 0)
+      (let* ((args (fold (i 0 (size (ao-args v))) (a (node ""))
+                     (add a (ao-select-tree c mapped (ao-arg v i) bits))))
+             (out (if (and (= (size args) 2) (or (= op "+") (= op "-") (= op "*")))
+                    (ao-select-arith c op (at args 0) (at args 1) bits)
+                    (if (and (= (size args) 2) (or (= op "logand") (= op "logior") (= op "logxor")))
+                      (ao-select-mask c op (at args 0) (at args 1) bits)
+                      (ao-value c op (get v 0) args)))))
+        (push! mapped (one key out)) out))))
+; n=2^k+1: modular multiply equals one shifted ADD at the same width.
+(defun ao-scale-plus-shift ((n i64) (bits i64)) i64
+  (if (and (> n 2) (= (logand (- n 1) (- n 2)) 0))
+    (fold (i 1 bits) (found-shift -1) (if (= (shl 1 i) (- n 1)) i found-shift))
+    -1))
+(defun ao-select-arith ((c node) (op str) (a node) (b node) (bits i64)) node
+  (cond
+    ((and (= op "+") (= (tag a) "*"))
+     (ao-value c "madd" "" (add (copy (ao-args a)) b)))
+    ((and (or (= op "+") (= op "-")) (= (tag b) "*"))
+     (ao-value c (if (= op "+") "madd" "msub") "" (add (copy (ao-args b)) a)))
+    ((and (/= op "-") (= (tag a) "imm") (/= (tag b) "imm"))
+     (ao-select-arith c op b a bits))
+    ((and (/= op "*") (= (tag b) "imm")
+          (> (integer (get b 0)) -4096) (< (integer (get b 0)) 4096))
+     (let ((n (integer (get b 0))))
+       (ao-value c "delta" (decimal (if (= op "+") n (- 0 n))) (one "" a))))
+    ((and (= op "*") (= (tag b) "imm")
+          (let ((n (integer (get b 0)))) (and (> n 1) (= (logand n (- n 1)) 0))))
+     (let ((shift (fold (i 1 bits) (k 0) (if (= (shl 1 i) (integer (get b 0))) i k))))
+       (if (> shift 0) (ao-value c "scale" (decimal shift) (one "" a))
+         (ao-value c op "" (two "" a b)))))
+    ((and (= op "*") (= (tag b) "imm")
+          (>= (ao-scale-plus-shift (integer (get b 0)) bits) 1))
+     (ao-value c "scale-plus" (decimal (ao-scale-plus-shift (integer (get b 0)) bits)) (one "" a)))
+    (else (ao-value c op "" (two "" a b)))))
+(defun ao-scalar ((f node) (v node)) unit (ao-scalar-width f v 64))
+(defun ao-scalar-width ((f node) (v node) (bits i64)) unit
   ; x0..x2 retain index, bound and accumulator. x4..x15 hold IR values.
   (let* ((op (tag v)) (d (ao-reg v)) (args (ao-args v)))
-    (cond ((= op "imm") (arm-imm f d (integer (get v 0))))
+    (cond ((= op "imm") (ao-literal f d (integer (get v 0))))
+          ((or (= op "madd") (= op "msub"))
+           (ao-rr f (+ (if (= bits 64) 2600468480 452984832)
+                        (if (= op "msub") 32768 0) (shl (ao-reg (at args 2)) 10))
+                  d (ao-reg (at args 0)) (ao-reg (at args 1))))
+          ((= op "delta")
+           (let ((n (integer (get v 0))))
+             (arm-word f (+ (if (= bits 64) 2147483648 0)
+                            (if (< n 0) 1358954496 285212672)
+                            (shl (if (< n 0) (- 0 n) n) 10) (shl (ao-reg (at args 0)) 5) d))))
+          ((= op "scale")
+           (let ((n (integer (get v 0))))
+             (arm-word f (+ (if (= bits 64) 3544186880 1392508928)
+                            (shl (- bits n) 16) (shl (- (- bits n) 1) 10)
+                            (shl (ao-reg (at args 0)) 5) d))))
+          ((= op "scale-plus")
+           (let ((k (integer (get v 0))) (r (ao-reg (at args 0))))
+             (require (and (>= k 1) (< k bits)) "ARM64: invalid shifted add")
+             (arm-word f (+ (if (= bits 64) 2332033024 184549376)
+                            (shl r 16) (shl k 10) (shl r 5) d))))
+          ((or (= op "mask-and") (= op "mask-or") (= op "mask-xor"))
+           (arm-word f (+ (if (= bits 64) 2453667840 301989888)
+                          (cond ((= op "mask-and") 0) ((= op "mask-or") 536870912) (else 1073741824))
+                          (integer (get v 0)) (shl (ao-reg (at args 0)) 5) d)))
           ((= op "slot") (arm-mem f true d (get v 0)))
           ((or (= op "index") (= op "carry")) (progn0))
           ((= op "not") (ao-rr f 3527409664 d (ao-reg (at args 0)) 0))
           (else
             (let* ((a (ao-reg (at args 0))) (b (ao-reg (at args 1))) (ins (ao-op op)))
-              (cond ((/= ins 0) (ao-rr f ins d a b))
+              (cond ((/= ins 0)
+                     (require (or (= bits 64) (= bits 32)) "ARM64: unsupported arithmetic width")
+                     (ao-rr f (if (= bits 32) (logand ins 2147483647) ins) d a b))
                     ((= op "rem")
                      (ao-rr f 2596277248 16 a b) ; sdiv x16, a, b
                      (ao-rr f (+ 2600501248 (shl a 10)) d 16 b)) ; msub d, x16, b, a
@@ -429,7 +581,9 @@
           (cond ((/= bits "") (ao-rows f seq root bits))
                 (vector (ao-vector-loop f seq root interval))
                 ((ao-series? seq root) (ao-series f seq root))
-                (else (ao-scalar-loop f seq root)))
+                (else
+                 (let* ((selected (ao-selected root 64)) (plan (ao-schedule selected false)))
+                   (if (found plan) (ao-scalar-loop f plan selected) (ao-scalar-loop f seq root)))))
           (arm-mem f false 0 (tag idx)) (arm-mem f false 2 (tag acc))
           (ao-jump f skip (arm-pc f) 1409286154))
         (let ((delta (- (arm-pc f) begin)))

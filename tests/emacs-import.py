@@ -7,11 +7,12 @@ import sys
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
-driver = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
+driver = runpy.run_path(str(ROOT / "tools/native-unit.py"))
 host = (ROOT / "tests/emacs-frontend.cl").read_text().split(
     '(when (equal (third sb-ext:*posix-argv*) "--elisp")')[0] + '''
 (load-range "lispect" "name-bucket " "self-jump ")
-(load-range "emacs-import" "li-trim ")
+(load-range "llvm-import" "li-trim ")
+(load-range "emacs-import" "li-lines ")
 (defun emit-buffer ()
   (dolist (piece (reverse *output*)) (write-string piece))
   (format t "@@END@@~%"))
@@ -701,22 +702,26 @@ entry:
     print("Direct and offset global copies checked on both sides, exact fit needs no runtime check")
 
 
-def check_pattern_fill():
-    pattern = driver["PATTERN32"]
-    ir = f"""@buf = internal global [4 x i32] zeroinitializer
-declare void @{pattern}(ptr, i32, i64, i1 immarg)
+def pattern_fill_ir(bits):
+    pattern = f"llvm.experimental.memset.pattern.p0.i{bits}.i64"
+    return f"""@buf = internal global [4 x i{bits}] zeroinitializer
+declare void @{pattern}(ptr, i{bits}, i64, i1 immarg)
 declare ptr @memset_explicit(ptr, i32, i64)
 declare i32 @memset_s(ptr, i64, i32, i64)
 define void @fill(i64 %n) {{
 entry:
-  %local = alloca i32, i64 4, align 4
-  call void @{pattern}(ptr @buf, i32 17, i64 %n, i1 false)
-  call void @{pattern}(ptr %local, i32 17, i64 %n, i1 false)
+  %local = alloca i{bits}, i64 4, align {bits // 8}
+  call void @{pattern}(ptr @buf, i{bits} 17, i64 %n, i1 false)
+  call void @{pattern}(ptr %local, i{bits} 17, i64 %n, i1 false)
   %p = call ptr @memset_explicit(ptr @buf, i32 0, i64 %n)
   %rc = call i32 @memset_s(ptr %local, i64 %n, i32 0, i64 1)
   ret void
 }}
 """
+
+
+def check_pattern_fill():
+    ir = pattern_fill_ir(32)
     fixed = ir.replace("i64 %n, i1", "i64 4, i1")
     invalid = [(fixed.replace("i32 17, i64 4", "i32 17, i64 5", 1), "byte range outside global"),
                (fixed.replace("%local, i32 17, i64 4", "%local, i32 17, i64 5"), "outside allocation"),
@@ -741,7 +746,35 @@ entry:
     if len(sys.argv) >= 2:
         subprocess.run([sys.argv[1], "-passes=verify", "-disable-output", "-"],
                        input=code, text=True, check=True)
-    print("Checked i32 fill widths, explicit erasure, capacity and guard scale")
+    for bits, shift in ((16, 1), (64, 3)):
+        source = pattern_fill_ir(bits)
+        packet, = run(f'(let ((*output* nil)) (eu-import {quote(source)} t) (emit-buffer))\n')
+        guarded = driver["checked_module"](source, "fill.ll", packet.encode())[2]
+        assert guarded.count(f"call void @__lispect_pattern{bits}(") == 2
+        assert f"shl i64 %words, {shift}" in guarded
+        try:
+            driver["without_spans"](guarded.replace(f"pattern{bits}(", "pattern32(", 1))
+        except ValueError:
+            continue
+        raise AssertionError("accepted mismatched pattern helper")
+    print("Checked i16/i32/i64 fill widths, explicit erasure, capacity and guard scale")
+
+
+def check_atomic_access():
+    ir = """define i64 @atomic_access(i64 %n) {
+entry:
+  %buf = alloca i64, i64 %n, align 8
+  store atomic i64 1, ptr %buf release, align 8
+  %v = atomicrmw add ptr %buf, i64 2 acq_rel, align 8
+  %now = load atomic i64, ptr %buf acquire, align 8
+  ret i64 %now
+}
+"""
+    packet, = run(f'(let ((*output* nil)) (eu-import {quote(ir)} t) (emit-buffer))\n')
+    program, effects, code = driver["checked_module"](ir, "atomic.ll", packet.encode())
+    expected, report = driver["render"](ir, "atomic.ll")
+    assert program == expected.encode() and effects == report
+    assert code.count("call void @__lispect_span(") == 3
 
 
 def check_unwind_storage():
@@ -1139,6 +1172,7 @@ check_call_addresses()
 check_static_paths()
 check_global_copy()
 check_pattern_fill()
+check_atomic_access()
 check_unwind_storage()
 check_aggregate_initializers()
 check_globals()

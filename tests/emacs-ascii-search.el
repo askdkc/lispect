@@ -1,0 +1,30 @@
+;;; -*- lexical-binding: t; -*-
+;; A trailing empty capture forces the general matcher without changing
+;; the extent of group zero. Compare positions, point, and group zero.
+(let ((cases 0))
+  (dolist (multibyte '(t nil))
+    (dolist (case-fold-search '(nil t))
+      (dolist (prefix '("x" "AB" "name=" "abc12345" "abcdefghijklmnopqrstuvwxyz"))
+        (dolist (suffix '("[0-9]+" "[a-z]+" "[A-Z][0-9]*" "[a-z][0-9]*" "[^0-9]+" "[0-9]+!"))
+          (let ((pattern (concat prefix suffix)))
+            (with-temp-buffer
+              (set-buffer-multibyte multibyte)
+              (insert " " prefix "999 " prefix "abc00! "
+                      (if multibyte "日本語" " xyz ")
+                      prefix "A123! " (make-string 67 ?.) prefix (make-string 256 ?7))
+              (dolist (gap (list (point-max) (+ 3 (length prefix)) 1))
+                (goto-char gap) (insert "!") (delete-char -1)
+                (dolist (bound (list (point-max) (+ 4 (length prefix))))
+                  (dolist (count '(1 2 3 4))
+                    (let* ((run (lambda (regexp)
+                                  (goto-char 1)
+                                  (let ((p (re-search-forward regexp bound t count)))
+                                    (list p (point) (and p (match-beginning 0))
+                                          (and p (match-end 0))))))
+                           (expected (funcall run (concat pattern "\\(\\)")))
+                           (actual (funcall run pattern)))
+                      (unless (and (equal expected actual)
+                                   (or (not (car actual)) (null (match-beginning 1))))
+                        (error "%S %S %S %S %S" pattern gap count expected actual))
+                      (setq cases (1+ cases))))))))))))
+  (princ (format "%d ASCII search and fallback cases passed\n" cases)))

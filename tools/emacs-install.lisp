@@ -73,21 +73,32 @@
          (pre (eb-path contents (cat3 "Frameworks/native-lisp/" (eb-val env "version") "/preloaded")))
          (selection (eb-in env "work" "selected.sexp")) (libraries (eb-in env "work" "libraries.tsv"))
          (report (eb-in env "work" "definitions.tsv")) (init (eb-in env "work" "installed-init.tsv"))
-         (inventory (two exe (node "-Q") (node "--batch"))))
+         (jobs (node "")) (inventory (two exe (node "-Q") (node "--batch"))))
     (eb-log "Verifying native preload, library, closure, editor and GC behavior")
     (eb-cd (eb-in env "work" "home"))
-    (eb-log (eb-run (add (add (er-test env contents "-Q" "preload") (node pre)) (node selection)) ""))
-    (eb-log (eb-run (add (er-test env contents "-Q" "library") (node libraries)) ""))
-    (eb-log (eb-run (er-test env contents "-Q" "closure-dispatch") ""))
-    (eb-log (eb-run (er-test env contents "-Q" "loop-memory") ""))
-    (eb-env "LISPECT_EDITOR_ELN" (eb-path site "lispect-commands.eln"))
-    (eb-log (eb-run (er-test env contents "-Q" "editor") ""))
-    (eb-op "unset-environment" "LISPECT_EDITOR_ELN")
-    (eb-env "LISPECT_INIT_AUDIT" init)
+    ; Each audit has its own process and log. Only the inventory writes
+    ; the coverage tables. Never publish until every job has succeeded.
+    (eb-eval inventory "(setq gc-cons-threshold 64000000)")
     (put inventory "-l") (put inventory (eb-in env "root" "tools/emacs-inventory.el"))
     (put inventory lib) (put inventory selection) (put inventory report)
-    (eb-logged inventory (eb-in env "logs" "audit"))
+    (eb-enqueue env jobs "audit" inventory)
+    (eb-enqueue env jobs "audit-library" (add (er-test env contents "-Q" "library") (node libraries)))
+    (eb-enqueue env jobs "audit-preload" (add (add (er-test env contents "-Q" "preload") (node pre)) (node selection)))
+    (each (eb-words "closure-dispatch loop-memory editor") (lambda ((test node)) unit
+      (eb-enqueue env jobs (cat "audit-" (tag test)) (er-test env contents "-Q" (tag test)))))
+    (eb-pool (eb-level env) jobs
+      (lambda ((job node)) node
+        (eb-op "unset-environment" "LISPECT_EDITOR_ELN")
+        (eb-op "unset-environment" "LISPECT_INIT_AUDIT")
+        (when (= (eb-base (tag job)) "audit-editor")
+          (eb-env "LISPECT_EDITOR_ELN" (eb-path site "lispect-commands.eln")))
+        (when (= (eb-base (tag job)) "audit") (eb-env "LISPECT_INIT_AUDIT" init))
+        (at job 0))
+      (lambda ((job node)) unit (progn0)))
+    (eb-op "unset-environment" "LISPECT_EDITOR_ELN")
     (eb-op "unset-environment" "LISPECT_INIT_AUDIT")
+    (each jobs (lambda ((job node)) unit
+      (unless (= (eb-base (tag job)) "audit") (eb-log (read-file (tag job))))))
     (er-audit-rows env report init)
     (eb-cd (eb-val env "root"))))
 (defun er-build-app ((env node) (app str)) unit

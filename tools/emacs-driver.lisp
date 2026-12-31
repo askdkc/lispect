@@ -78,10 +78,23 @@
         (require (eb-file path) (cat "Missing nested file: " path))
         (eb-exec (er-sign-command path true)))))))
 (defun es-finish-install ((env node) (dest str) (app str)) unit
-  (es-note-install env dest app)
-  (eb-op "rename-new" (eb-pair app dest))
-  (eb-op "remove-directory" (eb-parent app))
-  (eb-unlink (eb-in env "cleanup" "app"))
+  (if (eb-flag env "replace-id")
+    (progn
+      ; The verified candidate and the installed app are on the same
+      ; volume. After the swap the normal stage cleanup retires the old
+      ; tree. Never unlink the live destination, even on a failed build.
+      (er-startup env app)
+      (require (and (es-claim env "installed" dest)
+                    (= (es-application-id dest) (eb-val env "replace-id")))
+               "Installed application changed during rebuild")
+      (eb-exec (er-sign-command dest false))
+      (eb-op "rename-swap" (eb-pair app dest))
+      (es-note-install env dest dest))
+    (progn
+      (es-note-install env dest app)
+      (eb-op "rename-new" (eb-pair app dest))
+      (eb-op "remove-directory" (eb-parent app))
+      (eb-unlink (eb-in env "cleanup" "app"))))
   (er-startup env dest)
   (eb-log (cat "Installed and verified: " dest)))
 (defun es-publish ((env node)) unit
@@ -116,6 +129,10 @@
   (cond
     ((and (= dest "") (not (eb-flag env "emit"))) "exported")
     ((and (/= dest "") (es-installed env dest)) "verify")
+    ((and (/= dest "") (eb-flag env "--replace") (es-claim env "installed" dest))
+     (eb-exec (er-sign-command dest false))
+     (eb-set env "replace-id" (es-application-id dest))
+     "compile")
     ((and (/= dest "") (es-claim env "installed" dest))
      (error "Existing app changed or uses different build inputs. Choose a new .app output.") "")
     ((or (eb-flag env "verify-install") (and (/= dest "") (not (eb-missing dest))))
@@ -151,7 +168,7 @@
   (if (or (< (argc) 3) (= (arg 2) "--help") (= (arg 2) "-h"))
     (progn (eb-usage) (require (>= (argc) 3) "Missing source directory"))
     (let* ((env (eb-options)) (units (eb-units env)))
-      (when (and (not (eb-flag env "--plan")) (not (eb-flag env "emit"))
+      (when (and (not (eb-flag env "--plan")) (not (eb-flag env "--replace")) (not (eb-flag env "emit"))
                  (not (eb-flag env "project")) (eb-flag env "out")
                  (es-claim env "installed" (eb-val env "out")))
         (eb-set env "verify-install" "yes"))

@@ -32,6 +32,29 @@ The outputs are `42` and `214747980183327845`. The [bootstrap](docs/self-hosting
 rebuilds the runtime and compiler twice and compares the two generations
 byte for byte. Install Z3 for proofs and automatic interval optimization.
 
+To convert an existing Lispect ARM64 executable to Intel macOS, run
+`tools/lispect rosetta target/checksum -o target/checksum-intel`.
+The [x86-64 translator](docs/rosetta.md) also targets Linux with
+`--target linux`.
+
+## Windows x86-64
+
+On Apple silicon with Zig installed, run `make windows-kit`. Extract
+`target/windows/Lispect-Windows-x86_64.zip` on Windows and run
+`.\lispect.exe check .\closures.lisp` in PowerShell. The
+[Windows compiler](docs/windows.md) uses Zig for native builds and Z3
+for verification. Run `.\Rosetta.exe .\closures.arm64` to print `42`
+without either tool. Only run trusted programs.
+
+## Linux x86-64
+
+Run `make linux-x86_64` from a clean checkout on Linux with Python 3.9+,
+Make, Clang and static libc development files. The bootstrap uses the
+bundled seed and checks two generations of C output. Run
+`tools/lispect run examples/closures.lisp` on Linux to print `42`.
+On macOS, install Zig with `brew install zig` and use the same Make target
+to cross-compile [the Linux compiler](docs/rosetta.md#linux).
+
 ## Default checks and scoped borrows
 
 The source build infers missing function types and checks [ownership](docs/language.md#ownership)

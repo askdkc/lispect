@@ -15,19 +15,38 @@
       (let ((name (tag file)))
         (require (dialect-suffix name ".el") "Invalid bootstrap source")
         (eb-unlink (eb-path work (cat3 "lisp/" name "c"))))))))
+; The first dump has already loaded the macro expander. Use it to
+; compile the expander for the much larger Unicode-aware dump. Embed
+; documentation so the dump cannot reference the temporary .elc files.
+; The normal four-stage compiler build and replay still run afterwards.
+(defun eb-seed-compiler ((env node) (files node)) unit
+  (let ((cmd (eb-loader env)))
+    (eb-all cmd (eb-words "-l bytecomp"))
+    (eb-eval cmd "(setq byte-compile-dynamic-docstrings nil byte-compile-dynamic nil)")
+    (eb-all cmd (eb-words "-f batch-byte-compile"))
+    (each (eb-words "macroexp pcase cconv") (lambda ((name node)) unit
+      (let ((src (eb-in env "lisp" (cat3 "emacs-lisp/" (tag name) ".el"))))
+        (put cmd src) (put files (cat src "c")))))
+    (eb-logged cmd (eb-in env "logs" "seed-compiler"))
+    (each files (lambda ((file node)) unit
+      (require (eb-file (tag file)) (cat "Missing bootstrap input " (tag file)))))))
 (defun eb-bootstrap ((env node)) unit
   (let* ((program (eb-in env "bin" "temacs")) (boot (eb-in env "bin" "bootstrap-emacs"))
          (dump (cat boot ".pdmp")) (image (eb-sha program))
          (unicode (eb-in env "work" "lisp/international/charprop.el"))
          (loads (eb-in env "work" "lisp/loaddefs.el"))
-         (key (if (and (eb-file unicode) (eb-file loads))
-                (eb-hash (cat3 image (eb-sha unicode) (eb-sha loads))) image)))
+         (complete (and (eb-file unicode) (eb-file loads))) (seed (node ""))
+         (key (if complete
+                (eb-hash (cat4 "compiler-bootstrap-2" image (eb-sha unicode) (eb-sha loads))) image)))
     (eb-editor-env env)
     ; Pass the digest verified here directly to the byte compiler.
     (eb-set env "boot-digest" (eb-verified-hash dump key))
     (unless (and (eb-flag env "boot-digest") (eb-check boot image))
       (eb-log "Bootstrapping the source-built editor")
       (eb-clear-bootstrap-bytecode (eb-val env "work"))
+      (when (and complete (eb-flag env "generator-dump")
+                 (eb-check dump (eb-val env "generator-dump")) (eb-check boot image))
+        (eb-seed-compiler env seed))
       (eb-op "unset-environment" "EMACSLOADPATH")
       (eb-mkdir (eb-in env "work" "native-lisp"))
       (unless (eb-check boot image) (eb-unlink boot) (eb-binary program boot))
@@ -37,9 +56,11 @@
         (put cmd (cat (eb-val env "bin") "/")) (put cmd "--eln-dest")
         (put cmd (cat (eb-val env "work") "/"))
         (eb-logged cmd (eb-in env "logs" "bootstrap")))
+      (each seed (lambda ((path node)) unit (eb-unlink (tag path))))
       (eb-set env "boot-digest" (eb-sha dump))
       (eb-save (cat dump ".id") (eb-pair key (eb-val env "boot-digest")))
       (eb-cd (eb-val env "root")))
+    (unless complete (eb-set env "generator-dump" (eb-val env "boot-digest")))
     (eb-set env "boot" boot)
     (eb-set env "lisp" (eb-in env "work" "lisp"))
     (eb-env "EMACSLOADPATH" (eb-val env "lisp"))))

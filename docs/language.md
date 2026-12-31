@@ -34,7 +34,7 @@ prefix     ::= "'" | backquote | ","
 atom       ::= decimal | identifier | operator | generated-name-template
 decimal    ::= [+-]? [0-9]+
 identifier ::= [A-Za-z_] [A-Za-z0-9_+*/!?<>=-]*
-type       ::= i64 | bool | str | list | unit | node | (fn (type*) type)
+type       ::= i64 | bool | str | list | unit | node | data-name | (fn (type*) type)
 parameter  ::= '(' identifier type ')'
 signature  ::= '(' parameter* ')'
 ```
@@ -55,15 +55,52 @@ A file first declares every named definition, then checks bodies. Functions can 
 
 There is no implicit truthiness, numeric promotion or implicit conversion. `nil` and `()` denote the empty list. `false` is distinct from `nil`. String escapes are `\"`, `\\`, `\n`, `\r` and `\t`. Literal newlines inside a string are permitted. Decimal literals outside the signed range are syntax errors.
 
+### Closed algebraic data types
+
+Declare a type with one or more constructors. Each constructor has a
+fixed number of fields. A field can be an `i64`, `bool`, `str` or another
+declared data type. Type names are nominal. Forward and recursive references
+are allowed. Constructors are unique across the compilation unit.
+
+```lisp
+(defdata expression (literal i64) (sum expression expression))
+(defun evaluate ((e expression)) i64
+  (match e
+    ((literal n) n)
+    ((sum a b) (+ (evaluate a) (evaluate b)))))
+(print (evaluate (sum (literal 40) (literal 2))))
+```
+
+`match` evaluates its input once. Write one flat pattern per constructor,
+including parentheses for nullary constructors. Use `_` for an unused field.
+Pattern bindings are local to their arm. Each arm must have the same result
+type. The checker rejects unknown, missing and duplicate cases before code
+generation. Adding a constructor therefore requires updating every match.
+Use another match inside a branch to inspect a nested value.
+
+When all constructors are nullary the compiler uses integer tags, with
+no managed allocation for the value. Payload types lower to managed nodes
+after type checking. Integer fields use decimal leaves. The representation
+is internal. A raw integer or node cannot satisfy a nominal parameter.
+The existing core checker still checks the expansion. Verification of
+general recursive data invariants is outside this feature.
+
+Run `tools/lispect --json describe examples/data.lisp` for the declarations,
+field types, source lines and function signatures. Use `translate --infer`
+to inspect the lowered core program. The [example](../examples/data.lisp)
+uses both an instruction enum and a recursive tree.
+
 ## 4. Definitions and execution
 
 The following grammar uses brackets for optional syntax and `+` for one or more occurrences. A body evaluates its forms in order and returns the last value.
 
 ```text
+data     ::= (defdata data-name (constructor field-type*)+)
 function ::= (defun name '(' (identifier | parameter)* ')' [type] clause* expression+)
 clause   ::= (requires boolean) | (ensures boolean) | (decreases integer) | (emits string)
 theorem  ::= (defthm name signature [(requires boolean)] boolean)
-macro    ::= (defmacro name (parameter-name*) backquoted-template)
+macro    ::= (defmacro name (parameter-name* [&rest name]) backquoted-template)
+rewrite  ::= (defrewrite name operation term)
 ```
 
 In source files and `eval`, a `defun` may mix bare parameters with typed pairs and omit its return type. The compiler uses the body, contracts and calls to infer one concrete signature per definition across the file. Conflicting calls and unresolved signatures, including unused generic functions, fail the build. Use `translate --infer FILE` to inspect the annotated program. The [REPL](../GUIDE.md#interactive-work) can specialize generic functions separately for each use. Recursive calls share the signature of the enclosing function. Lambda parameters and results still need explicit types.
@@ -145,7 +182,118 @@ Integer arithmetic wraps modulo 2⁶⁴, including negation and multiplication. 
 
 Backquote introduces a template. Comma substitutes one operand as syntax. Repeating a parameter repeats that syntax, including its effects. Bind once, as above, to avoid repeated evaluation. Each distinct `#:name` in a template gets a private identifier per expansion. Ordinary names in the template have use-site scope and can capture bindings. The example prints `once` and evaluates to `42`.
 
-Macros expand in expression position before typechecking the expansion. The signature and template structure are checked at declaration. A template cannot run host code. Splicing, nested backquotes, read-time execution and arbitrary compile-time evaluation are outside 0.2. Quote, backquote and comma are read as `quote`, `quasiquote` and `unquote` forms.
+A final `&rest name` collects zero or more arguments as a syntax list. Inside
+a list template, `,@name` inserts its elements in order. A fixed parameter
+can also supply a list. A nested backquote increases the quotation depth.
+Each comma removes one level. For example, a macro can generate a runtime
+template with two backquotes and insert an argument expression with two
+commas. Macro templates never evaluate host code.
+
+### Constructing and matching S-expressions
+
+Outside `defmacro`, backquote constructs a runtime `node` in the reader's
+representation. A list has tag `(`, a symbol or number is a leaf bearing
+its spelling, and a string has tag `"` and one leaf holding the bytes.
+Ordinary quote still builds integer lists. A comma accepts a node expression.
+A splice evaluates its source node once and inserts its children from left
+to right. Both operations share the inserted nodes, so later mutations are
+visible through either reference.
+
+```lisp
+(defmacro rules (input &rest clauses)
+  `(let ((#:original (share ,input)))
+     (match-node #:original ,@clauses (else #:original))))
+
+(defun simplify ((expr node)) node
+  (rules expr
+    ((add i64 (? x node) 0) x)
+    ((mul i64 (? x node) 8) `(shl i64 ,x ,(sexp i64 3)))))
+```
+
+`(sexp TYPE value)` checks the value's Lispect type and constructs a node.
+`(match-node value (pattern body...) ... (else body...))` evaluates its node
+once and selects the first matching clause. Lists require an exact length,
+literals match their reader representation, and `_` accepts any subtree.
+A capture `(? name TYPE)` introduces a local binding in that clause only.
+Duplicate names in one pattern are errors. The final `else` is mandatory
+and all branches must return the same type.
+
+| TYPE | Constructor | Capture |
+| --- | --- | --- |
+| `i64` | Decimal leaf | Signed 64-bit integer leaf decoded to an integer |
+| `bool` | `true` or `false` leaf | Boolean leaf decoded to a boolean |
+| `str` | String node | Contents of a well-formed string node |
+| `node` | Shared reference | Any subtree as a shared reference |
+
+The generated guards check shape before indexing and type before decoding.
+The tree itself remains a mutable node. The compiler checks the expanded
+core program and the translation kernel compares generated code against
+that expansion. This check does not certify the expansion or prove a
+handwritten transformation preserves semantics.
+
+### Verified rewrite rules
+
+```lisp
+(defrewrite add-zero (add i64 ?x 0) ?x)
+(defrewrite mul-eight (mul i64 ?x 8) (shl i64 ?x 3))
+(defrewrite cancel (sub i64 ?x ?x) 0)
+
+(let ((tree `(add i64 (mul i64 input 8) 0)))
+  (print (match-node (mul-eight (add-zero tree))
+           ((shl i64 input 3) true)
+           (else false))))
+```
+
+Each top-level declaration creates a function from `node` to `node`. A call
+matches the root once. It returns the original node on a mismatch. Compose
+calls explicitly to control order. Captures share subtrees. A repeated
+capture matches the same node or two leaves with the same spelling.
+Distinct compound nodes do not match a repeated capture by structure.
+
+```text
+rule      ::= (defrewrite name operation term)
+term      ::= ?identifier | signed-i64-literal | operation
+operation ::= (op i64 term term)
+op        ::= add | sub | mul | and | or | xor | shl | lshr | ashr
+```
+
+Use pure i64 value trees. Operators wrap at 64 bits. Shift counts must be
+literal integers from 0 to 63. Right-hand variables must occur on the left.
+For each declaration, the compiler creates one fresh 64-bit value per
+distinct variable and asks Z3 whether the two terms can differ. Only an
+unsatisfiable result admits the rule. A counterexample reports the rule
+name and variable values. An unavailable solver or inconclusive answer
+stops compilation, including for unused declarations and ordinary `check`.
+Have `z3` on PATH when compiling rules. Applying a compiled rule requires
+no solver. `--json check` reports `verified_rewrites` for files with rules.
+`verify` also checks the generated functions and surrounding program.
+
+The proof covers equality of the two bit-vector terms. The caller supplies
+pure, well-typed values for captures. The proof does not cover effects,
+memory accesses, LLVM poison, the SSA adapter, or the compiler itself.
+An ordinary `match-node` function has no automatic equality obligation.
+
+### Rewriting native blocks
+
+The [shared IR checker and direct ARM64 backend](native-ir.md) accept
+versioned `.lir` files. Direct generation applies the same verified rule.
+
+Run `tools/lispect run examples/ir-rewrite.lisp` for a standalone example.
+[The native rule](../compiler/ir-rewrite.lisp) uses the actual slot table and
+SSA statement format. On Apple silicon, try it with a trusted input module.
+
+```sh
+make test-ir-rewrite
+unit=target/arm64/lispect-unit
+"$unit" --import < input.ll > input.lisp
+"$unit" --rewrite < input.lisp > rewritten.ll
+```
+
+The pass runs once. It rewrites an unflagged `mul i64 %x, 8` into
+`shl i64 %x, 3`, retaining the destination slot, and runs the ordinary
+unit checker on the resulting module. Building `lispect-unit` verifies the arithmetic
+identity with Z3. The default checked import
+keeps the original operations for comparison with the frontend's IR.
 
 ## 8. Execution limits
 

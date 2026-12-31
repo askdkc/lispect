@@ -42,7 +42,7 @@
           (require (>= begin end) (cat "Overlapping records in " (tag file)))
           (+ begin (ec-number (get row 0)))))) (progn0)))
 (defun ec-inventory ((env node) (tree str) (report str) (init str)) unit
-  (let ((cmd (eb-emacs env)))
+  (let ((cmd (eb-loader env)))
     (put cmd "-l") (put cmd (eb-in env "root" "tools/emacs-inventory.el"))
     (put cmd tree) (put cmd (eb-in env "work" "selected.sexp")) (put cmd report)
     (if (= init "") (put cmd "--bootstrap-scan") (eb-env "LISPECT_INIT_AUDIT" init))

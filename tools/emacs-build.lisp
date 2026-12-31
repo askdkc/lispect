@@ -42,15 +42,15 @@
 (defun eb-output ((env node) (key str) (fallback str)) str
   (if (eb-flag env key) (eb-dest (eb-absolute (eb-val env "pwd") (eb-val env key))) fallback))
 (defun eb-usage () unit
-  (print "Usage: lispect compile SOURCE [-o APP] [--emit-lispect PROJECT] [--work DIR] [-j N] [--plan]")
-  (print "Build Emacs 31.1.90 or a Lispect project on Apple silicon. Existing apps are preserved."))
+  (print "Usage: lispect compile SOURCE [-o APP] [--emit-lispect PROJECT] [--work DIR] [-j N] [--plan] [--replace]")
+  (print "Build Emacs 31.1.90 or a Lispect project on Apple silicon. Use --replace to update a signed app recorded in this workspace."))
 (defun eb-parse ((env node) (start i64)) unit
   (let ((p (iv-num start)))
     (while (< (pos p) (argc))
       (let ((arg0 (arg (pos p))))
         (tick p)
         (cond
-          ((or (= arg0 "--plan") (= arg0 "--in-tree") (= arg0 "--emacs")) (eb-set env arg0 "yes"))
+          ((or (= arg0 "--replace") (= arg0 "--plan") (= arg0 "--in-tree") (= arg0 "--emacs")) (eb-set env arg0 "yes"))
           ((or (= arg0 "-j") (= arg0 "--jobs") (= arg0 "-o") (= arg0 "--output")
                (= arg0 "--work") (= arg0 "--emit-lispect"))
            (require (< (pos p) (argc)) (cat "Missing value for " arg0))
@@ -66,7 +66,7 @@
 (defun eb-options () node
   (let ((env (node "build")))
     (eb-set env "root" (eb-root ".")) (eb-set env "pwd" (eb-root (arg 1)))
-    (eb-set env "compiler" (eb-root (arg 0))) (eb-set env "jobs" "6")
+    (eb-set env "compiler" (eb-root (arg 0))) (eb-set env "jobs" "10")
     (eb-parse env 2)
     (require (and (integer? (eb-val env "jobs")) (> (eb-level env) 0) (<= (eb-level env) 64))
              "Jobs must be between 1 and 64")

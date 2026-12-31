@@ -19,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 BIN = Path(os.environ.get("LISPECT_EMACS_BIN", ROOT / "target/arm64"))
-IMPORT = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
+IMPORT = runpy.run_path(str(ROOT / "tools/native-unit.py"))
 REBUILD = runpy.run_path(str(ROOT / "tools/emacs-rebuild.py"))
 PLAN = runpy.run_path(str(ROOT / "tools/emacs-plan.py"))
 isolated_environment = runpy.run_path(str(ROOT / "tools/emacs-install.py"))["isolated_environment"]

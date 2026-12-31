@@ -853,7 +853,7 @@
            (f (ce-fn (missing) name forms)) (pool (node "args"))
            (ir (cu-file-body s forms)))
       (if (not (ci-ok s)) (ci-nil)
-        (let* ((words (sx-emit-code-words (at s 52) (sx-lower pool (sn-partition s (sx-tail-self s ir name) 0))))
+        (let* ((words (sx-emit-code-words (at s 52) (sx-lower-cl pool (sn-partition s (sx-tail-self s ir name) 0))))
                (code (sb-link-raw words)))
           (if (= (tag code) "machine-code")
             (two "install-compiled" name

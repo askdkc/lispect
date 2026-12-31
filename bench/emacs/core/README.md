@@ -13,8 +13,8 @@ measures a separate change and its speedups cannot simply be added to these.
 It parses a scalar subset of C and Objective-C and emits typed Lispect.
 The Emacs integration also has specific transformations for this version
 of the source, guarded by [source fingerprints](source.sha256). The remaining configured core units go through the
-[native block compiler](../../../compiler/emacs-unit.lisp).
-The [Lispect importer](../../../compiler/emacs-import.lisp) consumes optimized Clang IR
+[native block compiler](../../../compiler/native-ir.lisp).
+The [importer](../../../tools/native-unit.py) consumes optimized Clang IR
 for each object selected by the configured Emacs source makefile.
 It translates complete functions into typed blocks. Each edge passes
 values to its destination's parameters. Lispect checks those tuples,
@@ -23,10 +23,7 @@ the ABI declarations, original globals, attributes and metadata. Every
 instruction must agree with the input, allowing label formatting and
 permutations of equivalent incoming phi edges. Unsupported operations
 fail the build. The [standalone test](../../../tests/emacs-unit.py)
-recompiles a loop after deleting its input IR. The importer treats
-`define_symbol.exit` inside a function as a block label. The
-[Python driver](../../../tools/emacs-unit.py) compares the emitted IR
-and the function report with the original input.
+recompiles a loop after deleting its input IR.
 
 For this Darwin build the link map contains 83 such objects. The compiler
 processed 5,746 function definitions, including private compiler helpers.
@@ -35,7 +32,7 @@ Inlining, symbol changes and elimination can prevent an exact match.
 The five directly generated Lispect objects and the bundled gnulib archive
 are outside this count. The native block language preserves foreign
 pointer operations and calls. It does not establish their memory safety.
-Clang still handles initial preprocessing and layout as well as final
+For this comparison build, Clang handles preprocessing and layout as well as final
 LLVM code generation. See the [rebuild instructions](../../../docs/emacs-macos.ja.md).
 
 The [allocator and GC scanner](../../../emacs/alloc.lisp),
@@ -107,9 +104,179 @@ closed set of operations and emits a separate LLVM module. The link
 uses `lispect-primitives.o`. The [link check](primitives-link.py) verifies
 that the host objects import those definitions and the app exports them.
 
-The generated `Flist` follows the source loop condition `nargs > 0`.
-It returns nil for a nonpositive count before accessing the argument
-array, including the -1 count seen during Emacs bootstrap.
+Buffer, marker, editing, process, window, frame and bit-vector operations share a schema for 141 public entries. Each row
+pins the arguments, receiver check, field and access width. The adapter
+checks the source expression and emits layout assertions. The native
+leaves check the window tag and traced and untraced lengths. Stores are
+limited to five fields, with a separate compile-time check for the
+receiver and value at each setter. Run the frontend harness with
+`--windows` instead of `--ir` to execute the translated entries against
+the in-memory object model. Frame reads distinguish a valid frame object
+from a live frame with a terminal. Only a boolean liveness result leaves
+the terminal check. The geometry and flag layout is pinned to NS on
+Darwin ARM64. Frame ancestors and first windows use constant-stack walks
+with cycle detection.
+
+The `symbol-name` and `string-equal` translations honor the position
+symbol setting. Equality requires matching character and byte counts,
+then compares the full payload with `memcmp`, ignoring text properties.
+The symbol layout check pins the name slot at offset 8. The host must
+supply live Lisp objects, including offsets relative to `lispsym`.
+
+The translated `string_cmp` supplies both `string-lessp` and value ordering.
+It skips matching 16-byte chunks within the shorter payload. For two
+multibyte strings it decodes the differing characters to preserve Emacs
+raw-byte ordering. Mixed representations advance independently.
+
+The seven-argument `compare-strings` advances separate byte cursors while
+counting characters. It promotes high bytes to Emacs raw-byte characters
+and uses Lispect's character casing path on mismatches when requested.
+The same promotion rule serves `unibyte-char-to-multibyte`. Its inverse
+`multibyte-char-to-unibyte` also accepts Latin-1 values unchanged.
+
+The four casing entries share character, unibyte and multibyte conversion.
+A unibyte loop writes only to a fresh copy. The multibyte loop measures
+the output, allocates a string of that size, then repeats the traversal
+to fill it. It validates short Unicode expansions, handles final sigma,
+and checks the final character and byte counts. The compiler restricts
+allocation and writes to the corresponding loop transitions. The host
+still supplies word classification, string allocation and region operations.
+
+All 13 subrs in `chartab.c` now translate. The Unicode property path
+rechecks the registry after failed loads, bounds decoder indices and
+validates numeric vector growth before publication. The host retains
+symbol registration, registry access and the file loader.
+
+The cons allocator validates the arena registration, alignment, used
+range and mark bits before exposing cells. Fresh runs stop at the block
+boundary or a quit checkpoint. Explicit release and GC reclamation use
+the same free list, but only explicit release refunds the GC budget.
+The host supplies the aligned arena and ASan access hooks. The list
+constructors include the fixed arities and the Darwin variadic entry.
+
+The packed boolean constructors and eight operations use 64-bit words.
+The last word is masked on writes. In-place operations read both inputs
+before storing and preserve the unchanged-destination return convention.
+Population and run counts use LLVM bit-count intrinsics.
+
+The vector adapter translates `make-vector`, `vector`, `make-record`,
+`record`, `make_vector` and `allocate_pseudovector`. It checks the two
+12-bit lengths independently, clears the requested prefix, and writes
+the tagged header last. The variadic entries keep the caller's array
+inside the native call. They check the count and destination capacity
+before copying the elements. Lispect supplies `allocate_vector` and
+`allocate_nil_vector`. Empty requests reuse the permanent vector. Requests
+up to 254 slots use the block allocator. Larger requests reserve one
+additional word through `lisp_malloc` for the large vector list. The GC
+budget counts the payload and header, excluding the extra link.
+
+Small allocations use 4,096-byte blocks with 4,088 bytes of registered
+vector storage. Lispect selects exact or splittable bins, registers new
+blocks, and publishes free spans for both allocation and sweeping. The
+native operations check the owner, region, header, bucket, and adjacent
+links before reuse. The host supplies the GC roots and ASan access hooks.
+The source-only tests include an independent occupancy map for each block.
+
+The buffer adapter validates the active thread and buffer headers. Text
+reads must match the embedded storage of the ordinary or base buffer.
+Point and narrowing positions remain local to each indirect buffer.
+Marker lookup compares the weak pointer with rooted buffer objects
+without dereferencing it. The marker constructor requests five zeroed,
+untraced words from the pseudovector allocator. Lispect checks position
+bounds, links the new marker, and validates the predecessor before
+unlinking. Character-to-byte conversion still uses the buffer index
+in the host. The adapter targets the NS build without text conversion.
+
+The process adapter covers 21 entries in addition to `processp`. It checks
+the process tag, traced and untraced lengths, and the allowed field offsets.
+Writes are restricted to the plist and two flag bits. The registry scan
+preserves process order and rejects cycles. The host resolves process
+designators, refreshes raw status and looks up buffers.
+
+The character table adapter checks the slot count before calling
+`make_vector`, verifies the returned header and initializes the parent
+and purpose before publishing the char-table tag. The 12-bit header has
+room for 68 fixed slots and at most 4,027 extra slots. Larger requests
+signal a range error before allocation. Parent changes check for cycles
+in the existing chain as well as a new back edge before storing anything.
+
+The case table adapter keeps the host's symbol registration and GC roots.
+Lispect initializes the 128 ASCII entries, validates the three extra slots,
+and builds missing inverse, canonical and equivalence tables. The current
+buffer and standard table sets are published separately after linking
+the canonical table to its cycle map.
+
+The Lispect `map_char_table` implementation skips uniform blocks, clips
+inherited ranges to the current child block and coalesces adjacent equal
+values. It leaves parent links intact. A native visitor receives raw
+values. The Lisp visitor receives decoded Unicode values through
+`Ffuncall`. The callback address stays in the native entry for the
+duration of that call. The iterator saves the next position before the
+callback can change the reusable range pair. Charset-specific traversal considers only explicit non-nil
+leaf entries. It returns inclusive character pairs, even for singletons.
+The visitor retains a checked registry index across callbacks and resolves
+the current record again for each encoded lookup. Charset method dispatch,
+symbol lookup and code point encoding still use host routines.
+
+The two substring subrs accept up to three arguments. They share the Lispect
+implementation of `validate_subarray` with other host callers. They normalize
+negative endpoints in character units, preserve the original arguments
+for range errors, and validate byte offsets before allocation. The
+string window operation also supplies the payload for `copy-sequence`.
+Of these two subrs, only `substring` accepts ordinary vectors and copies
+text properties. The internal `substring_both` entry used by search.c
+checks supplied byte positions against character boundaries before
+allocating the result. The copy uses the computed offsets.
+
+The `copy-sequence` dispatcher covers lists, vectors, records, strings,
+bool vectors and character tables. The ABI leaves validate counts before
+accessing the payload. Vector and record copies use the translated constructors.
+The Lispect copy of a character table checks each subtable's depth and
+starting character, duplicates the tree and rebuilds the ASCII cache.
+The parent and extra slot values retain their original identity.
+The string leaf reloads storage addresses after allocation and attaches
+a separate property tree to the result. `copy-alist` also copies
+the entry pairs while sharing their keys and values. `delq` rewires
+only retained predecessors and returns the first surviving cell.
+Run `sbcl --no-sysinit --no-userinit --script tests/emacs-list-source.cl`
+to exercise the algorithms against an in-memory tagged-cell model.
+
+For a source-only check of the full primitive module, run from the repository root
+with the pinned source directory. Enable pipeline failure reporting so a failed
+adapter cannot pass as an empty LLVM module.
+
+```sh
+set -o pipefail
+sbcl --no-sysinit --no-userinit --script tests/emacs-frontend.cl "$EMACS_SOURCE/src" --ir |
+  opt -passes=verify -disable-output -
+```
+
+The SBCL harness evaluates the Lispect frontend and native block checker
+against the current sources. It checks registration names, typed bindings
+and ABI signatures. Omit `--ir` and the pipe to run without LLVM.
+This does not execute the emitted code or test the native host linker.
+
+The `take` and `ntake` rules distinguish copying a prefix from truncating
+the existing list. The copy retains element identity and allocates each
+new cell through the Lispect `Fcons` entry point. The destructive traversal
+only writes the final cdr after checking the path to that cell.
+
+The `nthcdr` and `nth` implementations handle negative and arbitrary-width
+indices, dotted tails and cycles. The last lap uses the index modulo the
+period, calling GMP only for bignums. `elt` dispatches to list or array
+access. `aref` checks the index, distinguishes records and closures from
+ordinary vectors, and decodes one to five bytes per Emacs character.
+The native leaves check bounds before reading payloads. The Lispect
+`char_table_ref` checks the depth, range and capacity at each level and
+follows parent tables with cycle detection. Simple and run-length Unicode
+property blocks expand into a fresh 128-entry leaf before publication.
+The generated header routes ASCII reads and writes through the same
+Lispect entries. Range writes replace aligned blocks of 65,536, 4,096 or
+128 characters and split only partial blocks. A cached ASCII leaf can be
+updated directly after checking its depth and lower bound. Both string index conversions use
+typed Lispect. The one-entry cache retains the original GC root and two
+integer offsets. Each direction scans from the closer known boundary,
+preferring the higher boundary on a tie. No string payload pointer is cached.
 
 The compiler also translates the internal `list_length` entry point.
 It checks the helper bodies in `fns.c` and preserves the signed 32-bit
@@ -327,9 +494,8 @@ host fragments in `generated/alloc-host.c` for `Lispect: heap-`.
 The production [flow compiler](../../../compiler/emacs-flow.lisp) assigns
 successors for the remaining host control sites. It uses a temporary switch and
 numbered edges so Clang can lower individual host operations with the
-original headers and local variables. The [IR adapter](../../../compiler/emacs-import.lisp)
-replaces these markers with direct control transfers on the pinned
-build. No dispatch functions are linked. The separate `generated/alloc.c`
+original headers and local variables. The [IR adapter](../../../tools/emacs-flow.py)
+replaces these markers with direct control transfers. No dispatch functions are linked. The separate `generated/alloc.c`
 is the C expansion used only for the small standalone test fixtures.
 
 The [mark compiler](../../../compiler/emacs-llvm.lisp) emits LLVM IR from

@@ -123,8 +123,8 @@ def native_unit(task, build=None, version=None, previous=None, deps=None, restor
         return previous, None, True
     if dependency:
         options.extend(["-MD", "-MF", dependency, "-MT", "lispect"])
-    ir = capture("clang", "-std=gnu23", *flags, "-g0", "-S", "-emit-llvm", *options,
-                 "-fno-discard-value-names", source, "-o", "-", cwd=folder)
+    command = KIT["IMPORT"]["clang_ir_command"]("clang", ["-std=gnu23", *flags], source, "-", options)
+    ir = capture(*command, cwd=folder)
     if output.parent.name == "core":
         KIT["check_load_path"](folder.parent, source, ir)
     if marks:

@@ -14,7 +14,7 @@
 ; Keep the generic emitter intact. In the CL image, install the ARM64
 ; branch and immediate fixups at the same instruction selection sites.
 (defun sb-register-emitter ((src str)) str
-  (let* ((start (anchor src "(defun ao-op ")) (end (anchor src "(defun ao-scalar "))
+  (let* ((start (anchor src "(defun ao-op ")) (end (anchor src "(defun ao-literal "))
          (text (cat (slice src 0 start) (cat "(defun ao-op ((op str)) i64 (s64-ao-op op))\n" (slice src end (bytes src))))))
     (splice-at text "(+ base d (shl a 5) (shl b 16))" "(s64-reg3 base d a b)")))
 (defun sb-image-arm64 ((src str)) str
@@ -174,6 +174,7 @@
     ; Keep only the REPL serialization and string helpers used by the
     ; compiler and dialects. The interactive REPL would overflow the 4 MiB image.
     (print (sb-image-arm64 (slice src 0 (anchor src "(defun repl-flag "))))
+    (print (slice src (anchor src "(defun ri-expanded ") (anchor src "(defun ri-at ")))
     (print (slice src (anchor src "(defun repl-trim ") (anchor src "(defun repl-commands ")))
     (print (slice src (anchor src "(defun repl-contains ") (anchor src "(defun repl-redraw ")))
     (print (slice src (anchor src "; END REPL") (anchor src "(defun dialect-upper ")))

@@ -53,7 +53,7 @@ def check(source, ir, program=None):
     return len(rows), len(expected) - 2 * len(rows)
 
 
-UNIT = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
+UNIT = runpy.run_path(str(ROOT / "tools/native-unit.py"))
 NAME = re.compile(r"%[-.a-zA-Z0-9_$]+")
 LAYOUT = 'target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"'
 

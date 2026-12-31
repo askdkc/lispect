@@ -10,7 +10,7 @@ lispect compile .
 open "../Lispect Emacs.app"
 ```
 
-既定の出力先はソースの隣の `Lispect Emacs.app` です。作業先にはソースのディレクトリ名に `-lispect-build` を加えた名前を使います。既存のアプリは上書きしません。
+既定の出力先はソースの隣の `Lispect Emacs.app` です。作業先にはソースのディレクトリ名に `-lispect-build` を加えた名前を使います。既定では既存のアプリを上書きしません。
 
 外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。
 
@@ -19,6 +19,69 @@ lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lisp
 ```
 
 既存の Emacs、Clang、LLVM の開発ツール、Python、Make、Autoconf、Texinfo は不要です。macOS 標準のシェル、フレームワーク、`codesign` を使います。配布物の `emacs-libs/` には GMP、GnuTLS、Tree-sitter、libgccjit など、この構成が使う共有ライブラリが入ります。Lispect が配布対象の ELN を直接生成します。開発用チェックアウトに `emacs-libs/` がない場合は `ports/emacs-31.1.90/libraries` に記載したローカルライブラリを参照します。
+
+### 実行時の速度を比較する
+
+[ビルド30の実測](../bench/emacs/native/register-lifetime.json)では、既存の通常版に対する
+所要時間の比はバッチ14項目で2.82倍、GUI操作14条件で1.71倍でした。
+同じ回に測ったビルド29とのバッチの差は0.4%で、測定のばらつきと区別できません。
+実行ファイルは5,736,576バイトから5,670,880バイトに縮小しました。
+この比較では既存の変換済みモジュールを再利用しています。
+
+[ビルド29の実測](../bench/emacs/native/compiler-runtime.json)では、
+起動、編集、構文解析、Lisp、GC など14項目を各12回測りました。
+同じ回に測定した更新前の Lispect 版と比べて、項目ごとの所要時間の比の
+幾何平均は 0.746 倍でした。既存の通常版（Clang -O2）に対しては 2.83 倍で、
+短かったのはバッチ起動だけです。別に測った GUI 操作14条件では 1.73 倍でした。
+[前回の測定](../bench/emacs/native/whole-runtime.json)ではそれぞれ
+3.89 倍、1.92 倍でした。[プロファイルと試行結果](../bench/emacs/native/compiler-profile.json)
+には、コンパイラの変更ごとの中間測定も記録しています。
+
+以下のコマンドで既存の2本を比較できます。測定は一時 HOME と `-Q` を使い、
+追加の ELN は読み込みません。GUI を利用できない場合は `--gui` を外します。
+
+```sh
+python3 -B bench/emacs/native/whole-runtime.py \
+  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" \
+  target/Lispect-Dom.app/Contents/MacOS/Emacs --rounds 12 --gui
+```
+
+### 編集用 ELN を読み込んだ場合の比較
+
+[実測データ](../bench/emacs/native/runtime-arm64.json)は、通常版と Lispect 版の
+Emacs 31.1.90 を使い、25,000 行の ASCII テキストを処理した結果です。
+起動とモジュールの読み込みを除き、実行順を入れ替えて各15回測りました。
+通常の GC 設定で10万語を数える時間の中央値は、通常版が 5.109 ms、
+更新前の Lispect 版が 8.188 ms、更新した ELN を読み込んだ版が 0.147 ms でした。
+
+既存のアプリで試す場合は、そのアプリ用に生成した ELN を `-l` で読み込みます。
+以下の比較はアプリを新しくビルドしません。
+
+```sh
+python3 -B bench/emacs/native/compare-runtime.py \
+  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" \
+  target/Lispect-Dom.app target/arm64/lispect-commands.eln --rounds 15
+```
+
+この高速化は、構文表や文字の分類から単語境界を確定できる ASCII の区間が対象です。
+日本語を含む区間や構文プロパティを参照する場合は通常の単語移動処理を使います。
+[適用条件と境界検査](emacs-native.md)も参照してください。
+
+### ビルド時間の比較
+
+[Emacs 31.1.90 の計測記録](../bench/emacs/native/tar-arm64.json)では、
+同じ tar.gz の別々の展開先で、通常の `make` が 561.06 秒、
+`lispect compile .` が 464.89 秒でした。各1回の計測です。
+`make` は並列数の指定なしで実行し、事前準備の 44.78 秒を除いています。
+Lispect は既定の最大10ジョブを使い、署名と起動検査を含めました。
+`-j N` で同時実行数を変更できます。
+macOS の `time -l` の最大 RSS は順に 729 MiB、1,173 MiB でした。
+この値は同時に動く全プロセスのメモリ使用量の合計ではありません。
+
+Lispect は下記の版専用の変換済みソースを使用します。
+同じ並列数での速度差や、アプリ全体のメモリ安全性はこの計測から判断できません。
+[計測スクリプト](../bench/emacs/native/compare-tar.py)は各方式を順番に実行し、
+結果を保存するたびに作成したアプリ、作業ファイル、展開したソースを削除します。
 
 ### 入力と生成物
 
@@ -32,7 +95,13 @@ lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lisp
 
 同じコマンドで再開できます。コンパイラ、オブジェクト、バイトコンパイルの各組と ELN は内容を照合して再利用します。ログの `Build cache` は再利用する作業ディレクトリ、`Temporary staging directory` は今回だけ使う一時ディレクトリ、`Final output` は最終出力先です。署名や検査に失敗した場合も一時ディレクトリを削除し、次回はキャッシュからアプリを組み立て直します。
 
-コンパイラと変換ツールの入力が前回と一致し、出力先だけを変更した場合は、検証済みアプリを複製して確認します。コンパイラを更新した場合は、新しい出力先を指定すると同じ作業先から再ビルドできます。
+コンパイラの更新後も同じアプリとキャッシュを使うには、初回と同じ `--work` と `-o` に `--replace` を付けてください。この作業先にインストール記録がある署名済みアプリだけが更新対象です。入力と生成物が一致するときは、起動確認だけを行います。
+
+```sh
+lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app" --replace
+```
+
+更新時は署名と起動検査が済むまで既存のアプリを維持します。配置先のファイルシステムが macOS の `RENAME_SWAP` に対応していれば、同じボリューム内の一時領域に組み立てたアプリと入れ替え、終了時に旧版を削除します。更新中はアプリ1個分の一時空き容量が必要です。
 
 編集可能な Lispect プロジェクトを残す場合は、次の手順を使います。
 
@@ -78,6 +147,62 @@ D-Bus 有効時は kqueue の直前にある6件の名前、引数の個数、�
 それ以外の未変換の呼び出しが見つかった場合はインストールを中止します。
 ブートストラップ、マクロ展開、定数中の入れ子の関数などには Emacs のバイトコードが残ります。
 他の OS 向けコードやテスト専用ファイルはアプリに含めません。
+
+## 共通 IR から ARM64 を直接生成する
+
+開発用のチェックアウトから試す場合は、リポジトリのルートで以下を実行します。
+`make arm64` は Lispect 自体の準備です。続くアプリビルドでは、外部のコンパイラを
+PATH から検索できない状態で起動します。出力先は未使用のパスを指定してください。
+
+```sh
+make arm64
+EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+PATH=/nonexistent target/arm64/lispect compile "$EMACS_SOURCE" \
+  --work "$PWD/target/emacs-arm64" -o "$PWD/target/Lispect-ARM64.app" --jobs 8
+```
+
+[共通 IR](native-ir.md) の `native-module 1` を読み、外部配列の型と長さを解決します。
+[共通検査器](../compiler/native-ir.lisp)は型、SSA の定義位置と支配関係、割り当ての寿命と
+アクセス範囲を調べます。必要な実行時検査を挿入した関数も Lispect の命令選択器に渡します。
+[ARM64 生成器](../compiler/emacs-ssa-arm64.lisp)と
+[スタック検証器](../compiler/emacs-stack-validation.lisp)は、値の生存期間、
+スタック領域の重なり、ループ内の再割り当て、分岐先を検査します。
+
+この経路では、スカラー演算や ABI の接続に一部 LLVM 形式のテキストをメモリ上で扱います。
+テキストは Lispect が読み戻します。機械語生成、Mach-O 出力、リンク、ELN 生成を
+Lispect が担当し、LLVM のコード生成器には渡しません。署名には macOS の `codesign` を使います。
+ソース照合に失敗した場合は停止します。変更した C ファイルを自動的に再翻訳する機能はありません。
+
+### 直接生成器の回帰テスト
+
+```sh
+/bin/sh tests/emacs-standalone-native.sh "$PWD/target/arm64/lispect"
+python3 -B tests/emacs-gui.py target/Lispect-ARM64.app
+```
+
+最初のテストは 65 ビット加算の桁上がり、符号拡張、ループの引数の入れ替え、
+配列の境界内の値と境界外でのトラップも検査します。GUI テストは一時ホームで
+フレームの寸法、再描画、Metal と CPU によるコピー、アイドル時の CPU 使用率を検査します。
+
+別途、以前の比較用ビルドで保存した 181 翻訳単位の共通 IR があれば、
+移植版に置き換えた 4 ファイルも含めて次のように検査できます。
+入力ディレクトリは `verified.json` と `core/`、`gnu/`、`helpers/` の
+`.lir` を収めた `test-emacs-upstream-ir` の出力です。
+この比較用入力の作成には Clang を使います。下記の再生テストでは
+Python が入力を照合し、Lispect がオブジェクト、`temacs` と補助プログラムを生成します。
+
+```sh
+make test-emacs-direct-ir EMACS_IR=target/emacs-upstream EMACS_IR_OUT=target/replay
+```
+
+異なる生成器の速度を比較するには、次のコマンドで署名済みアプリを指定します。
+25,000 行の同じバッファを使い、検索と単語数の結果を確認します。
+各アプリの実行順を交代し、実測値と中央値をミリ秒単位で出力します。
+起動時間や GUI の描画時間は含みません。
+
+```sh
+python3 -B bench/emacs/native/compare-arm64.py BEFORE.app AFTER.app --rounds 10
+```
 
 ## Metal による画面のコピー
 

@@ -1,0 +1,125 @@
+#!/bin/sh
+set -eu
+root=$1
+shift
+case "${1-}" in
+    *.go|*.php)
+        host="$root/lispect"
+        if [ ! -x "$host" ]; then
+            host="$root/target/arm64/lispect"
+            [ -x "$host" ] || make -s -C "$root" arm64
+        fi
+        case "$1" in
+            *.php) exec python3 -B "$root/tools/php-compile.py" "$host" "$@" ;;
+        esac
+        go=$(command -v go || true)
+        if [ -z "$go" ] && [ -x "$root/target/go/bin/go" ]; then
+            go="$root/target/go/bin/go"
+            export GOCACHE="$root/target/go-cache"
+        fi
+        if [ -z "$go" ]; then
+            echo "lispect: compiling Go requires the Go toolchain on PATH" >&2
+            exit 1
+        fi
+        # Build only our frontend, independent of the input's module and workspace.
+        export GOTOOLCHAIN=local GOWORK=off GO111MODULE=off GOFLAGS= GOENV=off
+        exec "$go" run "$root/tools/go-compile.go" -- "$host" "$@"
+        ;;
+    *.swift|*.ll|*.lir) exec python3 -B "$root/tools/apple-compile.py" "$@" ;;
+    *.c|*.C|*.cc|*.cpp|*.cxx|*.c++|*.m)
+        for flag do
+            case "$flag" in
+                --llvm|--help|-h) exec python3 -B "$root/tools/apple-compile.py" "$@" ;;
+            esac
+        done
+        ;;
+    *) exit 2 ;;
+esac
+
+# Keep the stage on the output volume. The compiler can abort at any
+# check, so the launcher owns cleanup and the final atomic publication.
+src=$1
+shift
+case "$src" in /*) ;; *) src="$PWD/$src" ;; esac
+dest=
+expect=
+for flag do
+    shift
+    case "$expect" in
+        output) dest=$flag; expect=; continue ;;
+        value) expect= ;;
+        *)
+            case "$flag" in
+                -o) expect=output; continue ;;
+                -o?*) dest=${flag#-o}; continue ;;
+                -I|-D|-std|--std|-framework) expect=value ;;
+            esac ;;
+    esac
+    set -- "$@" "$flag"
+done
+if [ ! -f "$src" ] || [ -z "$dest" ] || [ -n "$expect" ]; then
+    echo "lispect: expected a source file and -o OUTPUT: $src" >&2
+    exit 2
+fi
+case "$dest" in /*) ;; *) dest="$PWD/$dest" ;; esac
+if [ -L "$dest" ] || { [ -e "$dest" ] && { [ ! -f "$dest" ] || [ "$src" -ef "$dest" ]; }; }; then
+    echo "lispect: invalid output: $dest" >&2
+    exit 2
+fi
+stage=$(/usr/bin/mktemp -d "${dest%/*}/.lispect-apple-XXXXXXXX")
+trap '/bin/rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+unit="$root/target/arm64/lispect-unit"
+if [ -x "$root/lispect" ]; then
+    # Read-only distribution. Build in the private stage.
+    unit="$stage/lispect-unit"
+    (
+        cd "$root/compiler"
+        set -o pipefail
+        {
+            /usr/bin/sed '$d' lispect.lisp
+            /bin/cat llvm-import.lisp native-ir.lisp ir-rewrite.lisp ir-arm64.lisp emacs-import.lisp emacs-unit.lisp \
+                emacs-macho.lisp emacs-object.lisp emacs-asm.lisp emacs-stack-validation.lisp
+            /usr/bin/sed '$d' emacs-ssa-arm64.lisp
+            /usr/bin/sed '$d' emacs-link.lisp
+            /bin/cat ir-c-family.lisp ir-cli.lisp
+        } | "$root/lispect" build --arm64 - -o "$unit"
+    )
+else
+    # Avoid a fresh make process (including its host probes) on each
+    # translation unit. Make remains authoritative after any source edit.
+    for input in "$root/Makefile" "$root/target/arm64/lispect" "$root"/compiler/*.lisp \
+                 "$root"/bootstrap/*.lisp "$root"/runtime/*.lisp; do
+        if [ ! -x "$unit" ] || [ "$input" -nt "$unit" ]; then
+            make -s -C "$root" target/arm64/lispect-unit
+            break
+        fi
+    done
+fi
+# The strict mode never invokes a foreign driver. For ordinary source
+# builds, try this path first. A source diagnostic can select compatibility
+# parsing. Never retry a failed IR or machine check.
+frontend=auto
+for flag do
+    case "$flag" in
+        --no-clang) frontend=native; break ;;
+        --no-clang-opt|-framework|-std|--std|-std=*|--std=*) frontend=compat ;;
+    esac
+done
+if [ "$frontend" = auto ]; then
+    if "$unit" --compile-c "$stage" "$src" --no-clang "$@" 2>"$stage/frontend.log"; then
+        /bin/mv -f "$stage/program" "$dest"
+        exit 0
+    fi
+    IFS= read -r reason <"$stage/frontend.log" || reason=
+    case "$reason" in
+        'lispect: C: '*|'lispect: C++: '*|'lispect: Objective-C: '*)
+            printf '%s\n' "$reason (trying Clang compatibility frontend)" >&2 ;;
+        *) /bin/cat "$stage/frontend.log" >&2; exit 1 ;;
+    esac
+fi
+if ! "$unit" --compile-c "$stage" "$src" "$@"; then
+    echo "lispect: cannot translate or link $src" >&2
+    exit 1
+fi
+/bin/mv -f "$stage/program" "$dest"

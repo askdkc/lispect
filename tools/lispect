@@ -92,7 +92,14 @@ compile_emacs_source() {
 }
 # Route source trees before delegating ordinary single-file compilations.
 case "${1-}" in
-    compile) shift; compile_emacs_source "$@" ;;
+    compile)
+        shift
+        case "${1-}" in
+            *.go|*.php|*.c|*.C|*.cc|*.cpp|*.cxx|*.c++|*.m|*.swift|*.ll|*.lir)
+                exec /bin/sh "$root/tools/compile-file" "$root" "$@" ;;
+        esac
+        compile_emacs_source "$@"
+        ;;
     build)
         case "${3-}/${4-}" in -o/*.app) shift; compile_emacs_source "$@" ;; esac
         if [ "${2-}" = --emacs ] || [ -f "${2-}/src/emacs.c" ] || [ -f "${2-}/kit.json" ] || [ -f "${2-}/lispect.emacs" ]; then

@@ -20,11 +20,12 @@
         (put sect "") (put sect "") (put sect (decimal (+ 1 (size sections))))
         (put sect "0") (put sect "0") (put sect "0")
         (push! sections (share sect)) sect))))
-(defun ow-new () node
-  (let ((obj (one "object" (name-table 8192))))
+(defun ow-new-sized ((estimate i64)) node
+  (let ((obj (one "object" (name-table estimate))))
     (put obj "") (put obj "") (put obj "")
     (push! obj (ow-section obj "__TEXT" "__text" 2147484672 2))
     obj))
+(defun ow-new () node (ow-new-sized 8192))
 (defun ow-offset ((sec node)) i64 (pos (at sec 4)))
 (defun ow-data ((sec node) (data str)) unit
   (put (at sec 5) data) (mo-step (at sec 4) (mo-n data)))

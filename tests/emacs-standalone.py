@@ -30,11 +30,13 @@ def distribution_inputs():
     # project below. Include tools first needed during the final app audit.
     make = (root / "Makefile").read_text()
     paths = {"Makefile", "tools/lispect", "tools/emacs-prepare.lisp", "bench/emacs/core/source.sha256", "emacs/mark-abi.lisp",
-             "tests/emacs-unit-path.el", "tools/emacs-inventory.el", "tools/emacs-unit.py"}
+             "tests/emacs-unit-path.el", "tools/emacs-inventory.el", "tools/native-unit.py"}
     for tool in ("core", "unit", "emacs"):
         rule = re.search(rf"^\$\(ARM_OUT\)/lispect-{tool}: (.+)$", make, re.M)
         assert rule, tool
-        deps = rule[1].replace("$(SOURCE)", "compiler/lispect.lisp").split()
+        objects = re.search(r"^DARWIN_OBJECT_SOURCES = (.+)$", make, re.M)
+        deps = (rule[1].replace("$(SOURCE)", "compiler/lispect.lisp")
+                .replace("$(DARWIN_OBJECT_SOURCES)", objects[1]).split())
         assert deps[0] == "$(ARM_OUT)/lispect" and all("$" not in item for item in deps[1:])
         paths.update(deps[1:])
     paths.update("emacs/" + name + ".lisp" for name in (*kit["PORT_SOURCES"], *kit["HEAP_SOURCES"]))

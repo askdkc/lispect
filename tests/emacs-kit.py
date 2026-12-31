@@ -257,7 +257,7 @@ def audit(kit, work, reference=None):
         with f.open('rb') as inp:
             assert inp.read(4) not in (b'\xcf\xfa\xed\xfe', b'\xca\xfe\xba\xbe', b'!<ar', b';ELC'), f
     layouts = runpy.run_path(str(ROOT / "tests/emacs-layout.py"))["LayoutAudit"]()
-    verify_guards = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))["without_spans"]
+    verify_guards = runpy.run_path(str(ROOT / "tools/native-unit.py"))["without_spans"]
     inputs = {}
     guards = {}
     snapshots = grown_accesses = 0

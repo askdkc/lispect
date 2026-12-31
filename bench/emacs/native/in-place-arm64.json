@@ -1,0 +1,173 @@
+{
+  "before": {
+    "binary_bytes": 8268640,
+    "median_ms": {
+      "search_ms": 8.575624999999999,
+      "count_ms": 100.7135
+    },
+    "samples": [
+      {
+        "search_ms": 8.467,
+        "count_ms": 98.96249999999999
+      },
+      {
+        "search_ms": 8.5025,
+        "count_ms": 102.03925
+      },
+      {
+        "search_ms": 8.575249999999999,
+        "count_ms": 100.78375000000001
+      },
+      {
+        "search_ms": 8.503,
+        "count_ms": 99.40475
+      },
+      {
+        "search_ms": 8.63275,
+        "count_ms": 101.2185
+      },
+      {
+        "search_ms": 8.52875,
+        "count_ms": 100.346
+      },
+      {
+        "search_ms": 8.576,
+        "count_ms": 100.69175
+      },
+      {
+        "search_ms": 8.664250000000001,
+        "count_ms": 100.73525
+      },
+      {
+        "search_ms": 8.609250000000001,
+        "count_ms": 102.18675
+      },
+      {
+        "search_ms": 8.697999999999999,
+        "count_ms": 101.18299999999999
+      },
+      {
+        "search_ms": 8.54775,
+        "count_ms": 100.10199999999999
+      },
+      {
+        "search_ms": 8.61725,
+        "count_ms": 100.395
+      }
+    ]
+  },
+  "after": {
+    "binary_bytes": 8137296,
+    "median_ms": {
+      "search_ms": 9.444500000000001,
+      "count_ms": 105.469875
+    },
+    "samples": [
+      {
+        "search_ms": 9.469,
+        "count_ms": 105.536
+      },
+      {
+        "search_ms": 9.4115,
+        "count_ms": 108.02125
+      },
+      {
+        "search_ms": 8.987749999999998,
+        "count_ms": 106.62425
+      },
+      {
+        "search_ms": 9.447000000000001,
+        "count_ms": 105.14750000000001
+      },
+      {
+        "search_ms": 9.514,
+        "count_ms": 104.7255
+      },
+      {
+        "search_ms": 9.18125,
+        "count_ms": 105.8075
+      },
+      {
+        "search_ms": 9.31625,
+        "count_ms": 105.42325
+      },
+      {
+        "search_ms": 9.5265,
+        "count_ms": 105.5165
+      },
+      {
+        "search_ms": 9.442,
+        "count_ms": 104.22874999999999
+      },
+      {
+        "search_ms": 9.51775,
+        "count_ms": 105.58
+      },
+      {
+        "search_ms": 9.51125,
+        "count_ms": 105.31025
+      },
+      {
+        "search_ms": 9.278,
+        "count_ms": 101.952
+      }
+    ]
+  },
+  "repeat": {
+    "binary_bytes": 8137296,
+    "median_ms": {
+      "search_ms": 8.635625000000001,
+      "count_ms": 98.14750000000001
+    },
+    "samples": [
+      {
+        "search_ms": 8.562,
+        "count_ms": 98.2705
+      },
+      {
+        "search_ms": 8.6275,
+        "count_ms": 97.55224999999999
+      },
+      {
+        "search_ms": 8.678,
+        "count_ms": 97.74199999999999
+      },
+      {
+        "search_ms": 8.60375,
+        "count_ms": 97.4595
+      },
+      {
+        "search_ms": 8.595500000000001,
+        "count_ms": 98.0245
+      },
+      {
+        "search_ms": 8.648,
+        "count_ms": 98.917
+      },
+      {
+        "search_ms": 8.59275,
+        "count_ms": 99.43100000000001
+      },
+      {
+        "search_ms": 8.64375,
+        "count_ms": 97.88875
+      },
+      {
+        "search_ms": 8.69725,
+        "count_ms": 99.96925
+      },
+      {
+        "search_ms": 8.67275,
+        "count_ms": 100.6595
+      },
+      {
+        "search_ms": 8.43325,
+        "count_ms": 97.5595
+      },
+      {
+        "search_ms": 8.68725,
+        "count_ms": 98.44
+      }
+    ]
+  }
+}

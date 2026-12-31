@@ -1,0 +1,114 @@
+{
+  "method": "One warm-up, then 11 wall-clock samples in milliseconds per language. Each run invokes target/arm64/lispect compile FILE -c -o OUTPUT with an already built compiler. Separate before and after runs on the same Mac. Background load was uncontrolled.",
+  "source": {
+    "c": "\nlong mix(long a, long b, long c) { return a*b+c; }\nint mix32(int a, int b, int c) { return a*b+c; }\nunsigned long mulu(unsigned long a, unsigned long b, unsigned long c) { return a*b+c; }\n",
+    "m": "\nlong mix(long a, long b, long c) { return a*b+c; }\nint mix32(int a, int b, int c) { return a*b+c; }\nunsigned long mulu(unsigned long a, unsigned long b, unsigned long c) { return a*b+c; }\n",
+    "cpp": "extern \"C\" {\n\nlong mix(long a, long b, long c) { return a*b+c; }\nint mix32(int a, int b, int c) { return a*b+c; }\nunsigned long mulu(unsigned long a, unsigned long b, unsigned long c) { return a*b+c; }\n}\n"
+  },
+  "before": {
+    "c": {
+      "median_ms": 97.059584,
+      "samples_ms": [
+        91.327166,
+        87.122916,
+        89.56975,
+        98.776667,
+        100.278875,
+        97.059584,
+        91.490792,
+        103.9265,
+        96.469583,
+        99.248375,
+        112.839833
+      ],
+      "text_bytes": 52
+    },
+    "m": {
+      "median_ms": 95.216791,
+      "samples_ms": [
+        104.357458,
+        85.815875,
+        99.900375,
+        95.457792,
+        90.036958,
+        96.608083,
+        95.216791,
+        85.43825,
+        73.311292,
+        88.365167,
+        96.897875
+      ],
+      "text_bytes": 52
+    },
+    "cpp": {
+      "median_ms": 91.130083,
+      "samples_ms": [
+        85.626125,
+        105.512,
+        111.889125,
+        100.070875,
+        102.928208,
+        109.400292,
+        91.130083,
+        78.054,
+        72.598542,
+        73.061209,
+        73.1595
+      ],
+      "text_bytes": 224
+    }
+  },
+  "after": {
+    "c": {
+      "median_ms": 56.151458,
+      "samples_ms": [
+        32.860708,
+        62.9895,
+        59.719667,
+        63.155667,
+        82.034791,
+        29.845542,
+        31.5525,
+        64.1685,
+        56.151458,
+        29.75525,
+        39.053833
+      ],
+      "text_bytes": 24
+    },
+    "m": {
+      "median_ms": 57.11675,
+      "samples_ms": [
+        35.460083,
+        45.108375,
+        57.11675,
+        60.372125,
+        37.457458,
+        64.34675,
+        60.359792,
+        57.947,
+        63.8295,
+        37.3035,
+        30.719167
+      ],
+      "text_bytes": 24
+    },
+    "cpp": {
+      "median_ms": 41.611375,
+      "samples_ms": [
+        45.431209,
+        30.5985,
+        34.448125,
+        39.607375,
+        32.14,
+        41.611375,
+        41.362042,
+        89.021708,
+        60.722917,
+        146.539292,
+        92.846917
+      ],
+      "text_bytes": 24
+    }
+  }
+}

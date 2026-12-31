@@ -58,6 +58,22 @@
 (format t "Preload selection order, duplicates and missing definitions passed~%")
 (load "tests/emacs-abi.cl")
 
+(let ((*eln-mode* "eln-strict"))
+  (flet ((lower (guard)
+           (let ((src (format nil ";;; -*- lexical-binding: t; -*-~%
+(defun hits (r end)
+  (let ((n 0)) (while (and (< (point) end) (re-search-forward r end t))
+    ~A (setq n (1+ n))) n))
+(defun words ()
+  (let ((n 0)) (while (forward-word-strictly 1) (setq n (1+ n))) n))~%" guard)))
+             (en-unit src t (node "") (en-layout (test-profile 88)) (node "")))))
+    (let ((expanded (lower "(if (and (= (match-beginning 0) (match-end 0)) (not (eobp))) (progn (forward-char 1)))")))
+      (assert (search "&&lp_positive(" expanded))
+      (assert (search "||lp_preloaded(" expanded)))
+    (assert (not (search "&&lp_positive(" (lower "(if (= (match-beginning 0) (match-end 0)) (forward-char 1) (message nil))"))))
+    (assert (not (search "&&lp_positive(" (lower "(if (= (match-beginning 0) (match-end 1)) (forward-char 1))"))))))
+(format t "Expanded empty-match guards and grouped preload batching passed~%")
+
 (dolist (case '(("(elisp-module 1) (trivia \"(call)\")" "extra projected form")
                 ("(elisp-module 1) (atom \"a b\")" "projected form differs")
                 ("(elisp-module 2) open close" "unsupported module")))

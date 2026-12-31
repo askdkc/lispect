@@ -9,7 +9,7 @@ import subprocess
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-IMPORT = runpy.run_path(str(ROOT / "tools/emacs-unit.py"))
+IMPORT = runpy.run_path(str(ROOT / "tools/native-unit.py"))
 REBUILD = runpy.run_path(str(ROOT / "tools/emacs-rebuild.py"))
 
 

@@ -265,10 +265,90 @@
     (arm-imm m 0 n)
     (if (> n 0) (arm-add m 1 31 (* off 8)) (arm-imm m 1 0))
     (ma-import-call m index)))
+; Patch all failures to the same zero result. The shortest of the
+; conditional branches below (TBNZ) encodes a signed 14-bit distance.
+(defun ma-reject-edge ((m node) (edges node) (opcode i64)) unit
+  (push! edges (one (decimal (arm-pc m)) (iv-num opcode)))
+  (arm-word m 0))
+(defun ma-guard-cmp ((m node) (edges node) (cmp i64) (fail-cc i64)) unit
+  (arm-word m cmp) (ma-reject-edge m edges (+ 1409286144 fail-cc)))
+; Fcurrent_buffer validates the buffer header in dp_buf_base. Use the
+; audited Darwin offsets from emacs-defun.lisp only for the port ABI.
+; Require the embedded text object, excluding indirect buffers. From
+; here through the last LDRB there is no call, allocation or safepoint.
+(defun ma-buffer-span ((m node) (edges node)) unit
+  (arm-word m 2453669896) ; and x8,x0,#7
+  (ma-guard-cmp m edges 4043314463 1) ; tag != 5
+  (arm-word m 3506443264) ; sub x0,x0,#5
+  (ma-mem m true 8 0 95) ; buffer->text
+  (arm-add m 9 0 616)    ; &buffer->own_text
+  (ma-guard-cmp m edges 3943235871 1) ; x8 != x9
+  ; The coordinates from position-bytes must still be the current
+  ; point and accessible end after all calls used to classify syntax.
+  (ma-mem m true 9 0 97)  ; pt_byte
+  (ma-guard-cmp m edges 3942842687 1) ; x9 != x3
+  (ma-mem m true 9 0 101) ; zv_byte
+  (ma-guard-cmp m edges 3942908223 1) ; x9 != x4
+  (ma-mem m true 9 8 0) ; beg
+  (ma-reject-edge m edges 3019898889) ; cbz x9
+  (ma-mem m true 5 8 3) (ma-mem m true 6 8 4) (ma-mem m true 7 8 5)
+  ; Byte positions are 1-based. Check [point,zv) and the gap against
+  ; z_byte and reject overflow of both storage length and end address.
+  (ma-guard-cmp m edges 4043310207 11) ; start < 1
+  (ma-guard-cmp m edges 3942908031 10) ; start >= end
+  (ma-guard-cmp m edges 3943039135 12) ; end > z_byte
+  (ma-guard-cmp m edges 4043310271 11) ; gpt_byte < 1
+  (ma-guard-cmp m edges 3943039167 12) ; gpt_byte > z_byte
+  (ma-guard-cmp m edges 4043309311 11) ; gap_size < 0
+  (ma-guard-cmp m edges 2869362888 6)  ; adds x8,x6,x7 (vs)
+  (ma-guard-cmp m edges 2869428520 2)  ; adds x8,x9,x8 (cs)
+  (arm-word m 3506439465) (arm-word m 2332229929) ; beg + start - 1
+  ; Clamp the gap position to [start,end]. x3 and x14 are the two
+  ; lengths. A zero-length first part begins on the far side of the gap.
+  (arm-word m 3942908095) (arm-word m 2592354469) ; min(gpt_byte,end)
+  (arm-word m 3942842559) (arm-word m 2592309413) ; max(split,start)
+  (arm-word m 3406102670) ; sub x14,x4,x5
+  (arm-word m 3942842531)) ; subs x3,x5,x3
+
+; x1/x2 hold the low/high ASCII syntax masks. Count only zero-to-one
+; transitions, preserving the preceding character's class across the gap.
+(defun ma-ascii-runs ((f node) (args node)) unit
+  (require (= (size args) 5) "ELN: ASCII scan arity")
+  (let* ((m (at f 0)) (base (ma-pack f args 1)) (edges (node "")))
+    (ma-import-call m 886)
+    (fold (i 0 4) (k 0) (ma-get m (+ 1 i) (+ base i)) 0)
+    (ma-buffer-span m edges)
+    (arm-imm m 0 0) (arm-imm m 10 0) ; count, previous (preserve NZCV)
+    (let ((empty (arm-pc m)))
+      (arm-word m 0)
+      (let ((loop (arm-pc m)))
+        (arm-word m 943723819)  ; ldrb w11,[x9],#1
+        (ma-reject-edge m edges 926416907) ; tbnz w11,#7 (unibyte high bit)
+        (arm-word m 1914306943) ; tst w11,#64
+        (arm-word m 2592210988) ; csel x12,x1,x2,eq
+        (arm-word m 2597004684) ; lsrv x12,x12,x11
+        (arm-word m 301990284)  ; and w12,w12,#1
+        (arm-word m 170525069)  ; bic w13,w12,w10
+        (arm-word m 2332884992) ; add x0,x0,x13
+        (arm-word m 705430506)  ; mov w10,w12
+        (arm-word m 4043310179) ; subs x3,x3,#1
+        (arm-word m (+ 1409286145 (shl (logand (- loop (arm-pc m)) 524287) 5))) ; b.ne
+        (arm-patch m empty (+ 1409286144 (shl (- (arm-pc m) empty) 5))) ; b.eq
+        (let ((done (arm-pc m)))
+          (arm-word m 0)
+          (arm-word m 2332492073) ; add x9,x9,x7
+          (ma-mov m 3 14) (arm-imm m 14 0) (ma-to m loop)
+          (each edges (lambda ((edge node)) unit
+            (let ((delta (- (arm-pc m) (pos edge))))
+              (require (and (> delta 0) (< delta 8192)) "ELN: ASCII scan branch")
+              (arm-patch m (pos edge) (+ (pos (at edge 0)) (shl delta 5))))))
+          (arm-imm m 0 0)
+          (arm-patch m done (+ 3019898894 (shl (- (arm-pc m) done) 5)))))))) ; cbz x14
 (defun ma-func ((f node) (args node)) unit
   (let* ((m (at f 0)) (fn (get args 0)) (n (- (size args) 1)))
     (cond
       ((= fn "vector") (arm-add m 0 31 (* 8 (ma-pack f args 1))))
+      ((= fn "LP_ASCII_RUNS") (ma-ascii-runs f args))
       ((= fn "LP_CONST")
        (let ((index (ma-number (at args 1))))
          (require (and (>= index 0) (< index (pos (at m 7)))) "ELN: constant slot")
@@ -579,6 +659,8 @@ static int lp_current(V sym,V fn,V generic,V methods){
   (let ((m (mo-new)))
     (ma-pools m u abi)
     (ma-helpers m)
+    (when (found (at u 15))
+      (ma-functions m (en-ascii-helper (en-buffer-abi abi))))
     (unless (en-library-mode) (ma-editor-helpers m))
     (each (at u 1) (lambda ((fn node)) unit (ma-functions m (tag fn))))
     (ma-functions m (cat3 "V top_level_run(V unit){" (join (at u 2) "\n") "return TRUE;}"))

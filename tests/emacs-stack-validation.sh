@@ -26,6 +26,17 @@ native_result() {
 }
 PATH=/nonexistent "$obj" --unit "$module" "$dir/list.o"
 native_result list "$expected"
+# Exercise the same checked front end, encoder and linker as the editor.
+PATH=/nonexistent "$obj" --unit tests/emacs-direct-values.lir "$dir/values.o"
+native_result values 0
+PATH=/nonexistent "$obj" --unit tests/emacs-direct-guard.lir "$dir/guarded.o"
+native_result guarded 42
+# argc == 2 is the first element beyond the global array. Require BRK
+# (SIGTRAP on Darwin), not an unrelated crash or a returned value.
+result=0
+PATH=/nonexistent "$dir/guarded" outside || result=$?
+test "$result" = 133
+echo "Wide arithmetic, cyclic parallel copies and dynamic bounds trap passed"
 PATH=/nonexistent "$obj" --unit tests/emacs-nested-aggregate.lisp "$dir/rect.o"
 native_result rect 15
 echo "Reference and ARM64 agree on value, alias, lifetime and identity"
@@ -88,10 +99,18 @@ cat > "$dir/faults.sed" <<'SED'
 s/(when (= j 5)$/\(when (>= j 5)/
 /^    (av-slots f live)/i\
     (when (= (get f 8) "_overlap") (move (ea-at f 1) (ea-off f 0)))
-/^    (ea-prologue f)/i\
+/^    (ea-function-label o name fun)/i\
     (when (= name "_alias") (move (at (ea-at f 1) 1) (pos (at (ea-at f 0) 1))))
-/^    (av-finish f /i\
+/^    ; Validate patched CFG/i\
+    (when (= name "_badshort") (arm-patch o (pos (at (at f 4) 1)) 3019898889))
+/^    ; Verify the final assignment/i\
+    (when (= (get f 8) "_regoverlap") (move (ea-place-reg f 0) first) (move (ea-place-reg f 1) first) (move pairs 4))
+/^    (av-registers f preds added pinned)/i\
+    (when (= (get f 8) "_pathoverlap") (move (ea-place-reg f 0) 20) (move (ea-place-reg f 1) 20) (put added "1"))
+/^    ; Validate patched CFG/i\
     (when (= name "_badbranch") (arm-patch o (pos (at (at f 4) 0)) 335544320))
+/^    ; Validate patched CFG/i\
+    (when (= name "_leafoverlap") (move (ea-place-reg f 2) (ea-reg f 1)))
 SED
 PATH=/nonexistent "$host" run --arm64 tools/emacs-prepare.lisp object |
   sed -f "$dir/faults.sed" |
@@ -116,13 +135,51 @@ cat > "$dir/branch.ll" <<'IR'
 define i32 @badbranch() {
 entry:
   br label %end
+skipped:
+  ret i32 1
 end:
   ret i32 0
 }
 IR
-for name in alias overlap branch; do
+cat > "$dir/short.ll" <<'IR'
+define i32 @badshort(i1 %flag) {
+entry:
+  br i1 %flag, label %yes, label %no
+yes:
+  ret i32 1
+no:
+  ret i32 0
+}
+IR
+cat > "$dir/regoverlap.ll" <<'IR'
+define i32 @regoverlap() {
+entry:
+  %a = add i32 7, 4
+  %b = add i32 3, 2
+  %sum = sub i32 %a, %b
+  ret i32 %sum
+}
+IR
+cat > "$dir/pathoverlap.ll" <<'IR'
+define i64 @pathoverlap(i64 %a, i64 %b) {
+entry:
+  %test = icmp ne i64 %a, 0
+  br i1 %test, label %left, label %right
+left:
+  %sum = add i64 %a, %b
+  ret i64 %sum
+right:
+  ret i64 %b
+}
+IR
+sed 's/pathoverlap/leafoverlap/' "$dir/pathoverlap.ll" > "$dir/leafoverlap.ll"
+for name in alias overlap branch short regoverlap pathoverlap leafoverlap; do
   "$obj" --port "$dir/$name.ll" "$dir/$name.o"
 done
 reject "$dir/regressed" --port "$dir/alias.ll" E_ALIAS
 reject "$dir/regressed" --port "$dir/overlap.ll" E_LIFETIME
 reject "$dir/regressed" --port "$dir/branch.ll" E_TRANSLATION
+reject "$dir/regressed" --port "$dir/short.ll" E_TRANSLATION
+reject "$dir/regressed" --port "$dir/regoverlap.ll" E_LIFETIME
+reject "$dir/regressed" --port "$dir/pathoverlap.ll" "overlapping register paths"
+reject "$dir/regressed" --port "$dir/leafoverlap.ll" "overlapping leaf registers"

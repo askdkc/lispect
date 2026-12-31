@@ -29,11 +29,13 @@
       (eb-eval cmd "(setq byte-compile-dynamic-docstrings nil)")
       (eb-all cmd (eb-words "-f batch-byte-compile unidata-gen.el"))
       (eb-logged cmd (eb-in env "logs" "unicode-compile"))))
-    (let ((cmd (eb-generator env)))
+    ; The emoji labels are derived from emoji-test.txt independently
+    ; of the character properties. Both workers use the generator dump.
+    (let ((jobs (node "")) (cmd (eb-generator env)) (emoji (eb-generator env)))
       (eb-all cmd (eb-words "-L . -l unidata-gen"))
       (eb-eval cmd "(let ((dir \"../../lisp/international/\") (gc-cons-threshold 64000000)) (dolist (row unidata-file-alist) (unidata-gen-file (concat dir (car row)) default-directory (expand-file-name \"unidata.txt\"))) (unidata-gen-charprop (concat dir \"charprop.el\")) (unidata-gen-scripts (concat dir \"uni-scripts.el\")) (unidata-gen-confusable (concat dir \"uni-confusable.el\")) (unidata-gen-idna-mapping (concat dir \"idna-mapping.el\")))")
-      (eb-logged cmd (eb-in env "logs" "unicode")))
-    (let ((cmd (eb-generator env)))
-      (eb-all cmd (eb-words "-l emoji.el -f emoji--generate-file ../../lisp/international/emoji-labels.el"))
-      (eb-logged cmd (eb-in env "logs" "emoji")))
+      (eb-all emoji (eb-words "-l emoji.el -f emoji--generate-file ../../lisp/international/emoji-labels.el"))
+      (eb-enqueue env jobs "unicode" cmd)
+      (eb-enqueue env jobs "emoji" emoji)
+      (eb-batch env jobs))
     (eb-cd (eb-val env "root"))))

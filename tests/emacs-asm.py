@@ -26,9 +26,10 @@ def text(path):
   name=data[p:data.index(b'\0',p)]
   reloc[pos]=(name,flags>>24)
  return code,reloc
-for filename in ('core','lispect-posix','lispect-port'):
- a,r=text(Path(sys.argv[1])/(filename+'.o'))
- b,s=text(Path(sys.argv[2])/(filename+'.o'))
- diffs=[(hex(i*4),hex(x),hex(y)) for i,(x,y) in enumerate(zip(a,b)) if x!=y]
- print(filename,len(a),len(b),len(r),len(s),len(diffs),diffs[:8],list(set(r.items())^set(s.items()))[:3])
- assert a==b and r==s
+if __name__ == "__main__":
+ for filename in ('core','lispect-posix','lispect-port'):
+  a,r=text(Path(sys.argv[1])/(filename+'.o'))
+  b,s=text(Path(sys.argv[2])/(filename+'.o'))
+  diffs=[(hex(i*4),hex(x),hex(y)) for i,(x,y) in enumerate(zip(a,b)) if x!=y]
+  print(filename,len(a),len(b),len(r),len(s),len(diffs),diffs[:8],list(set(r.items())^set(s.items()))[:3])
+  assert a==b and r==s

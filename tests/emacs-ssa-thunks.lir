@@ -1,0 +1,20 @@
+(native-module 1)
+; A call before the wrapper's definition must see the same summary.
+(native ("@main" (abi "" "")) i32 0
+ ((i64 "%result") (i1 "%ok") (i32 "%status"))
+ (block "entry" ()
+   (bind 0 (invoke "" "" "" "@pass" "" (i64 "" "39")))
+   (bind 1 (compare icmp "eq" i64 0 "42"))
+   (bind 2 (choose i1 1 "0" "1"))
+   (return 2)))
+(native ("@pass" (abi "internal" "alwaysinline" "")) i64 1
+ ((i64 "%x") (i64 "%y"))
+ (block "entry" ()
+   (bind 1 (invoke "" "" "" "@plus3" "" (i64 "" 0)))
+   (return 1)))
+(native ("@plus3" (abi "" "" "")) i64 1
+ ((i64 "%x") (i64 "%y"))
+ (block "entry" ()
+   (bind 1 (binary add "" 0 "3"))
+   (return 1)))
+(newline)

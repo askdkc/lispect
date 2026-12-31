@@ -870,7 +870,11 @@
     (let* ((ascii (if (and (= range 0) (< c 128)) 1 0))
            (entry (dp_ct_root table (if (= ascii 1) 4 (+ 5 (shr c 16)))))
            (found (if (/= (lp_dp_kind entry) 33) (lp_dp_ct_bound range c 65535 entry)
-                    (if (= ascii 1) (lp_dp_ct_descend entry c 3 0 range)
+                    ; With 0 <= c < 128, the only aligned depth-three
+                    ; base containing c is zero. Its packed info is 3.
+                    (if (= ascii 1)
+                      (let* ((leaf (dp_ascii_get entry c)))
+                        (if (= (lp_dp_kind leaf) 33) (dp_invalid) leaf))
                       (lp_dp_ct_descend entry c 1 (lp_dp_ct_unicode_p table) range))))
            (value (if (= found 0) (dp_ct_root table 1) found)))
       (if (/= value 0) value

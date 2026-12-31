@@ -1,0 +1,116 @@
+{
+  "target/Lispect-ARM64.app": {
+    "binary_bytes": 11092432,
+    "median_ms": {
+      "search_ms": 13.126125000000002,
+      "count_ms": 210.375375
+    },
+    "samples": [
+      {
+        "search_ms": 13.91125,
+        "count_ms": 222.36975
+      },
+      {
+        "search_ms": 13.284249999999998,
+        "count_ms": 210.60750000000002
+      },
+      {
+        "search_ms": 13.23525,
+        "count_ms": 211.29975000000002
+      },
+      {
+        "search_ms": 13.10875,
+        "count_ms": 210.414
+      },
+      {
+        "search_ms": 13.143500000000001,
+        "count_ms": 211.4125
+      },
+      {
+        "search_ms": 13.164250000000001,
+        "count_ms": 211.55325
+      },
+      {
+        "search_ms": 13.03,
+        "count_ms": 209.54500000000002
+      },
+      {
+        "search_ms": 13.177249999999999,
+        "count_ms": 210.33675
+      },
+      {
+        "search_ms": 13.06325,
+        "count_ms": 208.4715
+      },
+      {
+        "search_ms": 13.058,
+        "count_ms": 208.31375
+      },
+      {
+        "search_ms": 13.079500000000001,
+        "count_ms": 208.5695
+      },
+      {
+        "search_ms": 13.03,
+        "count_ms": 208.1185
+      }
+    ]
+  },
+  "target/Lispect-Seven.app": {
+    "binary_bytes": 9959696,
+    "median_ms": {
+      "search_ms": 11.6445,
+      "count_ms": 183.80675
+    },
+    "samples": [
+      {
+        "search_ms": 12.58425,
+        "count_ms": 188.72824999999997
+      },
+      {
+        "search_ms": 11.88525,
+        "count_ms": 183.79425
+      },
+      {
+        "search_ms": 11.738999999999999,
+        "count_ms": 184.5895
+      },
+      {
+        "search_ms": 11.61825,
+        "count_ms": 183.81924999999998
+      },
+      {
+        "search_ms": 11.693999999999999,
+        "count_ms": 183.885
+      },
+      {
+        "search_ms": 11.6115,
+        "count_ms": 183.34575
+      },
+      {
+        "search_ms": 11.59675,
+        "count_ms": 191.50424999999998
+      },
+      {
+        "search_ms": 12.47375,
+        "count_ms": 191.909
+      },
+      {
+        "search_ms": 11.622,
+        "count_ms": 182.18025
+      },
+      {
+        "search_ms": 11.60125,
+        "count_ms": 181.7475
+      },
+      {
+        "search_ms": 11.593499999999999,
+        "count_ms": 181.527
+      },
+      {
+        "search_ms": 11.667,
+        "count_ms": 180.46400000000003
+      }
+    ]
+  }
+}

@@ -30,7 +30,7 @@ sh tools/package-installer.sh "$dir/install.sh"
 mkdir -p "$dir/bootstrap" "$dir/bench/emacs/core" "$dir/emacs"
 { echo 'LISPECT_PREBUILT := lispect'; cat Makefile; } > "$dir/Makefile"
 cp bootstrap/native.lisp "$dir/bootstrap/"
-cp compiler/emacs-*.lisp "$dir/compiler/"
+cp compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-*.lisp compiler/emacs-*.lisp "$dir/compiler/"
 cp emacs/*.lisp emacs/*.el "$dir/emacs/"
 mkdir -p "$dir/ports"
 cp -R ports/emacs-31.1.90 "$dir/ports/"
@@ -44,7 +44,7 @@ elif [ "${1-}" != --cross ] && [ "${1-}" != --ad-hoc ]; then
     "$host" run --arm64 tools/emacs-prepare.lisp runtime "$host" "$tmp/emacs-runtime"
     "$tmp/emacs-runtime" package ports/emacs-31.1.90/libraries "$dir/emacs-libs"
 fi
-cp tools/lispect tools/emacs-* "$dir/tools/"
+cp tools/lispect tools/compile-file tools/go-compile.go tools/php-compile.py tools/apple-compile.py tools/native-unit.py tools/emacs-* "$dir/tools/"
 cp bench/emacs/editor.lisp bench/emacs/verify.lisp "$dir/bench/emacs/"
 cp bench/emacs/core/*.awk bench/emacs/core/*.c bench/emacs/core/*.h \
    bench/emacs/core/*.el bench/emacs/core/*.lisp bench/emacs/core/*.ll \

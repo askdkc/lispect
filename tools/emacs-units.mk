@@ -4,10 +4,10 @@
 LP_UNITS := $(filter-out lispect-%.o,$(ALLOBJS))
 LP_C := $(filter-out $(NS_OBJC_OBJ) alloc.o,$(LP_UNITS))
 LP_OUT := ../../units
-LP_INPUTS := lispect-unit emacs-unit.py lispect-units.mk
+LP_INPUTS := lispect-unit native-unit.py lispect-units.mk
 
 define lp_compile
-	python3 emacs-unit.py ./lispect-unit $(LP_OUT)/$*.ll
+	python3 native-unit.py ./lispect-unit $(LP_OUT)/$*.ll
 	clang $(CFLAGS) -Xclang -llvm-verify-each -x ir -c $(LP_OUT)/$*.native.ll -o $@.tmp
 	mv $@.tmp $@
 endef

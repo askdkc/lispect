@@ -16,7 +16,7 @@
     (each forms (lambda ((x node)) unit (put pieces (repl-text x))))
     (join pieces " ")))
 (defun repl-definition? ((x node)) bool
-  (or (= (head x) "defun") (= (head x) "defmacro") (= (head x) "defthm")))
+  (or (= (head x) "defun") (= (head x) "defdata") (= (head x) "defmacro") (= (head x) "defrewrite") (= (head x) "defthm")))
 (defun repl-flag ((x node) (key str)) str
   (if (fold (i 4 (size x)) (yes false) (or yes (= (head (at x i)) key))) "true" "false"))
 (defun describe-one ((x node) (line-no str) (json bool)) unit
@@ -45,13 +45,136 @@
       (let ((id (fold (i 0 (size names)) (n 0) (if (same-node? x (at names i)) (+ i 1) n))))
         (when (= id 0) (push! names x))
         (node (cat "?" (decimal (if (= id 0) (size names) id))))))))
-(defun ri-params ((ps node) (env node)) node
+(defun describe-data ((d node) (line-no str) (json bool)) unit
+  (if json
+    (let ((constructors (node "")))
+      (fold (i 2 (size d)) (k 0)
+        (let ((c (at d i)) (fields (node "")))
+          (fold (j 1 (size c)) (z 0) (put fields (va-quote (get c j))) 0)
+          (put constructors (cat4 "{\"name\":" (va-quote (head c)) ",\"fields\":["
+                              (cat (join fields ",") "]}"))) 0))
+      (print (cat4 "{\"type\":" (va-quote (get d 1)) (cat3 ",\"line\":" line-no ",\"constructors\":[")
+                   (cat (join constructors ",") "]}"))))
+    (print (iv-text d))))
+
+; A closed sum has one nominal type and module-wide constructor names.
+; A data row holds its representation and the constructors in tag order.
+; A constructor holds its owner, ordinal and field declaration.
+(defun ri-data ((ctx node) (name str)) node (lookup (at ctx 5) name))
+(defun ri-constructor ((ctx node) (name str)) node (lookup (at ctx 6) name))
+(defun ri-data-index ((ctx node) (forms node) (lines node)) unit
+  (each-form forms lines (lambda ((d node)) unit
+    (when (= (head d) "defdata")
+      (require (>= (size d) 3) "E_DATA: expected a name and at least one constructor")
+      (let ((name (get d 1)))
+        (require (and (symbol? name) (not (scalar? name)) (/= name "fn")
+                      (not (found (ri-data ctx name)))) (cat "E_DATA: invalid or duplicate type " name))
+        (push! (at ctx 5) (one name (node "i64")))))))
+  (when (> (size (at ctx 5)) 0)
+    (available (at ctx 0) "match")
+    (each-form forms lines (lambda ((d node)) unit
+      (when (= (head d) "defdata")
+        (let ((owner (ri-data ctx (get d 1))))
+          (fold (i 2 (size d)) (k 0)
+            (let* ((decl (at d i)) (name (head decl)))
+              (require (and (symbol? name) (/= name "_") (/= name "match") (/= name "defdata")
+                            (/= name "size") (not (found (ri-constructor ctx name))))
+                       (cat "E_DATA: invalid or duplicate constructor " name))
+              (available (at ctx 0) name)
+              (when (> (size decl) 1) (set-tag! (at owner 0) "node"))
+              (fold (j 1 (size decl)) (n 0)
+                (let ((ty (get decl j)))
+                  (require (or (= ty "i64") (= ty "bool") (= ty "str") (found (ri-data ctx ty)))
+                           (cat "E_DATA: unknown field type " ty))) 0)
+              (put owner name)
+              (push! (at ctx 6) (add (two name (at d 1) (iv-num (- i 2))) decl)) 0))
+          (progn0)))))))
+; Keep the source signatures nominal until unification has succeeded.
+; Erase only type positions. Arbitrary user nodes cannot enter a sum.
+(defun ri-storage ((ctx node) (ty node)) node
+  (let ((data (ri-data ctx (tag ty))))
+    (cond ((found data) (at data 0))
+          ((and (= (head ty) "fn") (= (size ty) 3) (group? (at ty 1)))
+           (let ((ps (node "(")))
+             (each (at ty 1) (lambda ((p node)) unit (push! ps (ri-storage ctx p))))
+             (add (two "(" (node "fn") ps) (ri-storage ctx (at ty 2)))))
+          (else ty))))
+(defun ri-erase-signature ((ctx node) (x node) (i i64)) unit
+  (let ((ps (node "(")))
+    (each (at x i) (lambda ((p node)) unit
+      (push! ps (two "(" (at p 0) (ri-storage ctx (at p 1))))))
+    (set-at! x i ps)
+    (unless (= (head x) "defthm") (set-at! x (+ i 1) (ri-storage ctx (at x (+ i 1)))))))
+(defun ri-fresh-data ((ctx node)) node
+  (let ((budget (at (at ctx 0) 4)))
+    (sx-step budget)
+    (node (cat3 (get ctx 3) "data-" (tag budget)))))
+(defun ri-box-field ((ty str) (v node)) node
+  (cond ((= ty "node") (sx-call "share" v))
+        ((= ty "str") (sx-call "node" v))
+        ((= ty "bool") (sx-call "node" (iv-if v (sx-string "1") (sx-string "0"))))
+        (else (sx-call "node" (sx-call "decimal" v)))))
+(defun ri-unbox-field ((ty str) (v node)) node
+  (cond ((= ty "node") (sx-call "share" v))
+        ((= ty "str") (sx-call "tag" v))
+        ((= ty "bool") (sx-pair "=" (sx-call "tag" v) (sx-string "1")))
+        (else (sx-call "integer" (sx-call "tag" v)))))
+(defun ri-construct ((ctx node) (env node) (parent node) (index i64) (ctor node)) node
+  (let* ((x (at parent index)) (decl (at ctor 2)) (owner (ri-data ctx (get ctor 0))))
+    (arity x (- (size decl) 1))
+    (if (= (get owner 0) "i64")
+      (set-at! parent index (at ctor 1))
+      (let* ((v (ri-fresh-data ctx)) (body (sx-let v (sx-call "node" (sx-string (tag ctor))))))
+        (fold (i 1 (size decl)) (n 0)
+          (let ((ty (at decl i)))
+            (ri-unify ty (ri-at ctx env x i))
+            (push! body (sx-pair "push!" v (ri-box-field (tag (ri-storage ctx ty)) (at x i)))) 0))
+        (set-at! parent index (add body v))))
+    (at ctor 0)))
+(defun ri-case ((ctx node) (env node) (v node) (ctor node) (cl node) (ret node)) node
+  (let ((p (at cl 0)) (decl (at ctor 2)) (inner (copy env)) (bs (node "(")) (seen (node "")))
+    (arity p (- (size decl) 1))
+    (fold (j 1 (size p)) (k 0)
+      (let ((name (get p j)) (ty (at decl j)))
+        (unless (= name "_")
+          (name-ok name)
+          (require (not (found (lookup seen name))) (cat "E_MATCH: duplicate binding " name))
+          (put seen name) (push! inner (one name ty))
+          (push! bs (iv-binding name (ri-unbox-field (tag (ri-storage ctx ty))
+                       (sx-pair "at" v (iv-num (- j 1))))))) 0))
+    (ri-unify ret (ri-body ctx inner cl 1))
+    (fold (j 1 (size cl)) (out (sx-call "let" bs)) (add out (at cl j)))))
+(defun ri-match ((ctx node) (env node) (parent node) (index i64)) node
+  (let* ((x (at parent index)) (v (ri-fresh-data ctx)) (seen (node ""))
+         (cases (one "(" (node "cond"))) (ret (node "?")))
+    (require (>= (size x) 3) "E_MATCH: expected a value and constructor cases")
+    (let ((ty (ri-at ctx env x 1)))
+      (fold (i 2 (size x)) (k 0)
+        (let ((cl (at x i)))
+          (require (and (group? cl) (>= (size cl) 2)) "E_MATCH: invalid case")
+          (let* ((name (head (at cl 0))) (ctor (ri-constructor ctx name)))
+            (require (found ctor) (cat "E_MATCH: unknown constructor " name))
+            (require (not (found (lookup seen name))) (cat "E_MATCH: duplicate case " name))
+            (put seen name) (ri-unify (at ctor 0) ty)
+            (let ((test (if (= (get (ri-data ctx (get ctor 0)) 0) "i64")
+                          (sx-pair "=" v (at ctor 1))
+                          (sx-pair "=" (sx-call "tag" v) (sx-string name)))))
+              (push! cases (two "(" (if (= (+ i 1) (size x)) (node "else") test)
+                                  (ri-case ctx env v ctor cl ret)))) 0)))
+      (let ((owner (ri-data ctx (tag (ri-resolve ty)))))
+        (fold (i 1 (size owner)) (k 0)
+          (require (found (lookup seen (get owner i))) (cat "E_MATCH: missing case " (get owner i))) 0)
+        (set-at! parent index (add (sx-let v (if (= (get owner 0) "node")
+                                              (sx-call "share" (at x 1)) (at x 1))) cases))))
+    ret))
+
+(defun ri-params ((ctx node) (ps node) (env node)) node
   (require (group? ps) "E_SYNTAX: expected parameters")
   (let ((types (node "(")) (seen (node "")))
     (each ps (lambda ((p node)) unit
       (let* ((name (if (group? p) (get p 0) (tag p))) (t (if (group? p) (at p 1) (node "?"))))
         (name-ok name)
-        (when (group? p) (arity p 1) (check-type t))
+        (when (group? p) (arity p 1) (check-type (ri-storage ctx t)))
         (require (not (found (lookup seen name))) "E_SYNTAX: duplicate parameter")
         (put seen name) (push! types (share t)) (push! env (one name t)))))
     types))
@@ -67,7 +190,7 @@
 (defun ri-needed? ((forms node)) bool
   (fold (i 0 (size forms)) (yes false)
     (let ((d (at forms i)))
-      (or yes (and (= (head d) "defun") (>= (size d) 4) (group? (at d 2))
+      (or yes (= (head d) "defdata") (and (= (head d) "defun") (>= (size d) 4) (group? (at d 2))
         (or (and (not (scalar? (get d 3))) (/= (head (at d 3)) "fn"))
             (fold (j 0 (size (at d 2))) (bare false)
               (or bare (not (group? (at (at d 2) j)))))))))))
@@ -97,8 +220,8 @@
         (unless root (ri-apply (at inst 1) args)) inst)
       (let* ((binding (named-lookup defs name))
              (d (if (= (size binding) 1) (at binding 0) (fail (cat "E_NAME: unknown function " name)))) (x (at (read-all (repl-text d)) 0))
-             (env (node "")) (types (ri-params (at x 2) env))
-             (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (= (head (at x 3)) "fn"))))
+             (env (node "")) (types (ri-params ctx (at x 2) env))
+             (explicit (and (> (size x) 4) (or (scalar? (get x 3)) (found (ri-data ctx (get x 3))) (= (head (at x 3)) "fn"))))
              (ret (if explicit (at x 3) (node "?"))) (sig (add (two "(" (node "fn") types) ret))
              (label (node name)) (start (if explicit 4 3)))
         (unless root (ri-apply sig args))
@@ -106,7 +229,7 @@
           (while (or (found (named-lookup defs (tag label))) (found (lookup (at m 4) (tag label))))
             (move done (+ 1 (pos done)))
             (set-tag! label (cat3 name "-repl-" (tag done)))))
-        (when explicit (check-type ret))
+        (when explicit (check-type (ri-storage ctx ret)))
         (set-at! x 1 (share label))
         (let ((inst (add (two (tag label) x sig) (node (decimal start)))))
           (set-at! ctx 2 (add (copy active) (one name inst)))
@@ -143,10 +266,14 @@
         (else x)))
 (defun ri-at ((ctx node) (env node) (parent node) (index i64)) node
   (let* ((x (at parent index)) (m (at ctx 0)) (macro (lookup (at m 4) (head x))))
-    (if (found macro)
-      (progn (set-at! parent index (ri-expanded (expand-form m x macro) (get ctx 3)))
+    (if (or (found macro) (sx-form? (head x)))
+      (progn (set-at! parent index (ri-expanded
+               (if (found macro) (expand-form m x macro) (sx-expand m x)) (get ctx 3)))
              (ri-at ctx env parent index))
-      (ri-expr ctx env x))))
+      (cond
+        ((and (> (size (at ctx 5)) 0) (= (head x) "match")) (ri-match ctx env parent index))
+        ((found (ri-constructor ctx (head x))) (ri-construct ctx env parent index (ri-constructor ctx (head x))))
+        (else (ri-expr ctx env x))))))
 (defun ri-expr ((ctx node) (env node) (x node)) node
   (move ctx (+ 1 (pos ctx)))
   (require (< (pos ctx) 100000) "E_LIMIT: inference budget exceeded")
@@ -192,8 +319,11 @@
          (ri-unify t (ri-body ctx inner x 3)) t))
       ((= op "lambda")
        (let* ((inner (copy env)) (sig (signature (at x 1) (at x 2))))
-         (ri-params (at x 1) inner)
-         (ri-function-body ctx inner x 3 (at x 2)) sig))
+         (ri-params ctx (at x 1) inner)
+         (check-type (ri-storage ctx (at x 2)))
+         (ri-function-body ctx inner x 3 (at x 2))
+         (when (> (size (at ctx 5)) 0) (ri-erase-signature ctx x 1))
+         sig))
       ((= op "function")
        (let ((sig (at (ri-instance ctx (get x 1) (node "") true) 1)))
          (require (ri-ground sig) "E_TYPE: add types before using a generic function as a closure")
@@ -222,6 +352,27 @@
           (set-at! out i (ri-annotate inst))
           (when (> (size lines) 0) (set-at! (at lines i) 0 (at out i)))))
       out)))
+; The inference pass replaced each constructor and match in its private
+; instance. Preserve the order of top-level effects and their source lines.
+(defun ri-data-forms ((ctx node) (forms node) (rest node) (lines node)) node
+  (let ((out (node "(")) (cursor (iv-num 0)))
+    (fold (i 0 (size forms)) (k 0)
+      (let* ((d (at forms i)) (op (head d)))
+        (form-where lines d i)
+        (unless (or (= op "defdata") (= op "defmacro"))
+          (let ((x (if (= op "defun")
+                     (let ((inst (named-lookup (at ctx 4) (get d 1))))
+                       (require (ri-ground (at inst 1)) (cat "E_TYPE: explicit types required for " (tag inst)))
+                       (ri-annotate inst))
+                     (let ((r (at rest (pos cursor)))) (tick cursor) r))))
+            (when (> (size lines) 0)
+              (let ((row (at lines i)))
+                (set-at! row 0 (share x))
+                (when (= op "defun") (push! row (copy x)))
+                (set-at! lines (size out) row)))
+            (when (or (= op "defun") (= op "defthm")) (ri-erase-signature ctx x 2))
+            (push! out x))) 0))
+    out))
 (defun repl-prepare ((forms node) (action str) (lines node)) node
   (let* ((defs (node "")) (m (add (add (two action (library) defs) (node "")) (node "")))
          (ctx (add (two "0" m (node "0")) (node ""))) (rest (node "")) (typed (node "")))
@@ -232,12 +383,18 @@
       (while (repl-contains source (tag prefix)) (set-tag! prefix (cat (tag prefix) "x")))
       (push! ctx prefix))
     (push! ctx (name-table (size forms)))
+    (push! ctx (node "")) (push! ctx (node ""))
     (each-form forms lines (lambda ((x node)) unit
-      (cond ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
+      (cond ((= (head x) "defdata") (progn0))
+            ((= (head x) "defmacro") (declare-macro m x) (push! typed x))
             ((= (head x) "defun") (available m (get x 1))
              (let ((d (one (get x 1) x)))
                (push! defs (share d)) (name-insert (at m 7) d)))
             (else (push! rest x)))))
+    (ri-data-index ctx forms lines)
+    (when (= action "describe")
+      (each forms (lambda ((d node)) unit
+        (when (= (head d) "defdata") (describe-data d "1" (= (tag lines) "json"))))))
     (each defs (lambda ((d node)) unit
       (compiler-where lines (at d 0))
       (let ((inst (ri-instance ctx (tag d) (node "") true)))
@@ -247,17 +404,24 @@
       (when (= action "file") (set-at! rest i (at (read-all (repl-text (at rest i))) 0)))
       (let ((x (at rest i)) (env (node "")))
         (if (= (head x) "defthm")
-          (progn (ri-params (at x 2) env) (ri-body ctx env x 3))
+          (progn (ri-params ctx (at x 2) env) (ri-body ctx env x 3))
           (ri-at ctx env rest i)) 0))
-    (if (= action "file") (ri-file-forms forms (at ctx 4) lines)
-      (progn
+    (cond
+      ((and (= action "file") (> (size (at ctx 5)) 0)) (ri-data-forms ctx forms rest lines))
+      ((= action "file") (ri-file-forms forms (at ctx 4) lines))
+      (else
         (each (at ctx 1) (lambda ((inst node)) unit
-          (if (ri-ground (at inst 1)) (push! typed (ri-annotate inst))
+          (if (ri-ground (at inst 1))
+            (let ((d (ri-annotate inst)))
+              (when (> (size (at ctx 5)) 0) (ri-erase-signature ctx d 2))
+              (push! typed d))
             (require (and (/= action "verify")
                           (fold (i 0 (size (at (at inst 1) 1))) (var false)
                             (or var (= (tag (ri-resolve (at (at (at inst 1) 1) i))) "?"))))
                      (cat "E_TYPE: explicit types required for " (tag inst))))))
-        (each rest (lambda ((x node)) unit (push! typed x))) typed))))
+        (each rest (lambda ((x node)) unit
+          (when (and (= (head x) "defthm") (> (size (at ctx 5)) 0)) (ri-erase-signature ctx x 2))
+          (push! typed x))) typed))))
 
 ; A worker owns the reader, type checker and temporary program for one input.
 ; Its first line is the candidate definition set. Commit only on exit status 0.
@@ -275,11 +439,12 @@
     (each fresh (lambda ((x node)) unit (push! forms x)))
     (each forms (lambda ((x node)) unit (when (repl-definition? x) (push! defs x))))
     (print (repl-source defs))
-    (let* ((prepared (repl-prepare forms action (at options 5))) (src (repl-source prepared)))
+    (let* ((rules (rw-prepare forms (at options 5)))
+           (prepared (repl-prepare forms action (at options 5))) (src (repl-source prepared)))
       (unless (= action "describe")
         (when (native-arm64?) (set-tag! (at options 6) "arm64"))
         (let ((code (compile-file src prepared (if (= action "verify") "verify" "emit-eval") options)))
-          (cond ((= action "verify") (compiler-summary options false true))
+          (cond ((= action "verify") (compiler-summary options false true rules))
                 ((> (pos (at options 4)) 0) (run-code code (argc)))
                 (else (progn0))))))))
 (defun repl-submit ((state node) (line str) (json bool)) unit
@@ -330,13 +495,16 @@
 (defun repl-complete ((s str) (defs str)) node
   (let* ((info (repl-scan s)) (a (pos info)) (prefix (lower (slice s a (bytes s))))
          (matches (node (tag info))) (words (read-all
-          "defkernel defmacro defthm defun if let let* cond when unless progn fold while lambda function funcall list
-           implies and or requires ensures decreases invariant print quote nil true false else result bool str unit i64")))
+          "defkernel defmacro defrewrite defthm defun defdata match if let let* cond when unless progn fold while lambda function funcall list
+           implies and or requires ensures decreases invariant print quote quasiquote match-node sexp nil true false else result bool str unit i64")))
     (when (= (get info 1) "")
       (unless (begins prefix ":")
         (progn
           (each (library) (lambda ((x node)) unit (put words (tag x))))
-          (each (read-all defs) (lambda ((x node)) unit (put words (get x 1))))))
+          (each (read-all defs) (lambda ((x node)) unit
+            (put words (get x 1))
+            (when (= (head x) "defdata")
+              (fold (i 2 (size x)) (k 0) (put words (head (at x i))) 0) (progn0))))))
       (each (if (and (begins prefix ":") (= (repl-trim (slice s 0 a)) ""))
                 (read-all (repl-commands)) words)
         (lambda ((w node)) unit (when (begins (tag w) prefix) (push! matches w)))))
@@ -365,8 +533,11 @@
               (and (> (size history) 0) (= (get history (- (size history) 1)) s)))
     (put history s)))
 (defun repl-contains ((s str) (part str)) bool
-  (fold (i 0 (+ 1 (- (bytes s) (bytes part)))) (ok false)
-    (or ok (= (slice s i (+ i (bytes part))) part))))
+  (let ((n (bytes s)) (m (bytes part)))
+    (if (= m 0) true
+      (let ((first (peek part 0)))
+        (fold (i 0 (+ 1 (- n m))) (ok false)
+          (or ok (and (= (peek s i) first) (= (slice s i (+ i m)) part))))))))
 ; Redraw a multiline entry from the first line rather than echoing old
 ; lines again on every key. The terminal tracks UTF-8 display widths.
 (defun repl-redraw ((s str) (cursor i64) (rows node)) unit

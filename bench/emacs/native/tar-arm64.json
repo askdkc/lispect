@@ -1,0 +1,172 @@
+{
+  "archive_sha256": "996bde3a78ccac2e78225f1a4d69d2990411f7a4312e6722cdd1fc6ecb3226fa",
+  "configure": [
+    "--with-ns",
+    "--enable-ns-self-contained",
+    "--with-native-compilation=yes",
+    "--with-tree-sitter",
+    "--with-gnutls",
+    "--without-mailutils",
+    "--without-dbus",
+    "CFLAGS=-O2"
+  ],
+  "commands": {
+    "make": "make",
+    "lispect": "lispect compile ."
+  },
+  "build": {
+    "autogen": {
+      "real_s": 2.55,
+      "user_s": 1.9,
+      "sys_s": 0.24,
+      "max_rss_bytes": 15597568
+    },
+    "configure": {
+      "real_s": 42.23,
+      "user_s": 15.77,
+      "sys_s": 11.54,
+      "max_rss_bytes": 306167808
+    },
+    "make": {
+      "real_s": 561.06,
+      "user_s": 467.57,
+      "sys_s": 51.85,
+      "max_rss_bytes": 764854272
+    },
+    "lispect": {
+      "real_s": 464.89,
+      "user_s": 2052.97,
+      "sys_s": 35.49,
+      "max_rss_bytes": 1229504512
+    }
+  },
+  "runtime": {
+    "make": {
+      "executable_bytes": 3589536,
+      "executable_sha256": "e2f9a453c1a1e6f75ecdeb50b05cfc47d8e852bf5a36297627769d3c6f29dab9",
+      "median_ms": {
+        "search_ms": 3.6723750000000006,
+        "count_ms": 10.532499999999999
+      },
+      "samples": [
+        {
+          "search_ms": 5.284750000000001,
+          "count_ms": 14.710749999999999
+        },
+        {
+          "search_ms": 4.16075,
+          "count_ms": 11.988999999999999
+        },
+        {
+          "search_ms": 2.49575,
+          "count_ms": 9.468499999999999
+        },
+        {
+          "search_ms": 2.6614999999999998,
+          "count_ms": 6.895499999999999
+        },
+        {
+          "search_ms": 9.96275,
+          "count_ms": 11.596499999999999
+        },
+        {
+          "search_ms": 2.873,
+          "count_ms": 8.43675
+        },
+        {
+          "search_ms": 3.2265,
+          "count_ms": 9.2975
+        },
+        {
+          "search_ms": 3.20625,
+          "count_ms": 8.3845
+        },
+        {
+          "search_ms": 2.2929999999999997,
+          "count_ms": 7.0497499999999995
+        },
+        {
+          "search_ms": 4.5995,
+          "count_ms": 14.517999999999999
+        },
+        {
+          "search_ms": 4.118250000000001,
+          "count_ms": 29.954250000000002
+        },
+        {
+          "search_ms": 4.91125,
+          "count_ms": 12.77625
+        }
+      ]
+    },
+    "lispect": {
+      "executable_bytes": 6364192,
+      "executable_sha256": "b6c16050193dac9b5bdfcbe690f5b4217157809127a13c740407ca609223ee3a",
+      "median_ms": {
+        "search_ms": 1.151125,
+        "count_ms": 8.870375
+      },
+      "samples": [
+        {
+          "search_ms": 1.1837499999999999,
+          "count_ms": 8.85325
+        },
+        {
+          "search_ms": 1.1364999999999998,
+          "count_ms": 8.747
+        },
+        {
+          "search_ms": 1.15025,
+          "count_ms": 8.9085
+        },
+        {
+          "search_ms": 1.1672500000000001,
+          "count_ms": 8.863
+        },
+        {
+          "search_ms": 1.16475,
+          "count_ms": 8.91325
+        },
+        {
+          "search_ms": 1.13875,
+          "count_ms": 8.63025
+        },
+        {
+          "search_ms": 1.15,
+          "count_ms": 8.87775
+        },
+        {
+          "search_ms": 1.1985,
+          "count_ms": 8.725750000000001
+        },
+        {
+          "search_ms": 1.141,
+          "count_ms": 8.9145
+        },
+        {
+          "search_ms": 1.1520000000000001,
+          "count_ms": 8.968
+        },
+        {
+          "search_ms": 1.14675,
+          "count_ms": 8.99775
+        },
+        {
+          "search_ms": 1.1532499999999999,
+          "count_ms": 8.8255
+        }
+      ]
+    }
+  },
+  "checks": [
+    "2880 ASCII search and fallback cases passed",
+    "Uniform, inherited, mixed, and non-ASCII character lookups passed",
+    "12000 heap symbols retained names, values and properties after GC",
+    "105 list, vector and UTF-8 cases plus non-local exits passed"
+  ],
+  "notes": [
+    "One cold build each. make ran without -j. Lispect used its default of 10 workers and the pinned source port.",
+    "The source builds ran sequentially. The upstream runtime samples overlapped Lispect compilation. Do not infer runtime speedups from these samples.",
+    "Measured before the later defdata language change and explicit rejection of unsupported global initialization and TLS. All temporary Emacs artifacts were removed."
+  ]
+}

@@ -1,0 +1,73 @@
+#!/bin/sh
+# CMake launcher. --no-clang takes its arguments from the build system,
+# but does not execute the named driver. Build lispect-unit before CMake.
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd -P)
+unit="$root/target/arm64/lispect-unit"
+native=
+if [ "${1-}" = --no-clang ]; then native=yes; shift; fi
+case "${1##*/}" in clang|clang++) ;; *) echo 'lispect-cc: expected clang or clang++' >&2; exit 2 ;; esac
+driver=$1
+shift
+output=
+object=
+source=
+expect=
+dep=
+target=
+generate=
+for flag do
+    shift
+    case "$expect" in
+        output) output=$flag; expect=; continue ;;
+        dep) dep=$flag; expect=; continue ;;
+        target) target=$flag; expect=; continue ;;
+        value) set -- "$@" "$flag"; expect=; continue ;;
+    esac
+    if [ -n "$native" ]; then
+        case "$flag" in
+            -MD|-MMD) generate=yes; continue ;;
+            -MF) expect=dep; continue ;;
+            -MT) expect=target; continue ;;
+            -D|-I) expect=value ;;
+            -O[0123]|-Os|-fPIC|-fpic|-g0) continue ;;
+        esac
+    fi
+    case "$flag" in
+        -o) expect=output; continue ;;
+        -c) object=yes; continue ;;
+        -E|-S|-emit-llvm|-flto*) echo "lispect-cc: unsupported flag $flag" >&2; exit 2 ;;
+        *.c|*.m|*.C|*.cpp|*.cc|*.cxx|*.c++)
+            if [ -n "$source" ]; then echo 'lispect-cc: multiple sources' >&2; exit 2; fi
+            source=$flag
+            if [ -n "$native" ]; then continue; fi ;;
+    esac
+    set -- "$@" "$flag"
+done
+if [ -z "$object" ] || [ -z "$output" ] || [ -n "$expect" ] || [ ! -f "$source" ] ||
+   [ -L "$output" ] || [ -d "$output" ] || [ "$source" -ef "$output" ]; then
+    echo "lispect-cc: expected a single C-family compile with -c and -o" >&2
+    exit 2
+fi
+if [ -n "$native" ] && [ -n "$generate$dep$target" ]; then
+    if [ -z "$generate" ] || [ -z "$dep" ] || [ -L "$dep" ] || [ -d "$dep" ] ||
+       [ "$source" -ef "$dep" ] || [ "$dep" = "$output" ] || [ "$dep" -ef "$output" ]; then
+        echo "lispect-cc: expected -MD -MF with a separate dependency file" >&2
+        exit 2
+    fi
+    set -- "$@" --dep-target "${target:-$output}"
+fi
+case "$output" in /*) ;; *) output="$PWD/$output" ;; esac
+stage=$(/usr/bin/mktemp -d "${output%/*}/.lispect-cc-XXXXXXXX")
+trap '/bin/rm -rf -- "$stage"' EXIT
+trap 'exit 1' HUP INT TERM
+if [ -n "$native" ]; then
+    "$unit" --compile-c "$stage" "$source" --no-clang -c "$@"
+    if [ -n "$dep" ]; then /bin/mv -f "$stage/deps" "$dep"; fi
+else
+    if ! "$unit" --clang-object "$stage/program" "$driver" "$@"; then
+        echo "lispect-cc: failed to compile $source" >&2
+        exit 1
+    fi
+fi
+/bin/mv -f "$stage/program" "$output"

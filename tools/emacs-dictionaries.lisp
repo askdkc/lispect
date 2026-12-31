@@ -13,7 +13,8 @@
 (defun eb-build-generators ((env node)) unit
   (let ((dir (eb-in env "work" "generators")) (cmd (eb-gen-load env "-f batch-byte-compile")))
     (eb-mkdir dir)
-    (each (eb-words "international/titdic-cnv.el international/ja-dic-cnv.el emacs-lisp/loaddefs-gen.el")
+    (each (eb-words "international/titdic-cnv.el international/ja-dic-cnv.el emacs-lisp/loaddefs-gen.el
+                     emacs-lisp/macroexp.el cus-dep.el finder.el")
       (lambda ((name node)) unit
         (let ((dest (eb-path dir (eb-base (tag name)))))
           (eb-sync (eb-in env "lisp" (tag name)) dest)

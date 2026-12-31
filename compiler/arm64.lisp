@@ -91,8 +91,26 @@
 (defun arm-fix ((f node) (name str) (op str)) unit
   (push! (at f 4) (two (decimal (arm-pc f)) (node name) (node op)))
   (arm-word f 0))
+; A tool built from several compiler sources can exceed the image even
+; though its entry uses only part of them. Both direct calls and closure
+; addresses have fixups. Keep the original order when assigning addresses.
+(defun arm-reachable ((all node) (labels node)) node
+  (let ((todo (one "" (named-lookup labels "entry"))) (cursor (iv-num 0)))
+    (set-tag! (at (at todo 0) 0) "live")
+    (while (< (pos cursor) (size todo))
+      (let ((fn (at (at todo (pos cursor)) 0)))
+        (tick cursor)
+        (each (at fn 1) (lambda ((fix node)) unit
+          (let ((target (named-lookup labels (get fix 0))))
+            (unless (= (get target 0) "live")
+              (set-tag! (at target 0) "live")
+              (push! todo target)))))))
+    (fold (i 0 (size all)) (out (node ""))
+      (if (= (get (at all i) 0) "live") (add out (at all i)) out))))
 (defun arm-link ((unit node)) str
-  (let* ((funcs (at unit 1)) (labels (name-index funcs)) (text (node ""))
+  (let* ((all (at unit 1)) (labels (name-index all)) (text (node ""))
+         (total (fold (i 0 (size all)) (n 1) (+ n (size (at (at (at all i) 0) 0)))))
+         (funcs (if (> total 1048576) (arm-reachable all labels) (share all)))
          (words (fold (i 0 (size funcs)) (pc 1)
            (let ((fn (at (at funcs i) 0)))
              (move fn pc) (+ pc (size (at fn 0)))))))

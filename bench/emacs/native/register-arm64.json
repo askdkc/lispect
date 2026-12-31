@@ -1,0 +1,173 @@
+{
+  "target/Lispect-Emacs.app": {
+    "binary_bytes": 3970400,
+    "median_ms": {
+      "search_ms": 1.985125,
+      "count_ms": 17.124
+    },
+    "samples": [
+      {
+        "search_ms": 2.2885,
+        "count_ms": 25.5045
+      },
+      {
+        "search_ms": 1.8465,
+        "count_ms": 16.69
+      },
+      {
+        "search_ms": 1.92475,
+        "count_ms": 17.0975
+      },
+      {
+        "search_ms": 1.95475,
+        "count_ms": 17.150499999999997
+      },
+      {
+        "search_ms": 1.88625,
+        "count_ms": 23.50475
+      },
+      {
+        "search_ms": 1.822,
+        "count_ms": 15.64575
+      },
+      {
+        "search_ms": 2.0155,
+        "count_ms": 16.15825
+      },
+      {
+        "search_ms": 2.11475,
+        "count_ms": 16.63625
+      },
+      {
+        "search_ms": 2.03425,
+        "count_ms": 16.7865
+      },
+      {
+        "search_ms": 1.8665,
+        "count_ms": 20.24925
+      },
+      {
+        "search_ms": 2.03125,
+        "count_ms": 17.419
+      },
+      {
+        "search_ms": 2.0912499999999996,
+        "count_ms": 17.45
+      }
+    ]
+  },
+  "target/Lispect-Seven.app": {
+    "binary_bytes": 9959696,
+    "median_ms": {
+      "search_ms": 13.496125,
+      "count_ms": 217.78075
+    },
+    "samples": [
+      {
+        "search_ms": 21.093500000000002,
+        "count_ms": 268.57525
+      },
+      {
+        "search_ms": 13.407250000000001,
+        "count_ms": 209.73575
+      },
+      {
+        "search_ms": 28.41625,
+        "count_ms": 299.03775
+      },
+      {
+        "search_ms": 13.333499999999999,
+        "count_ms": 209.92
+      },
+      {
+        "search_ms": 13.2095,
+        "count_ms": 217.148
+      },
+      {
+        "search_ms": 13.458,
+        "count_ms": 210.15775
+      },
+      {
+        "search_ms": 13.17925,
+        "count_ms": 212.90675000000002
+      },
+      {
+        "search_ms": 16.4295,
+        "count_ms": 258.8625
+      },
+      {
+        "search_ms": 13.47575,
+        "count_ms": 299.29325
+      },
+      {
+        "search_ms": 25.24325,
+        "count_ms": 275.21375
+      },
+      {
+        "search_ms": 13.5165,
+        "count_ms": 213.0985
+      },
+      {
+        "search_ms": 13.7835,
+        "count_ms": 218.4135
+      }
+    ]
+  },
+  "target/Lispect-Reg.app": {
+    "binary_bytes": 9549280,
+    "median_ms": {
+      "search_ms": 12.1705,
+      "count_ms": 165.528
+    },
+    "samples": [
+      {
+        "search_ms": 13.559,
+        "count_ms": 153.6145
+      },
+      {
+        "search_ms": 11.518,
+        "count_ms": 152.2625
+      },
+      {
+        "search_ms": 11.51125,
+        "count_ms": 176.31199999999998
+      },
+      {
+        "search_ms": 11.586,
+        "count_ms": 153.072
+      },
+      {
+        "search_ms": 14.09,
+        "count_ms": 201.17874999999998
+      },
+      {
+        "search_ms": 23.949749999999998,
+        "count_ms": 188.08325000000002
+      },
+      {
+        "search_ms": 12.345500000000001,
+        "count_ms": 236.58775
+      },
+      {
+        "search_ms": 11.61125,
+        "count_ms": 154.333
+      },
+      {
+        "search_ms": 11.622499999999999,
+        "count_ms": 154.4035
+      },
+      {
+        "search_ms": 12.45975,
+        "count_ms": 154.744
+      },
+      {
+        "search_ms": 13.648499999999999,
+        "count_ms": 193.21550000000002
+      },
+      {
+        "search_ms": 11.9955,
+        "count_ms": 194.97475
+      }
+    ]
+  }
+}

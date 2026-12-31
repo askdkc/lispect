@@ -371,7 +371,48 @@ native-kit: arm64
 	COPYFILE_DISABLE=1 tar -C "$$dir" -czf "$$dir/kit.tar.gz" lispect-native; \
 	mv "$$dir/kit.tar.gz" $(ARM_OUT)/lispect-native.tar.gz
 
-test-arm64: arm64 check-kernel test-emacs-tools
+.PHONY: test-php
+test-php: $(ARM_OUT)/lispect
+	python3 -B tests/php-compile.py "$(ARM_OUT)/lispect"
+
+.PHONY: test-go
+test-go: $(ARM_OUT)/lispect
+	python3 -B tests/go-compile.py "$(ARM_OUT)/lispect"
+
+.PHONY: test-swift test-apple test-ir-rewrite test-native-ir test-c-family
+test-c-family: $(ARM_OUT)/lispect-unit
+	python3 -B tests/c-family.py "$(ARM_OUT)/lispect"
+	python3 -B tests/native-frontend.py "$(ARM_OUT)/lispect"
+
+test-native-ir: test-ir-rewrite
+	python3 -B tests/shared-arm64.py "$(ARM_OUT)/lispect"
+	python3 -B tests/native-ir.py "$(ARM_OUT)/lispect"
+	python3 -B tests/native-llvm.py "$(ARM_OUT)/lispect"
+
+# Replay a saved, checked 181-unit IR corpus without a host code generator.
+.PHONY: test-emacs-direct-ir
+test-emacs-direct-ir: $(ARM_OUT)/lispect
+	@test -f "$(EMACS_IR)/verified.json" && test -n "$(EMACS_IR_OUT)"
+	python3 -B tests/native-emacs-direct.py "$(EMACS_IR)" "$(EMACS_IR_OUT)" --host "$(ARM_OUT)/lispect" -j "$(EMACS_JOBS)"
+	python3 -B tests/emacs-ssa-values.py "$(EMACS_IR_OUT)/object" "$(EMACS_IR_OUT)/link"
+
+# Optional reference import from original C for the earlier comparison build.
+.PHONY: test-emacs-upstream-ir
+test-emacs-upstream-ir:
+	@test -n "$(EMACS_BUILD)" && test -f "$(EMACS_BUILD)/emacs-build.json"
+	@test -n "$(EMACS_IR_OUT)"
+	python3 -B tests/native-emacs-tree.py "$(EMACS_BUILD)" "$(EMACS_IR_OUT)" -j "$(EMACS_JOBS)"
+
+test-ir-rewrite: $(ARM_OUT)/lispect-unit
+	python3 -B tests/ir-rewrite.py "$(ARM_OUT)/lispect"
+
+test-swift: $(ARM_OUT)/lispect-unit
+	python3 -B tests/swift-compile.py "$(ARM_OUT)/lispect"
+
+test-apple: test-swift
+	python3 -B tests/apple-compile.py "$(ARM_OUT)/lispect"
+
+test-arm64: arm64 check-kernel test-emacs-tools test-apple test-native-ir test-c-family
 	$(call run_suite,tests/harness.lisp tests/arm64.lisp,$(ARM_OUT)/lispect)
 
 stress-gc-arm64: arm64
@@ -490,6 +531,7 @@ emacs-editor: emacs-module
 
 test-emacs-editor: emacs-editor
 	LISPECT_EDITOR_ELN="$(abspath $(EDITOR_OUT))/commands.eln" "$(EMACS_TARGET)" -Q --batch -l tests/emacs-editor.el
+	LISPECT_EDITOR_ELN="$(abspath $(EDITOR_OUT))/commands.eln" "$(EMACS_TARGET)" -Q --batch -l tests/emacs-word-count.el
 	LISPECT_EDITOR_DIR="$(abspath $(EDITOR_OUT))" "$(EMACS_TARGET)" -Q --batch -l bench/emacs/editor-driver.el
 
 # Exercise both compiler frontends without an Emacs installation or source tree.
@@ -521,10 +563,14 @@ test-emacs-tools: emacs-module emacs-core
 .PHONY: emacs-core
 emacs-core: $(ARM_OUT)/lispect-core $(ARM_OUT)/lispect-unit
 
-$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect compiler/emacs-import.lisp compiler/emacs-unit.lisp $(SOURCE)
+DARWIN_OBJECT_SOURCES = compiler/emacs-macho.lisp compiler/emacs-object.lisp compiler/emacs-asm.lisp compiler/emacs-stack-validation.lisp
+$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect $(DARWIN_OBJECT_SOURCES) compiler/emacs-ssa-arm64.lisp compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-rewrite.lisp compiler/ir-arm64.lisp compiler/emacs-import.lisp compiler/emacs-unit.lisp compiler/emacs-link.lisp compiler/ir-c-family.lisp compiler/ir-cli.lisp $(SOURCE)
 	set -eo pipefail; { \
 	  sed '$$d' $(SOURCE); \
-	  cat compiler/emacs-import.lisp compiler/emacs-unit.lisp; \
+	  cat compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-rewrite.lisp compiler/ir-arm64.lisp compiler/emacs-import.lisp compiler/emacs-unit.lisp $(DARWIN_OBJECT_SOURCES); \
+	  sed '$$d' compiler/emacs-ssa-arm64.lisp; \
+	  sed '$$d' compiler/emacs-link.lisp; \
+	  cat compiler/ir-c-family.lisp compiler/ir-cli.lisp; \
 	} | $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
 # The comparison harness also builds small programs from this source.
@@ -578,7 +624,7 @@ prepare-emacs-core: emacs-core
 	"$(ARM_OUT)/lispect-unit" emacs/mark-abi.lisp > "$(CORE_GEN)/emacs-mark.ll"
 	cp tools/emacs-alloc.mk "$(CORE_GEN)/lispect-alloc.mk"
 	cp tools/emacs-units.mk "$(CORE_GEN)/lispect-units.mk"
-	cp tools/emacs-unit.py $(ARM_OUT)/lispect-unit "$(CORE_GEN)/"
+	cp tools/native-unit.py $(ARM_OUT)/lispect-unit "$(CORE_GEN)/"
 	cat bench/emacs/core/mark-host.ll "$(CORE_GEN)/lispect-mark.ll" "$(CORE_GEN)/emacs-mark.ll" > "$(CORE_GEN)/mark-check.ll"
 	clang -arch arm64 -O3 -Xclang -llvm-verify-each -Wno-override-module -x ir -c "$(CORE_GEN)/mark-check.ll" -o "$(CORE_GEN)/mark-check.o"
 	as -arch arm64 -o "$(CORE_GEN)/emacs.o" "$(CORE_GEN)/emacs.s"
@@ -668,7 +714,7 @@ build-emacs-core: test-emacs-core
 	cp "$$work/generated/primitives.o" src/lispect-primitives.o; \
 	cp "$$work/generated/sort.o" src/lispect-sort.o; \
 	cp "$$work/generated/emacs.o" src/lispect-port.o; cp "$$work/generated/posix.o" src/lispect-posix.o; \
-	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll lispect-alloc.mk lispect-units.mk emacs-unit.py lispect-unit; do cp "$$work/generated/$$f" "src/$$f"; done; \
+	for f in $(filter-out alloc.c,$(CORE_FILES)) lispect-core.h lispect-mark.ll emacs-mark.ll lispect-alloc.mk lispect-units.mk native-unit.py lispect-unit; do cp "$$work/generated/$$f" "src/$$f"; done; \
 	cp "$$work/generated/alloc-host.c" src/alloc.c; \
 	grep -q '^TERMCAP_OBJ=terminfo.o$$' src/Makefile; \
 	sed -i.lispect 's/^obj = $$(doc_obj) /obj = $$(filter-out region-cache.o dynlib.o sort.o,$$(doc_obj)) lispect-port.o lispect-posix.o lispect-sort.o lispect-primitives.o /;s/^TERMCAP_OBJ=@TERMCAP_OBJ@$$/TERMCAP_OBJ=/' src/Makefile.in; \

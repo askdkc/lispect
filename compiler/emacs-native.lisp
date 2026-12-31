@@ -108,7 +108,12 @@
                     (fold (i 0 8) (ok true) (let ((c (byte-at id i)))
                       (and ok (or (and (>= c 48) (<= c 57)) (and (>= c 97) (<= c 102)))))))
                "E_ABI: invalid Emacs ABI ID")
-      (one id (node (decimal (integer cut)))))))
+      (two id (node (decimal (integer cut)))
+           (node (if (and (= id "d071bfd0") (= cut "0")
+                          (= (get (at row 6) 0) (en-project-options))) "buffer" ""))))))
+; The direct buffer reader is specific to the checked NS port. Other
+; accepted Emacs profiles keep their regular strict-motion loop.
+(defun en-buffer-abi ((abi node)) bool (and (> (size abi) 1) (= (get abi 1) "buffer")))
 (defun en-abi-id ((profile str)) str (tag (en-layout profile)))
 ; All imports, including the editor fast paths, use the same logical slots.
 ; Keep the actual loader hash and adjust the table index at C compile time.
@@ -164,10 +169,11 @@ V comp_unit;
 "))))
 ; Unit fields: literal source strings (ephemeral), definitions, startup
 ; instructions, documentation, lambda roots, source-level function table.
+; Slot 15 requests the ASCII helper only in units which use it.
 (defun en-context () node
   (let ((u (node "0")))
     (fold (i 0 9) (k 0) (put u "") 0) (push! u (en-editor-imports)) (push! u (node ""))
-    (push! u (node "")) (push! u (node "")) (push! u (node "")) (put u "0") u))
+    (push! u (node "")) (push! u (node "")) (push! u (node "")) (put u "0") (put u "") u))
 ; The loader and pdumper populate d_reloc from the GC-rooted data_vec.
 ; Only ordinary interned symbols can move from top_level_run to that
 ; earlier reader. Exclude shorthand expansion, numbers and reader syntax.
@@ -210,6 +216,7 @@ V comp_unit;
     (put out (cat4 "V d_reloc[" (decimal (+ 2 (size reserved))) "],d_reloc_eph["
                         (cat (decimal (+ 1 (size pool))) "];")))
     (put out (en-operations))
+    (when (found (at u 15)) (put out (en-ascii-reference)) (put out (en-ascii-helper (en-buffer-abi abi))))
     (put out (en-blob "text_data_reloc" (cat4 "[t [" (join slots " ") "] " (cat (join reserved " ") "]"))))
     (put out (en-blob "text_data_reloc_eph" (cat3 "[" (join pool " ") "]")))
     (put out (en-blob "text_data_fdoc" (cat3 "[" (join (at u 3) " ") "]")))
@@ -1466,7 +1473,9 @@ static int lp_preloaded(V sym,V unit_file,V needle){
     (if (and (iv-arity s "setq" 2) (iv-arity (at s 2) "1+" 1) (= (get s 1) (get (at s 2) 1)))
       (lookup env (get s 1)) (missing))))
 (defun en-only-empty ((x node)) bool
-  (and (= (head x) "when") (> (size x) 1)
+  ; Preload extraction expands WHEN into a two-arm IF without an else.
+  ; Only the match-empty guard may be skipped by a nonempty search.
+  (and (or (and (= (head x) "when") (> (size x) 1)) (iv-arity x "if" 2))
        (let* ((test (at x 1))
               (eqn (if (and (= (head test) "and") (> (size test) 1)) (at test 1) test)))
          (and (iv-arity eqn "=" 2)
@@ -1490,17 +1499,89 @@ static int lp_preloaded(V sym,V unit_file,V needle){
             (em-line f (cat4 "while((I)F0(766)<(I)" end "&&R(575,V(*)(V,V,V,V))(" r))
             (em-line f (cat4 "," end ",TRUE,FIX(32))){" (cat3 dst "=lp_add(FIX(32)," dst)))
             (em-line f "); POLL();}}")))))))
+; The debug C rendering uses checked Emacs accessors. The Darwin ELN
+; backend lowers LP_ASCII_RUNS to a bounded, call-free byte scan.
+(defun en-ascii-reference () str "
+static V LP_ASCII_RUNS(V low,V high,I start_byte,I end_byte){
+  V text=F2(771,F0(766),F0(750));
+  I n=INT(F1(1257,text)), count=0, prev=0;
+  if(n!=end_byte-start_byte)return 0;
+  for(I i=0;i<n;++i){
+    I c=INT(F2(1331,text,FIX(i)));
+    if(c>=128)return 0;
+    I word=((c<64?low:high)>>(c&63))&1;
+    count+=word&&!prev;
+    prev=word;
+  }
+  return count;
+}")
+; After a successful strict motion, point is on a word boundary and
+; word-move-empty-char-table exists. A transition to word syntax counts
+; a word only when no other rule can split two such characters. Check
+; the active syntax, script, category and boundary tables on every call.
+; For a single separating pair, its first category must never occur.
+(defun en-ascii-helper ((enabled bool)) str
+  (cat "static V lp_ascii_words(V forward,V properties,V escapes,V boundaries,V scripts,V separating){"
+    (if (not enabled) "return 0;}" "
+  V start=F0(766),end=F0(750);
+  I n=INT(end)-INT(start);
+  if(n<4096||n>1048576||F1(1342,properties)||F1(1342,escapes))return 0;
+  V fn=F1(1357,forward);
+  if(!F1(1372,fn)||F1(1299,fn)||!F2(1249,F1(1303,fn),F1(1354,forward)))return 0;
+  V first=F1(744,start),last=F1(744,end);
+  if(!ISINT(first)||!ISINT(last)||INT(last)-INT(first)!=n)return 0;
+  V table=F1(1342,boundaries),script=F1(1342,scripts),sep=F1(1342,separating);
+  if(!F1(1379,table)||!F1(1379,script)||F1(1346,NIL))return 0;
+  V category=NIL;
+  if(sep){
+    if(!ISCONS(sep)||F1(1362,sep)||!ISCONS(F1(1363,sep)))return 0;
+    category=F1(1363,F1(1363,sep));
+    if(!ISINT(category)||INT(category)<32||INT(category)>126)return 0;
+  }
+  V low=0,high=0,common=NIL;
+  for(I i=0;i<128;){
+    V ch=FIX(i);
+    if(F1(473,ch)==FIX(119)){
+      if(F2(1331,table,ch))return 0;
+      V group=F2(1331,script,ch);
+      if((low||high)&&group!=common)return 0;
+      common=group;
+      if(category){
+        V set=F1(829,ch);
+        if(set&&F2(1331,set,category))return 0;
+      }
+      if(i<64)low=low|(((V)1)<<i);
+      else high=high|(((V)1)<<(i-64));
+    }
+    ++i;
+  }
+  return LP_ASCII_RUNS(low,high,INT(first),INT(last));
+}")))
+(defun en-count-suffix ((f node) (dst str)) unit
+  (let ((args (node "")))
+    (set-tag! (at (at f 9) 15) "words")
+    (each (read-all "forward-word parse-sexp-lookup-properties words-include-escapes
+                     word-move-empty-char-table char-script-table word-separating-categories")
+      (lambda ((sym node)) unit (put args (em-ref f (tag sym)))))
+    (em-line f (cat3 "if(step==32&&limit==256){V suffix=lp_ascii_words(" (join args ",") ");"))
+    (em-line f (cat4 "if(suffix){" dst "=lp_add(FIX(suffix)," (cat dst ");F1(776,F0(750));POLL();break;}}")))))
 (defun en-batch-words ((f node) (counter node)) unit
   (let ((sym (em-ref f "forward-word-strictly")) (dst (get counter 0)))
-    (em-line f (cat4 "if(F1(1342," (em-ref f "inhibit-field-text-motion") ")&&lp_preloaded("
-                     (cat4 sym "," (em-ref f "native-comp-unit-file")
-                           (cat3 "," (em-ref f "\"/preloaded/subr-\"") ")){"))))
+    ; Standalone native-comp and our grouped preload units use different
+    ; filenames. Both require a named native subr in the preload directory.
+    (let ((file (em-ref f "native-comp-unit-file")))
+      (em-line f (cat4 "if(F1(1342," (em-ref f "inhibit-field-text-motion") ")&&(lp_preloaded(" sym))
+      (em-line f (cat4 "," file "," (em-ref f "\"/preloaded/subr-\"")))
+      (em-line f (cat4 ")||lp_preloaded(" sym "," file))
+      (em-line f (cat3 "," (em-ref f "\"/preloaded/lispect-preload-\"") "))){")))
     (em-line f (cat3 "V original=F1(1357," sym ");"))
     ; Start small for short regions. After the first partial large step,
     ; rewind once and finish in small blocks, then the original scalar loop.
     (em-line f (cat3 "for(I step=32,limit=256;original==F1(1357," sym ");){V start=F0(766);"))
     (em-line f "if(!FN(2,original,FIX(step))){F1(776,start);if(step==32)break;step=limit=32;continue;}")
-    (em-line f (cat4 dst "=lp_add(FIX(step)," dst ");step=limit;POLL();}}"))))
+    (em-line f (cat4 dst "=lp_add(FIX(step)," dst ");"))
+    (en-count-suffix f dst)
+    (em-line f "step=limit;POLL();}}")))
 (defun en-batch ((f node) (env node) (x node)) unit
   (when (and (not (found (at f 6))) (or (= (size x) 3) (and (= (size x) 4) (en-only-empty (at x 2)))))
     (let ((counter (en-counter env x)) (test (at x 1)))

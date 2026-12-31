@@ -1,0 +1,259 @@
+{
+  "version": "31.1.90",
+  "sha256": {
+    "standard": "fd60c16be646eb039e9e47b1abfb1cc7cd68bb2162c0d112e8fdee6d392e0a72",
+    "lispect": "b1ed6c198eadbb5d043bbbcbf95c8c13561434f1a8234f902c9d8e2a0ae6b993",
+    "module": "19c099cdfc1c6b5d16561d29a92915016cbdfafb4517a83c0c963c936c9128a0"
+  },
+  "rounds": 15,
+  "median_ms": {
+    "standard": {
+      "search_ms": 1.657,
+      "count_ms": 5.0985,
+      "count_default_gc_ms": 5.109375
+    },
+    "lispect": {
+      "search_ms": 1.1687500000000002,
+      "count_ms": 8.1555,
+      "count_default_gc_ms": 8.187812500000001
+    },
+    "lispect_updated": {
+      "search_ms": 1.1705,
+      "count_ms": 0.14925,
+      "count_default_gc_ms": 0.14671875
+    }
+  },
+  "samples": {
+    "standard": [
+      {
+        "search_ms": 1.64425,
+        "count_ms": 4.9955,
+        "count_default_gc_ms": 5.058156250000001
+      },
+      {
+        "search_ms": 1.6700000000000002,
+        "count_ms": 5.0264999999999995,
+        "count_default_gc_ms": 5.0995625
+      },
+      {
+        "search_ms": 1.6937499999999999,
+        "count_ms": 5.055,
+        "count_default_gc_ms": 5.15934375
+      },
+      {
+        "search_ms": 1.681,
+        "count_ms": 5.03775,
+        "count_default_gc_ms": 5.06865625
+      },
+      {
+        "search_ms": 1.63775,
+        "count_ms": 5.01275,
+        "count_default_gc_ms": 5.109375
+      },
+      {
+        "search_ms": 1.6345,
+        "count_ms": 5.16275,
+        "count_default_gc_ms": 5.0805
+      },
+      {
+        "search_ms": 1.657,
+        "count_ms": 5.125,
+        "count_default_gc_ms": 5.076874999999999
+      },
+      {
+        "search_ms": 1.6520000000000001,
+        "count_ms": 5.17775,
+        "count_default_gc_ms": 5.11134375
+      },
+      {
+        "search_ms": 1.659,
+        "count_ms": 5.1085,
+        "count_default_gc_ms": 5.089125
+      },
+      {
+        "search_ms": 1.6575,
+        "count_ms": 5.08125,
+        "count_default_gc_ms": 5.04690625
+      },
+      {
+        "search_ms": 1.6700000000000002,
+        "count_ms": 5.14175,
+        "count_default_gc_ms": 5.1261874999999995
+      },
+      {
+        "search_ms": 1.65375,
+        "count_ms": 5.129,
+        "count_default_gc_ms": 5.18078125
+      },
+      {
+        "search_ms": 1.6520000000000001,
+        "count_ms": 5.128,
+        "count_default_gc_ms": 5.15759375
+      },
+      {
+        "search_ms": 1.64375,
+        "count_ms": 5.0512500000000005,
+        "count_default_gc_ms": 5.1189687500000005
+      },
+      {
+        "search_ms": 1.6689999999999998,
+        "count_ms": 5.0985,
+        "count_default_gc_ms": 5.10990625
+      }
+    ],
+    "lispect": [
+      {
+        "search_ms": 1.1705,
+        "count_ms": 8.15225,
+        "count_default_gc_ms": 8.16696875
+      },
+      {
+        "search_ms": 1.1575,
+        "count_ms": 8.1035,
+        "count_default_gc_ms": 8.186437499999998
+      },
+      {
+        "search_ms": 1.155,
+        "count_ms": 8.118749999999999,
+        "count_default_gc_ms": 8.139687499999999
+      },
+      {
+        "search_ms": 1.2015,
+        "count_ms": 8.175,
+        "count_default_gc_ms": 8.20934375
+      },
+      {
+        "search_ms": 1.17175,
+        "count_ms": 8.10125,
+        "count_default_gc_ms": 8.191593750000001
+      },
+      {
+        "search_ms": 1.1687500000000002,
+        "count_ms": 8.11475,
+        "count_default_gc_ms": 8.187812500000001
+      },
+      {
+        "search_ms": 1.17275,
+        "count_ms": 8.1555,
+        "count_default_gc_ms": 8.17775
+      },
+      {
+        "search_ms": 1.1585,
+        "count_ms": 8.136249999999999,
+        "count_default_gc_ms": 8.16915625
+      },
+      {
+        "search_ms": 1.165,
+        "count_ms": 8.2035,
+        "count_default_gc_ms": 8.192343750000001
+      },
+      {
+        "search_ms": 1.16825,
+        "count_ms": 8.222999999999999,
+        "count_default_gc_ms": 8.2035625
+      },
+      {
+        "search_ms": 1.178,
+        "count_ms": 8.30475,
+        "count_default_gc_ms": 8.19171875
+      },
+      {
+        "search_ms": 1.1620000000000001,
+        "count_ms": 8.262500000000001,
+        "count_default_gc_ms": 8.20846875
+      },
+      {
+        "search_ms": 1.156,
+        "count_ms": 8.213750000000001,
+        "count_default_gc_ms": 8.175218749999999
+      },
+      {
+        "search_ms": 1.1715,
+        "count_ms": 8.15175,
+        "count_default_gc_ms": 8.23709375
+      },
+      {
+        "search_ms": 1.1820000000000002,
+        "count_ms": 8.2225,
+        "count_default_gc_ms": 8.146687499999999
+      }
+    ],
+    "lispect_updated": [
+      {
+        "search_ms": 1.18025,
+        "count_ms": 0.15,
+        "count_default_gc_ms": 0.14771875
+      },
+      {
+        "search_ms": 1.1705,
+        "count_ms": 0.1495,
+        "count_default_gc_ms": 0.14734375
+      },
+      {
+        "search_ms": 1.15825,
+        "count_ms": 0.14875000000000002,
+        "count_default_gc_ms": 0.14665625000000002
+      },
+      {
+        "search_ms": 1.1635,
+        "count_ms": 0.1535,
+        "count_default_gc_ms": 0.14575
+      },
+      {
+        "search_ms": 1.18125,
+        "count_ms": 0.14925,
+        "count_default_gc_ms": 0.14671875
+      },
+      {
+        "search_ms": 1.166,
+        "count_ms": 0.14925,
+        "count_default_gc_ms": 0.14646875
+      },
+      {
+        "search_ms": 1.1635,
+        "count_ms": 0.14925,
+        "count_default_gc_ms": 0.147
+      },
+      {
+        "search_ms": 1.1595,
+        "count_ms": 0.14975,
+        "count_default_gc_ms": 0.147125
+      },
+      {
+        "search_ms": 1.17275,
+        "count_ms": 0.149,
+        "count_default_gc_ms": 0.1464375
+      },
+      {
+        "search_ms": 1.171,
+        "count_ms": 0.1485,
+        "count_default_gc_ms": 0.146
+      },
+      {
+        "search_ms": 1.1720000000000002,
+        "count_ms": 0.1505,
+        "count_default_gc_ms": 0.1473125
+      },
+      {
+        "search_ms": 1.17775,
+        "count_ms": 0.14925,
+        "count_default_gc_ms": 0.14609375000000002
+      },
+      {
+        "search_ms": 1.16025,
+        "count_ms": 0.15,
+        "count_default_gc_ms": 0.14696874999999998
+      },
+      {
+        "search_ms": 1.18025,
+        "count_ms": 0.14875000000000002,
+        "count_default_gc_ms": 0.14596874999999998
+      },
+      {
+        "search_ms": 1.1685,
+        "count_ms": 0.14925,
+        "count_default_gc_ms": 0.14725
+      }
+    ]
+  }
+}

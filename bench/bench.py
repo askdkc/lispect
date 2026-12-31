@@ -4,6 +4,8 @@ Run make bootstrap, then python3 bench/bench.py. The native binary and
 SBCL FASL are built before timing. Each sample includes launching a fresh
 process through successful exit and collecting the printed checksum. A zero-trip
 control shows the scale of startup costs without subtracting them.
+
+Example: python3 bench/bench.py --compare-c --iterations 1000000 10000003
 """
 
 import argparse
@@ -20,6 +22,27 @@ HERE = Path(__file__).resolve().parent
 LISPECT = HERE.parent / "target" / "selfhost" / "lispect"
 SOURCE = HERE / "mix.lisp"
 NATIVE = "Lispect native"
+
+
+def c_baselines(directory):
+    source = HERE / "native" / "mix.c"
+    flags = ["clang", "-std=c11", "-O3", "-march=native"]
+    scalar = ["-fno-vectorize", "-fno-slp-vectorize"]
+    variants = [
+        ("C -O3", "mix-opt", []),
+        ("C -O3 no vector", "mix-scalar", scalar),
+    ]
+    if platform.machine().lower() in ("arm64", "aarch64"):
+        variants.append(("C -O3 manual NEON", "mix-neon", scalar + ["-DMIX_NEON"]))
+    else:
+        print("Skipped manual NEON, requires ARM64.")
+    commands = {}
+    for name, filename, extra in variants:
+        binary = directory / filename
+        print(f"{name}: {' '.join(flags + extra)}")
+        subprocess.run(flags + extra + [source, "-o", binary], check=True)
+        commands[name] = [binary]
+    return commands
 
 
 def sbcl_command(sbcl, directory):
@@ -72,7 +95,8 @@ def measure(commands, n, runs, expected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--iterations", type=int, default=10_000_000)
+    parser.add_argument("--iterations", type=int, nargs="+", default=[10_000_000],
+                        help="one or more main loop sizes (default: 10000000)")
     parser.add_argument("--script-iterations", type=int, default=250_000,
                         help="separate script vs native comparison, 0 disables")
     parser.add_argument("--runs", type=int, default=5)
@@ -80,9 +104,10 @@ def main():
                         help="worker limit for a second, parallel native build")
     parser.add_argument("--compiler", type=Path, default=LISPECT)
     parser.add_argument("--compare-c", action="store_true",
-                        help="also measure a single-threaded Lispect build via Clang")
+                        help="include Lispect --c, optimized C, C without auto-vectorization "
+                             "and manual NEON (ARM64)")
     args = parser.parse_args()
-    if not 0 < args.iterations < 2**29 or not 0 <= args.script_iterations < 2**29:
+    if not all(0 < n < 2**29 for n in args.iterations) or not 0 <= args.script_iterations < 2**29:
         parser.error("iterations must be in 1..536870911 or 0 to skip scripts")
     if args.runs < 1:
         parser.error("runs must be positive")
@@ -108,6 +133,7 @@ def main():
             via_c = directory / "mix-c"
             subprocess.run([compiler, "build", "--verified", "--c", SOURCE, "-o", via_c], check=True)
             builds["Lispect --c"] = [via_c]
+            builds.update(c_baselines(directory))
         commands = {**builds, platform.python_implementation(): python}
         sbcl = shutil.which("sbcl")
         if sbcl:
@@ -115,8 +141,9 @@ def main():
             commands["SBCL typed FASL"] = sbcl_command(sbcl, directory)
         else:
             print("Skipped SBCL, executable unavailable.")
-        expected, _ = sample(python, args.iterations)
-        measure(commands, args.iterations, args.runs, expected)
+        for n in args.iterations:
+            expected, _ = sample(python, n)
+            measure(commands, n, args.runs, expected)
         if args.script_iterations:
             expected, _ = sample(python, args.script_iterations)
             scripts = {**builds, "Lispect script": [compiler, "run", SOURCE]}

@@ -885,7 +885,7 @@ EMACS_INT dp_win_error (EMACS_INT mode, Lisp_Object x)
     (dp_ct_type item item) (dp_ct_parent item item) (dp_ct_attach item item item)
     (dp_ct_cycle never) (dp_ct_access item item i64 item i64)
     (dp_ct_corrupt never) (dp_ct_unicode item) (dp_ct_root item item i64) (dp_ct_write item item i64 item)
-    (dp_sub_info i64 item) (dp_sub_get item item i64)
+    (dp_sub_info i64 item) (dp_sub_get item item i64) (dp_ascii_get item item i64)
     (dp_sub_new item i64 i64 item i64) (dp_sub_write item item i64 item i64)
     (dp_ct_bad_range never) (dp_ct_bad_query never)
     (dp_cs_lookup i64 item) (dp_cs_min i64 i64) (dp_cs_max i64 i64)
@@ -3927,7 +3927,9 @@ static_assert (offsetof (struct buffer, zv) == 800);
 static_assert (offsetof (struct buffer, zv_byte) == 808);
 static_assert (offsetof (struct buffer, base_buffer) == 816);
 static_assert (offsetof (struct buffer, auto_save_modified) == 912);
+static_assert (offsetof (struct buffer_text, beg) == 0);
 static_assert (offsetof (struct buffer_text, gpt) == 8);
+static_assert (offsetof (struct buffer_text, gpt_byte) == 24);
 static_assert (offsetof (struct buffer_text, z) == 16);
 static_assert (offsetof (struct buffer_text, z_byte) == 32);
 static_assert (offsetof (struct buffer_text, gap_size) == 40);
@@ -4578,7 +4580,97 @@ ret void
 %stored = call i64 @ml_lp_dp_char_table_set_range(i64 %table, i64 %a, i64 %b, i64 %value)
 ret void
 }"))
-      (when (or (= (get d 1) "lp_dp_char_table_ref") (= (get d 1) "lp_dp_uniprop_table_uncompress"))
+      ; Fuse the ASCII, no-range arm of lp_dp_ct_find at the ABI boundary.
+      ; Check the root once. Inline dp_base and the leaf shape/origin checks,
+      ; and defer inheritance, invalid leaves and non-ASCII to the full walk.
+      (when (= (get d 1) "lp_dp_char_table_ref")
+        (print "define i64 @char_table_ref(i64 %table, i32 %c) {
+%index = sext i32 %c to i64
+%ascii = icmp ult i64 %index, 128
+%tabletag = and i64 %table, 7
+%istable = icmp eq i64 %tabletag, 5
+%present = icmp ugt i64 %table, 7
+%tagged = and i1 %istable, %present
+%canread = and i1 %ascii, %tagged
+br i1 %canread, label %root, label %slow
+root:
+%address = sub i64 %table, 5
+%base = inttoptr i64 %address to ptr
+%header = load i64, ptr %base, align 8
+%kind = and i64 %header, 4611686019484352512
+%typed = icmp eq i64 %kind, 4611686018964258816
+%size = and i64 %header, 4095
+%large = icmp uge i64 %size, 68
+%valid = and i1 %typed, %large
+br i1 %valid, label %cache, label %slow
+cache:
+%slot = getelementptr i64, ptr %base, i64 4
+%entry = load i64, ptr %slot, align 8
+%tag = and i64 %entry, 7
+%vector = icmp eq i64 %tag, 5
+br i1 %vector, label %shape, label %uniform
+shape:
+%real = icmp ugt i64 %entry, 7
+br i1 %real, label %subtable, label %slow
+subtable:
+%raw = sub i64 %entry, 5
+%sub = inttoptr i64 %raw to ptr
+%h = load i64, ptr %sub, align 8
+%k = and i64 %h, 4611686019484352512
+%leaf = icmp eq i64 %k, 4611686018981036032
+br i1 %leaf, label %lookup, label %uniform
+lookup:
+%length = and i64 %h, 4095
+%wide = icmp eq i64 %length, 129
+br i1 %wide, label %origin, label %slow
+origin:
+%info = getelementptr i64, ptr %sub, i64 1
+%depth = load i64, ptr %info, align 8
+%zero = icmp eq i64 %depth, 3
+br i1 %zero, label %access, label %slow
+access:
+%offset = add i64 %index, 2
+%cell = getelementptr i64, ptr %sub, i64 %offset
+%value = load i64, ptr %cell, align 8
+%bits = and i64 %value, 7
+%complex = icmp eq i64 %bits, 5
+%missing = icmp eq i64 %value, 0
+br i1 %complex, label %vectorleaf, label %scalar
+vectorleaf:
+%live = icmp ugt i64 %value, 7
+br i1 %live, label %classify, label %slow
+classify:
+%untagged = sub i64 %value, 5
+%object = inttoptr i64 %untagged to ptr
+%objectHeader = load i64, ptr %object, align 8
+%typecode = and i64 %objectHeader, 4611686019484352512
+%nested = icmp eq i64 %typecode, 4611686018981036032
+br i1 %nested, label %slow, label %found
+scalar:
+br i1 %missing, label %default, label %found
+found:
+ret i64 %value
+uniform:
+%empty = icmp eq i64 %entry, 0
+br i1 %empty, label %default, label %constant
+constant:
+ret i64 %entry
+default:
+%defslot = getelementptr i64, ptr %base, i64 1
+%def = load i64, ptr %defslot, align 8
+%parentSlot = getelementptr i64, ptr %base, i64 2
+%parent = load i64, ptr %parentSlot, align 8
+%inherit = icmp ne i64 %parent, 0
+%unset = icmp eq i64 %def, 0
+%walk = and i1 %unset, %inherit
+br i1 %walk, label %slow, label %resolved
+resolved:
+ret i64 %def
+slow:
+%fallback = call i64 @ml_lp_dp_char_table_ref(i64 %table, i64 %index)
+ret i64 %fallback
+}"))
+      (when (= (get d 1) "lp_dp_uniprop_table_uncompress")
         (let ((name (get d 1)))
           (print (cat4 "define i64 @" (slice name 6 (bytes name))
                     "(i64 %table, i32 %c) {\n%index = sext i32 %c to i64\n%value = call i64 @ml_"

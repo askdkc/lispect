@@ -10,6 +10,157 @@ Run this in the extracted macOS folder.
 
 Open a new terminal to use `lispect`.
 
+## Compile a PHP script (experimental)
+
+Install PHP 8 CLI with the tokenizer extension and Python 3. In a source
+checkout, use `tools/lispect` or put `target/arm64` on your PATH after
+running `make arm64`.
+
+```sh
+cat > hello.php <<'EOF'
+<?php
+$name = $argv[1] ?? 'world';
+echo "Hello, {$name}!", PHP_EOL;
+EOF
+lispect compile hello.php -o hello
+./hello
+./hello Lispect
+```
+
+The two runs print `Hello, world!` and `Hello, Lispect!`. PHP tokenizes and
+syntax-checks the script without running it. Lispect compiles the translated
+expressions into an ARM64 executable that runs without PHP or Python.
+
+The frontend accepts straight-line scripts with `echo`, `print`, `<?=`,
+inline HTML, variable assignments, string interpolation, concatenation,
+`strlen`, and integer addition, subtraction and multiplication. Use UTF-8
+strings without NUL bytes and keep integer results within signed 64-bit
+range. PHP's conversion to floating point on overflow is unsupported.
+Use `$argc` and positive constant indices into `$argv`. Supply each argument
+or provide a string fallback with `??` to avoid a runtime error.
+
+Functions, loops, includes, and general arrays are unsupported. A failed
+build preserves the previous executable. Run `make test-php` to compare
+the native output with PHP CLI.
+
+## Compile a Go file (experimental)
+
+Use a single `package main` file with a `main` function. Install Go on your
+PATH. From a checkout, use `tools/lispect` or put `target/arm64` on your
+PATH after running `make arm64`.
+
+```sh
+cat > hello.go <<'EOF'
+package main
+
+import "fmt"
+
+func main() {
+    fmt.Println("Hello, world!")
+}
+EOF
+lispect compile hello.go -o hello
+./hello
+```
+
+Go runs the frontend, which parses and type-checks your file with the Go
+standard library. Lispect compiles the translated functions into a native
+ARM64 executable. The executable runs without the Go toolchain.
+
+The frontend supports straight-line functions, constants, initialized
+locals, and expressions over strings, booleans, `int` and `int64`. Output
+supports `fmt.Print`, `fmt.Println`, and constant `fmt.Printf` formats with
+`%s`, `%d`, `%t`, `%v` and `%%`. The built-ins `print` and `println` write to
+stderr. Read arguments with `os.Args[1]` and other positive constant
+indices, or use `len(os.Args)` for the count including the executable.
+
+Loops, reassignment, goroutines, other imports and multi-file packages
+are unsupported. A failed build leaves an existing executable intact.
+Run `make test-go` to compare sample programs against Go's compiler.
+
+## Compile native IR directly
+
+Use `tools/lispect compile examples/arm64.lir -o target/scale-test` to try the
+[shared IR and direct ARM64 backend](native-ir.md). The same path accepts
+LLVM text files and can be selected with `--arm64` for scalar Apple source files.
+
+## Compile C and C++ through native IR
+
+On Apple silicon, install Xcode Command Line Tools, Python 3 and Z3. In
+a source checkout try the [C](../examples/native-c.c) and
+[C++](../examples/native-cpp.cpp) programs.
+
+```sh
+make test-c-family
+tools/lispect compile examples/native-c.c --no-clang -o target/native-c
+target/native-c a b
+tools/lispect compile examples/native-cpp.cpp --arm64 -o target/native-cpp
+target/native-cpp a b
+tools/lispect compile examples/native-cpp.cpp --emit-ir -o target/square.lir
+tools/lispect compile target/square.lir -c -o target/square.o
+clang++ target/square.o -o target/square
+```
+
+The programs print `argc=3 sum=3` and `square=9`. The C example uses
+[Lispect's own source frontend and linker](native-ir.md#direct-source-frontend).
+The C++ example uses standard library headers and requires Clang compatibility.
+For a C++ example that compiles with `--no-clang`, use
+[native-scalar.cpp](../examples/native-scalar.cpp). The compatibility
+driver receives LLVM IR and checks the reconstructed instructions before
+adding guards. Both drivers emit the Darwin object in Lispect.
+
+The defaults are C17 for `.c` and C++17 for `.cpp`, `.cc`, `.C`, `.cxx`
+and `.c++`. Use `-std=c++20` to select another standard and repeat `-I`
+and `-D` for include paths and macro definitions. Compile one translation
+unit at a time. All three C-family frontends use the checked Darwin
+emitter shared with Emacs, including supported globals, indirect calls and
+dynamic bounds guards. The emitter writes default-priority initializer
+pointers to Mach-O `__mod_init_func`. Custom priorities, associated
+initializers and thread-local storage still stop the build. There is
+no automatic fallback to Clang object generation.
+
+Use `--no-clang-opt` to feed the direct compiler IR from Clang with
+LLVM optimization passes disabled. This keeps Clang's parser, type
+checker and platform ABI. The [native IR guide](native-ir.md) describes
+how to inspect Lispect's own optimizations.
+
+[Single-file measurements](../bench/native/c-family-arm64.json) record the
+source, object code size and elapsed times. Each of three multiply-add
+functions lowered to one MADD and one RET for C, Objective-C and C++.
+The comparison used an already built checkout. A read-only distribution
+still compiles the helper in private storage on each invocation.
+
+## Compile an Objective-C or Swift file (experimental)
+
+Install Xcode Command Line Tools, Python 3 and Z3 on Apple silicon. Building
+the importer verifies its built-in i64 rewrite with Z3. From a source
+checkout, use `tools/lispect` in place of `lispect` to build the importer on demand.
+
+```sh
+printf '%s\n' '#import <Foundation/Foundation.h>' \
+  'int main(void) { @autoreleasepool { puts([@"hello" uppercaseString].UTF8String); } return 0; }' > hello.m
+lispect compile hello.m -o hello
+./hello
+lispect compile hello.m -c -o hello.o
+
+printf '%s\n' 'import AppKit' 'print(NSStringFromClass(NSWindow.self))' > window.swift
+lispect compile window.swift -framework AppKit -o window
+./window
+```
+
+Objective-C uses ARC and links Foundation by default. Repeat `-framework NAME`
+to link other frameworks. For either language, use `-c` without link flags to
+emit an ARM64 Mach-O object. Swift input uses executable mode with top-level code.
+
+Clang or Swift emits optimized LLVM IR. Lispect imports the function bodies
+as typed native blocks, checks them and compares regenerated IR with the input.
+Objective-C uses Lispect ARM64 generation, including supported ARC runtime
+calls and attached return-value handshakes. Swift uses Clang for object
+generation by default. The original language driver links the result.
+Unsupported instructions stop the build and leave previous output intact.
+These checks do not prove ARC ownership or program equivalence. Only single
+source files are supported. Run `make test-apple` to exercise both frontends.
+
 ## Build Emacs
 
 Use the standalone Apple silicon package with GNU Emacs 31.1.90. From the top of a trusted source checkout, run

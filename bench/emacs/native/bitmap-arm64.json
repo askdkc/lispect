@@ -1,0 +1,662 @@
+{
+  "cache_trials": [
+    {
+      "stage": "base5",
+      "text_bytes": 5597528,
+      "median_ms": {
+        "search_ms": 1.216,
+        "count_ms": 19.397000000000002
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.2754999999999999,
+          "count_ms": 19.397000000000002
+        },
+        {
+          "search_ms": 1.1815,
+          "count_ms": 19.438750000000002
+        },
+        {
+          "search_ms": 1.22875,
+          "count_ms": 19.45225
+        },
+        {
+          "search_ms": 1.216,
+          "count_ms": 19.67725
+        },
+        {
+          "search_ms": 1.19675,
+          "count_ms": 19.55475
+        },
+        {
+          "search_ms": 1.2355,
+          "count_ms": 19.30875
+        },
+        {
+          "search_ms": 1.1935,
+          "count_ms": 19.2605
+        },
+        {
+          "search_ms": 1.2045000000000001,
+          "count_ms": 19.2865
+        },
+        {
+          "search_ms": 1.22675,
+          "count_ms": 19.3875
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 19.877005282634965,
+        "search": 1.2505169558157647
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_dp_base": 585,
+          "_char_table_ref": 564,
+          "_scan_words": 497,
+          "_ml_lp_dp_kind": 281,
+          "_ml_lp_dp_ct_find": 246,
+          "_word_boundary_p": 121
+        },
+        "search": {
+          "_ascii_bitmap_search": 1104,
+          "_search_buffer": 454,
+          "_rpl_re_search_2": 342,
+          "_buf_bytepos_to_charpos": 159,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 112,
+          "_rpl_acl_entries": 34
+        }
+      }
+    },
+    {
+      "stage": "round1",
+      "text_bytes": 5597624,
+      "median_ms": {
+        "search_ms": 1.22,
+        "count_ms": 17.6975
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.2642499999999999,
+          "count_ms": 17.697999999999997
+        },
+        {
+          "search_ms": 1.2215,
+          "count_ms": 17.6975
+        },
+        {
+          "search_ms": 1.2114999999999998,
+          "count_ms": 17.81775
+        },
+        {
+          "search_ms": 1.20625,
+          "count_ms": 17.360500000000002
+        },
+        {
+          "search_ms": 1.199,
+          "count_ms": 17.45675
+        },
+        {
+          "search_ms": 1.22,
+          "count_ms": 17.44575
+        },
+        {
+          "search_ms": 1.18775,
+          "count_ms": 17.39
+        },
+        {
+          "search_ms": 1.237,
+          "count_ms": 17.92425
+        },
+        {
+          "search_ms": 1.23825,
+          "count_ms": 17.812749999999998
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 17.93350378672282,
+        "search": 1.2422654754092142
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 608,
+          "_dp_base": 518,
+          "_scan_words": 515,
+          "_ml_lp_dp_ct_find": 290,
+          "_ml_lp_dp_kind": 239,
+          "_word_boundary_p": 156
+        },
+        "search": {
+          "_ascii_bitmap_search": 1104,
+          "_search_buffer": 511,
+          "_rpl_re_search_2": 320,
+          "_buf_bytepos_to_charpos": 155,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 122,
+          "_dp_base": 26
+        }
+      }
+    },
+    {
+      "stage": "round2",
+      "text_bytes": 5597680,
+      "median_ms": {
+        "search_ms": 1.18475,
+        "count_ms": 8.33725
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.23675,
+          "count_ms": 8.387749999999999
+        },
+        {
+          "search_ms": 1.17975,
+          "count_ms": 8.30675
+        },
+        {
+          "search_ms": 1.193,
+          "count_ms": 8.33725
+        },
+        {
+          "search_ms": 1.18275,
+          "count_ms": 8.326500000000001
+        },
+        {
+          "search_ms": 1.176,
+          "count_ms": 8.41775
+        },
+        {
+          "search_ms": 1.18475,
+          "count_ms": 8.3885
+        },
+        {
+          "search_ms": 1.18125,
+          "count_ms": 8.331750000000001
+        },
+        {
+          "search_ms": 1.19425,
+          "count_ms": 8.616499999999998
+        },
+        {
+          "search_ms": 1.1855,
+          "count_ms": 8.253
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 8.762861706331647,
+        "search": 1.235529733300038
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1228,
+          "_scan_words": 743,
+          "_word_boundary_p": 250,
+          "___lispect_span": 79,
+          "_Ffboundp": 20,
+          "_Ffuncall": 2
+        },
+        "search": {
+          "_ascii_bitmap_search": 1021,
+          "_search_buffer": 446,
+          "_rpl_re_search_2": 277,
+          "_buf_bytepos_to_charpos": 132,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 115,
+          "_rpl_acl_entries": 26
+        }
+      }
+    },
+    {
+      "stage": "round3",
+      "text_bytes": 5577184,
+      "median_ms": {
+        "search_ms": 1.1852500000000001,
+        "count_ms": 8.24875
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.1852500000000001,
+          "count_ms": 8.096
+        },
+        {
+          "search_ms": 1.2145000000000001,
+          "count_ms": 8.24875
+        },
+        {
+          "search_ms": 1.1755,
+          "count_ms": 8.18725
+        },
+        {
+          "search_ms": 1.16175,
+          "count_ms": 8.137
+        },
+        {
+          "search_ms": 1.19675,
+          "count_ms": 8.39975
+        },
+        {
+          "search_ms": 1.194,
+          "count_ms": 8.28425
+        },
+        {
+          "search_ms": 1.1785,
+          "count_ms": 8.09
+        },
+        {
+          "search_ms": 1.19425,
+          "count_ms": 8.298
+        },
+        {
+          "search_ms": 1.1837499999999999,
+          "count_ms": 8.28125
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 8.516647792098546,
+        "search": 1.2442338521833771
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1188,
+          "_scan_words": 795,
+          "_word_boundary_p": 227,
+          "___lispect_span": 86,
+          "_Ffboundp": 20,
+          "_funcall_subr": 4
+        },
+        "search": {
+          "_ascii_bitmap_search": 961,
+          "_search_buffer": 480,
+          "_rpl_re_search_2": 297,
+          "_buf_bytepos_to_charpos": 146,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 132,
+          "_rpl_acl_entries": 18
+        }
+      }
+    },
+    {
+      "stage": "round4",
+      "text_bytes": 5550836,
+      "median_ms": {
+        "search_ms": 1.2069999999999999,
+        "count_ms": 8.729000000000001
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.2069999999999999,
+          "count_ms": 8.5145
+        },
+        {
+          "search_ms": 1.19075,
+          "count_ms": 8.876
+        },
+        {
+          "search_ms": 1.21225,
+          "count_ms": 8.839500000000001
+        },
+        {
+          "search_ms": 1.17675,
+          "count_ms": 8.60125
+        },
+        {
+          "search_ms": 1.23525,
+          "count_ms": 9.124749999999999
+        },
+        {
+          "search_ms": 1.21225,
+          "count_ms": 8.73375
+        },
+        {
+          "search_ms": 1.19275,
+          "count_ms": 8.558
+        },
+        {
+          "search_ms": 1.1775,
+          "count_ms": 8.62225
+        },
+        {
+          "search_ms": 1.21025,
+          "count_ms": 8.729000000000001
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 8.542646491338335,
+        "search": 1.2302237053484883
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1143,
+          "_scan_words": 804,
+          "_word_boundary_p": 248,
+          "___lispect_span": 87,
+          "_Ffboundp": 23,
+          "_Ffuncall": 3
+        },
+        "search": {
+          "_ascii_bitmap_search": 1011,
+          "_search_buffer": 475,
+          "_rpl_re_search_2": 307,
+          "_buf_bytepos_to_charpos": 129,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 118,
+          "_dp_base": 23
+        }
+      }
+    },
+    {
+      "stage": "round5",
+      "text_bytes": 5465892,
+      "median_ms": {
+        "search_ms": 1.1935,
+        "count_ms": 8.6675
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.1935,
+          "count_ms": 8.7225
+        },
+        {
+          "search_ms": 1.203,
+          "count_ms": 8.871
+        },
+        {
+          "search_ms": 1.2015,
+          "count_ms": 9.016
+        },
+        {
+          "search_ms": 1.19075,
+          "count_ms": 8.6675
+        },
+        {
+          "search_ms": 1.21525,
+          "count_ms": 8.83725
+        },
+        {
+          "search_ms": 1.2045000000000001,
+          "count_ms": 8.65225
+        },
+        {
+          "search_ms": 1.18925,
+          "count_ms": 8.4735
+        },
+        {
+          "search_ms": 1.1932500000000001,
+          "count_ms": 8.632249999999999
+        },
+        {
+          "search_ms": 1.191,
+          "count_ms": 8.538250000000001
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 8.89111353346139,
+        "search": 1.2246294961160298
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1177,
+          "_scan_words": 792,
+          "_word_boundary_p": 257,
+          "___lispect_span": 67,
+          "_Ffboundp": 20,
+          "_pdumper_find_object_type_impl": 2
+        },
+        "search": {
+          "_ascii_bitmap_search": 1009,
+          "_search_buffer": 462,
+          "_rpl_re_search_2": 273,
+          "_buf_bytepos_to_charpos": 144,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 137,
+          "_dp_base": 27
+        }
+      }
+    },
+    {
+      "stage": "round6",
+      "text_bytes": 5400256,
+      "median_ms": {
+        "search_ms": 1.3845,
+        "count_ms": 10.31925
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.36375,
+          "count_ms": 11.60275
+        },
+        {
+          "search_ms": 1.5510000000000002,
+          "count_ms": 11.308
+        },
+        {
+          "search_ms": 1.414,
+          "count_ms": 10.31925
+        },
+        {
+          "search_ms": 1.482,
+          "count_ms": 10.267
+        },
+        {
+          "search_ms": 1.531,
+          "count_ms": 10.09725
+        },
+        {
+          "search_ms": 1.3845,
+          "count_ms": 10.385250000000001
+        },
+        {
+          "search_ms": 1.297,
+          "count_ms": 10.20875
+        },
+        {
+          "search_ms": 1.36325,
+          "count_ms": 11.19175
+        },
+        {
+          "search_ms": 1.3575,
+          "count_ms": 10.0295
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 9.38516348795174,
+        "search": 1.265363364964592
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1212,
+          "_scan_words": 788,
+          "_word_boundary_p": 241,
+          "___lispect_span": 90,
+          "_Ffboundp": 18,
+          "_funcall_general": 2
+        },
+        "search": {
+          "_ascii_bitmap_search": 986,
+          "_search_buffer": 473,
+          "_rpl_re_search_2": 304,
+          "_buf_bytepos_to_charpos": 132,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 111,
+          "_dp_base": 26
+        }
+      }
+    },
+    {
+      "stage": "round7",
+      "text_bytes": 5348248,
+      "median_ms": {
+        "search_ms": 1.24475,
+        "count_ms": 9.26225
+      },
+      "rounds_ms": [
+        {
+          "search_ms": 1.2585000000000002,
+          "count_ms": 9.235
+        },
+        {
+          "search_ms": 1.277,
+          "count_ms": 9.273750000000001
+        },
+        {
+          "search_ms": 1.232,
+          "count_ms": 9.25925
+        },
+        {
+          "search_ms": 1.21875,
+          "count_ms": 9.459999999999999
+        },
+        {
+          "search_ms": 1.244,
+          "count_ms": 9.26225
+        },
+        {
+          "search_ms": 1.25025,
+          "count_ms": 9.5295
+        },
+        {
+          "search_ms": 1.2237500000000001,
+          "count_ms": 9.27075
+        },
+        {
+          "search_ms": 1.24475,
+          "count_ms": 9.203249999999999
+        },
+        {
+          "search_ms": 1.2842500000000001,
+          "count_ms": 9.12575
+        }
+      ],
+      "sampled_mean_ms": {
+        "count": 9.609051048755646,
+        "search": 1.307616301965989
+      },
+      "estimated_self_samples": {
+        "count": {
+          "_char_table_ref": 1150,
+          "_scan_words": 767,
+          "_word_boundary_p": 296,
+          "___lispect_span": 88,
+          "_Ffboundp": 18,
+          "_pdumper_find_object_type_impl": 3
+        },
+        "search": {
+          "_ascii_bitmap_search": 976,
+          "_search_buffer": 450,
+          "_rpl_re_search_2": 299,
+          "_buf_bytepos_to_charpos": 153,
+          "_RE_SETUP_SYNTAX_TABLE_FOR_OBJECT": 118,
+          "_dp_base": 21
+        }
+      }
+    }
+  ],
+  "signed": {
+    "binary_bytes": 6347776,
+    "median_ms": {
+      "search_ms": 1.266,
+      "count_ms": 9.2805
+    },
+    "samples": [
+      {
+        "search_ms": 1.219,
+        "count_ms": 9.004
+      },
+      {
+        "search_ms": 1.17125,
+        "count_ms": 9.04725
+      },
+      {
+        "search_ms": 1.2192500000000002,
+        "count_ms": 8.781749999999999
+      },
+      {
+        "search_ms": 1.2472500000000002,
+        "count_ms": 9.032250000000001
+      },
+      {
+        "search_ms": 1.2080000000000002,
+        "count_ms": 8.82
+      },
+      {
+        "search_ms": 1.48475,
+        "count_ms": 9.57125
+      },
+      {
+        "search_ms": 1.54525,
+        "count_ms": 9.73775
+      },
+      {
+        "search_ms": 1.2695,
+        "count_ms": 9.129750000000001
+      },
+      {
+        "search_ms": 1.2625,
+        "count_ms": 9.43125
+      },
+      {
+        "search_ms": 1.2979999999999998,
+        "count_ms": 10.19975
+      },
+      {
+        "search_ms": 1.2942500000000001,
+        "count_ms": 9.44325
+      },
+      {
+        "search_ms": 1.2914999999999999,
+        "count_ms": 9.47175
+      }
+    ]
+  },
+  "repeat": {
+    "binary_bytes": 6347776,
+    "median_ms": {
+      "search_ms": 1.236875,
+      "count_ms": 9.139375000000001
+    },
+    "samples": [
+      {
+        "search_ms": 1.23325,
+        "count_ms": 9.00425
+      },
+      {
+        "search_ms": 1.2605,
+        "count_ms": 9.2045
+      },
+      {
+        "search_ms": 1.21325,
+        "count_ms": 9.022250000000001
+      },
+      {
+        "search_ms": 1.2405000000000002,
+        "count_ms": 9.14775
+      },
+      {
+        "search_ms": 1.19075,
+        "count_ms": 9.074499999999999
+      },
+      {
+        "search_ms": 1.1945000000000001,
+        "count_ms": 9.131
+      },
+      {
+        "search_ms": 1.2914999999999999,
+        "count_ms": 9.0455
+      },
+      {
+        "search_ms": 1.27825,
+        "count_ms": 9.464500000000001
+      },
+      {
+        "search_ms": 1.295,
+        "count_ms": 9.604
+      },
+      {
+        "search_ms": 1.21325,
+        "count_ms": 9.046999999999999
+      },
+      {
+        "search_ms": 1.2507499999999998,
+        "count_ms": 9.41225
+      },
+      {
+        "search_ms": 1.22475,
+        "count_ms": 9.1595
+      }
+    ]
+  }
+}

@@ -28,85 +28,14 @@ def objects(directory):
 # A job lowers exactly one Lispect input set to IR or assembly. All groups
 # cross the same barrier before clang or the assembler can create objects.
 Job = namedtuple("Job", "obj output sources lower command links", defaults=(None,))
-IMPORT = Path(__file__).with_name("emacs-unit.py")
-verify_guards = runpy.run_path(str(IMPORT))["without_spans"]
-
-
-# The importer emits global declarations before the first function.
-# Index just their prefixes. Lispect checks the element types and computes
-# the number of elements, including Clang's packed zero-filled tails.
-ARRAY = re.compile(rb'^\(global "(@[-.$\w]+)" (constant|mutable) "([\[<][^"\n]*)" "([^"]*)" ')
-INCOMPLETE = {b"[0 x i8]", b"[0 x ptr]"}
-
-
-def array_declarations(stream):
-    exports, needs = [], []
-    for line in stream:
-        if line.startswith(b"(native "):
-            break
-        m = ARRAY.match(line)
-        if not m:
-            continue
-        name, kind, ty, attrs = m.groups()
-        flags = attrs.split()
-        if b"external" in flags and ty in INCOMPLETE:
-            needs.append(name)
-        elif not flags or set(flags) <= {b"local_unnamed_addr", b"unnamed_addr"}:
-            exports.append((name, kind, ty))
-    return exports, needs
-
-
-def array_links(paths):
-    declarations = {}
-    for path in paths:
-        if not path.is_file():
-            continue  # The read-only planner reports missing inputs separately.
-        with path.open("rb") as stream:
-            declarations[path] = array_declarations(stream)
-    return resolve_arrays(declarations)
-
-
-def resolve_arrays(declarations):
-    exports = {}
-    for path, (provided, _) in declarations.items():
-        for name, kind, ty in provided:
-            exports.setdefault(name, []).append((path, kind, ty))
-    links = {}
-    for path, (_, names) in declarations.items():
-        for name in names:
-            providers = exports.get(name, ())
-            if len(providers) > 1:
-                raise ValueError(f"Ambiguous array provider for {name!r}")
-            if providers:
-                links.setdefault(path, {})[name] = providers[0]
-    return links
-
-
-def bind_arrays(data, links):
-    # Globals precede native definitions. Splice only incomplete declarations
-    # and copy the remaining function bodies in one step.
-    pending = dict(links)
-    parts = []
-    start = 0
-    stream = BytesIO(data)
-    for line in stream:
-        if line.startswith(b"(native "):
-            break
-        decl = ARRAY.match(line)
-        if not decl or decl[1] not in pending:
-            continue
-        if decl[3] not in INCOMPLETE or b"external" not in decl[4].split() or not line.endswith((b")", b")\n")):
-            raise ValueError("Array import changed during compilation")
-        _, kind, ty = pending.pop(decl[1])
-        end = stream.tell() - 1 - int(line.endswith(b"\n"))
-        parts.extend((memoryview(data)[start:end], b' (provided-array ' + kind + b' "' + ty + b'")'))
-        start = end
-        if not pending:
-            break
-    if pending:
-        raise ValueError("Array import changed during compilation")
-    parts.append(memoryview(data)[start:])
-    return b"".join(parts)
+IMPORT = Path(__file__).with_name("native-unit.py")
+NATIVE = runpy.run_path(str(IMPORT))
+verify_guards = NATIVE["without_spans"]
+array_declarations = NATIVE["array_declarations"]
+array_links = NATIVE["array_links"]
+resolve_arrays = NATIVE["resolve_arrays"]
+bind_arrays = NATIVE["bind_arrays"]
+lower_unit = NATIVE["lower_unit"]
 
 
 def unit_sources(source, names, closure_dispatch=None):
@@ -119,20 +48,6 @@ def unit_sources(source, names, closure_dispatch=None):
         yield name, [path, *edge, *providers], edge, links
 
 
-def lower_unit(compiler, paths, edge, links):
-    if not links:
-        return subprocess.check_output([compiler, *paths], stderr=subprocess.PIPE)
-    data = paths[0].read_bytes()
-    declarations = {paths[0]: array_declarations(BytesIO(data))}
-    for provider in {entry[0] for entry in links.values()}:
-        with provider.open("rb") as stream:
-            declarations[provider] = array_declarations(stream)
-    if resolve_arrays(declarations).get(paths[0]) != links:
-        raise ValueError("Array provider changed during compilation")
-    data = bind_arrays(data, links)
-    return subprocess.check_output([compiler, "-", *edge], input=data, stderr=subprocess.PIPE)
-
-
 def unit_jobs(compiler, source, dest, closure_dispatch=None):
     names = objects(source)
     dest.mkdir(parents=True, exist_ok=True)
@@ -141,7 +56,7 @@ def unit_jobs(compiler, source, dest, closure_dispatch=None):
         flags = ["-O3" if name == "alloc.o" else "-O2"]
         if name in ("alloc.o", "pdumper.o"):
             flags.append("-flto=thin")
-        cmd = ["clang", *flags, "-Xclang", "-llvm-verify-each", "-x", "ir", "-c"]
+        cmd = NATIVE["llvm_object_command"](flags)
         yield Job(dest / name, dest / Path(name).with_suffix(".native.ll"), inputs,
                   lambda paths=inputs, e=edge, refs=links: lower_unit(compiler, paths, e, refs),
                   cmd, links if source.name == "core" else None)

@@ -1,0 +1,137 @@
+{
+  "target/Lispect-Emacs.app": {
+    "binary_bytes": 3970400,
+    "median_ms": {
+      "search_ms": 1.6147500000000001,
+      "count_ms": 14.266
+    },
+    "samples": [
+      {
+        "search_ms": 1.62575,
+        "count_ms": 14.266
+      },
+      {
+        "search_ms": 1.6127500000000001,
+        "count_ms": 14.282
+      },
+      {
+        "search_ms": 1.62075,
+        "count_ms": 14.28725
+      },
+      {
+        "search_ms": 1.6147500000000001,
+        "count_ms": 14.02075
+      },
+      {
+        "search_ms": 1.6412499999999999,
+        "count_ms": 14.08525
+      },
+      {
+        "search_ms": 1.6039999999999999,
+        "count_ms": 14.22175
+      },
+      {
+        "search_ms": 1.61075,
+        "count_ms": 14.306
+      },
+      {
+        "search_ms": 1.6205,
+        "count_ms": 14.389000000000001
+      },
+      {
+        "search_ms": 1.613,
+        "count_ms": 14.201500000000001
+      }
+    ]
+  },
+  "target/Lispect-Direct.app": {
+    "binary_bytes": 12914736,
+    "median_ms": {
+      "search_ms": 16.008499999999998,
+      "count_ms": 269.6595
+    },
+    "samples": [
+      {
+        "search_ms": 15.977249999999998,
+        "count_ms": 269.12399999999997
+      },
+      {
+        "search_ms": 16.008499999999998,
+        "count_ms": 268.73475
+      },
+      {
+        "search_ms": 16.03825,
+        "count_ms": 268.30674999999997
+      },
+      {
+        "search_ms": 16.16275,
+        "count_ms": 268.92949999999996
+      },
+      {
+        "search_ms": 15.93625,
+        "count_ms": 270.07825
+      },
+      {
+        "search_ms": 16.01025,
+        "count_ms": 269.66675000000004
+      },
+      {
+        "search_ms": 15.932000000000002,
+        "count_ms": 269.8655
+      },
+      {
+        "search_ms": 16.01025,
+        "count_ms": 269.6595
+      },
+      {
+        "search_ms": 15.985,
+        "count_ms": 270.17999999999995
+      }
+    ]
+  },
+  "target/Lispect-ARM64.app": {
+    "binary_bytes": 11092432,
+    "median_ms": {
+      "search_ms": 13.0625,
+      "count_ms": 207.9425
+    },
+    "samples": [
+      {
+        "search_ms": 13.08425,
+        "count_ms": 208.05425
+      },
+      {
+        "search_ms": 13.05975,
+        "count_ms": 208.17025
+      },
+      {
+        "search_ms": 13.082,
+        "count_ms": 207.136
+      },
+      {
+        "search_ms": 13.034749999999999,
+        "count_ms": 207.0645
+      },
+      {
+        "search_ms": 13.0625,
+        "count_ms": 207.15800000000002
+      },
+      {
+        "search_ms": 13.072000000000001,
+        "count_ms": 207.96575
+      },
+      {
+        "search_ms": 13.05975,
+        "count_ms": 207.3025
+      },
+      {
+        "search_ms": 13.05075,
+        "count_ms": 207.9425
+      },
+      {
+        "search_ms": 13.063500000000001,
+        "count_ms": 208.05725
+      }
+    ]
+  }
+}

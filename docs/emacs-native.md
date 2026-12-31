@@ -142,9 +142,22 @@ Counter-only traversals can consume 32 matches at a time before finishing
 in the original loop. Regex batching requires a nonempty first literal,
 conservative syntax checks, ordinary lexical bindings and normal match
 data. The strict word traversal checks field motion and the preloaded
-implementation. It starts with 32 words and tries 256 after a full block.
-A short block restores point and falls back to smaller steps before
-the scalar tail.
+implementation. After the first 32 words, the Darwin NS port can
+count an ASCII suffix of 4,096 to 1,048,576 characters directly. The
+compiler enables the buffer reader only for the port configuration, ABI
+`d071bfd0` and its checked primitive table. It derives two bit masks from
+the active syntax table on every invocation and checks that neither
+scripts, categories nor boundary functions can split a run. Property
+lookup and escape handling disable this path.
+
+The [ARM64 loop](../compiler/emacs-eln-arm64.lisp) checks the current
+buffer, embedded text, byte positions, gap and address arithmetic. It
+counts transitions into word syntax across both sides of the gap. No
+allocation or Emacs call occurs while the text pointer is live. Only a
+completed scan can update the counter and point. Unsupported cases and
+high unibyte values use the existing 256-word batches, smaller steps
+and scalar tail. [Differential tests](../tests/emacs-word-count.el)
+compare the result with one strict word motion per iteration.
 [Editor tests](../tests/emacs-editor.el) compare boundaries, positions,
 counts, match data and a redefined word primitive to the preloaded code.
 

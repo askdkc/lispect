@@ -150,7 +150,7 @@ def fingerprint(paths, exclude=None, *, published_as=None):
 def compiler_inputs():
     # The ARM64 bootstrap and the three Emacs tools read top-level compiler
     # sources. A separate SBCL tree and benchmark results do not participate.
-    paths = [ROOT / name for name in ("runtime", "bootstrap", "emacs", "Makefile", "tools/lispect", "lispect",
+    paths = [ROOT / name for name in ("runtime", "bootstrap", "emacs", "Makefile", "tools/lispect", "tools/native-unit.py", "lispect",
                                       "bench/emacs/editor.lisp", "bench/emacs/core/source.sha256",
                                       "proof/translation.lisp", "examples/closures.lisp", "examples/collector.lisp")]
     paths.extend(p for p in (ROOT / "compiler").iterdir() if p.suffix in (".lisp", ".h") and p.is_file())
@@ -161,7 +161,7 @@ def compiler_inputs():
 
 def compiler_key():
     tools = {}
-    for program in ("make", "clang", "as", "ld", "ar", "xcrun", "codesign", "autoconf", "makeinfo"):
+    for program in ("make", "clang", "as", "ld", "ar", "xcrun", "codesign", "z3", "autoconf", "makeinfo"):
         path_env = GENERATOR_PATH + os.environ.get("PATH", "") if program in ("autoconf", "makeinfo") else None
         executable = shutil.which(program, path=path_env)
         if executable:
@@ -633,7 +633,8 @@ def audit_and_publish(kit, dest, output, state, receipt):
 
 
 def main(argv):
-    parser = argparse.ArgumentParser(prog="lispect compile", description=__doc__)
+    parser = argparse.ArgumentParser(prog="lispect compile", description=__doc__,
+                                     epilog="On Apple silicon, use lispect compile FILE -o EXE for a .php, .go, .c, .cpp, .m, .swift, .ll or .lir file.")
     parser.add_argument("source", type=Path, help="Emacs 31.1.90 directory or generated Lispect project")
     parser.add_argument("--in-tree", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--emacs", action="store_true", help=argparse.SUPPRESS)

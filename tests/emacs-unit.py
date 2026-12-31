@@ -5,7 +5,7 @@ import subprocess
 import sys
 import tempfile
 
-driver = runpy.run_path("tools/emacs-unit.py")
+driver = runpy.run_path("tools/native-unit.py")
 compiler = Path(sys.argv[1]).resolve()
 # Exercise the same native leaves consumed by the source and kit builds.
 with tempfile.TemporaryDirectory() as tmp:
