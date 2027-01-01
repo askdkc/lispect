@@ -269,7 +269,7 @@ Use a matching Emacs 31.1.90 source tree and a trusted executable with the
 [reviewed ABI profile](../../docs/emacs-native.md).
 
 ```sh
-export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+export EMACS_SOURCE="/path/to/emacs-emacs-31.1.90"
 make test-emacs-compat EMACS_TARGET=emacs
 make test-emacs-compat EMACS_TARGET=emacs-lispect
 make test-emacs-editor test-emacs-module

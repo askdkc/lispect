@@ -391,7 +391,7 @@ app bundles use ad hoc signatures. This does not install or publish either
 app. Both depend on the Homebrew libraries used during configuration.
 
 ```sh
-export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+export EMACS_SOURCE="/path/to/emacs-emacs-31.1.90"
 export CORE_WORK="$PWD/target/emacs-core-fresh"
 make verify-emacs-gap verify-emacs-heap sanitize-emacs-core
 make build-emacs-core
@@ -726,13 +726,15 @@ The harness also checks rejected moves, a mismatched arena owner, failed
 reallocation, overlapping copies and repeated callback teardown.
 
 For a separate test with real Tree-sitter resources on macOS ARM64,
-use the same library as the Emacs build. No grammar is required.
+use the same library as the Emacs build. The example uses Homebrew’s
+Tree-sitter package. No grammar is required.
 
 ```sh
+TREE_SITTER_PREFIX="$(brew --prefix tree-sitter)"
 clang -std=gnu23 -arch arm64 -O1 -g -fsanitize=address,undefined \
-  -fno-sanitize-recover=all -I"$CORE_WORK/generated" -I/opt/homebrew/include \
+  -fno-sanitize-recover=all -I"$CORE_WORK/generated" -I"$TREE_SITTER_PREFIX/include" \
   bench/emacs/core/foreign-check.c "$CORE_WORK/generated/core.o" \
-  -L/opt/homebrew/lib -ltree-sitter -o "$CORE_WORK/foreign-check"
+  -L"$TREE_SITTER_PREFIX/lib" -ltree-sitter -o "$CORE_WORK/foreign-check"
 "$CORE_WORK/foreign-check"
 ```
 

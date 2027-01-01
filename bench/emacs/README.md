@@ -16,8 +16,8 @@ Use a trusted source tree, a matching native-comp Emacs and its
 header if the default location differs. Run from the Lispect root.
 
 ```sh
-export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
-export EMACS_INCLUDE="$HOME/Applications/Emacs.app/Contents/Resources/include"
+export EMACS_SOURCE="/path/to/emacs-emacs-31.1.90"
+export EMACS_INCLUDE="/path/to/Emacs.app/Contents/Resources/include"
 make emacs-module
 make test-emacs-module
 target/arm64/lispect-emacs report "$EMACS_SOURCE/lisp/emacs-lisp/range.el"

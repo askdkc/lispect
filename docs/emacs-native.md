@@ -30,7 +30,7 @@ for loading and registration tests.
 ## Try the editor commands
 
 ```sh
-export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+export EMACS_SOURCE="/path/to/emacs-emacs-31.1.90"
 emacs -Q --batch --eval '(progn (require (quote comp)) (princ comp-abi-hash))'
 make test-emacs-editor
 emacs -Q -l "$PWD/target/emacs/editor/commands.eln"

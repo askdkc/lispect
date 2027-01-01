@@ -24,8 +24,8 @@ python3 bench/reasoning/check.py
 python3 bench/reasoning/check.py --live
 ```
 
-通常実行は固定値を使った回帰試験。`--live` では、この Mac の
-`~/.local/bin/firecrawl-local` に公開情報の検索語6件を渡す。
+通常実行は固定値を使った回帰試験。`--live` には、`search` と `scrape` を提供する
+Firecrawl CLI が `~/.local/bin/firecrawl-local` に必要。公開情報の検索語6件を渡す。
 各検索で URL が返ったかと、上位5件に指定した公式 URL があるかを別々に数える。
 1件でも検索結果が空または検索不能なら、照合の結果を表示した後に終了コード1を返す。
 検索の成否と照合の精度を
@@ -59,15 +59,14 @@ python3 bench/reasoning/check.py --live
 
 ### ローカル検索の復旧
 
-この Mac の Firecrawl は SearXNG に問い合わせる。修正前は DuckDuckGo が
+実測時は Firecrawl の検索バックエンドに SearXNG を使った。修正前は DuckDuckGo が
 3秒でタイムアウトし、Google CSE がリクエスト制限を返した。SearXNG は
 HTTP 200 でも `results` が空で、`unresponsive_engines` に両方のエラーがあった。
 Firecrawl の DuckDuckGo への再試行もタイムアウトした。サービスの起動状態や
 API の `success` だけではこの障害を検出できない。
 
 同じネットワークで Yahoo が英語・日本語の両方に応答することを確かめ、
-専用の Compose 設定から生成される SearXNG の `settings.yml` に次の設定を追加した。
-この設定はローカル環境のもので、Lispect のインストールでは変更しない。
+SearXNG の `settings.yml` に次の設定を追加した。
 
 ```yaml
 engines:

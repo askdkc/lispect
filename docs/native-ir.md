@@ -229,8 +229,8 @@ The runner samples exact matches and prefixes from alphabetic fields.
 
 ```sh
 GROONGA_SOURCE=/absolute/path/to/groonga-16.1.8 \
-  GROONGA_BENCH_DATA="$HOME/local-bench/input" \
-  LISPECT_GROONGA_REPORT="$HOME/local-bench/run.json" sh tests/groonga-build.sh
+  GROONGA_BENCH_DATA="/absolute/path/to/groonga-benchmark/input" \
+  LISPECT_GROONGA_REPORT="/absolute/path/to/groonga-benchmark/run.json" sh tests/groonga-build.sh
 ```
 
 Each build has a separate temporary database. The runner reopens the
@@ -265,8 +265,8 @@ To collect fresh profiles and build all variants, run once in the checkout.
 
 ```sh
 GROONGA_PROFILE=1 GROONGA_SOURCE=/absolute/path/to/groonga-16.1.8 \
-  GROONGA_BENCH_DATA="$HOME/local-bench/input" \
-  LISPECT_GROONGA_REPORT="$HOME/local-bench/profiled.json" sh tests/groonga-build.sh
+  GROONGA_BENCH_DATA="/absolute/path/to/groonga-benchmark/input" \
+  LISPECT_GROONGA_REPORT="/absolute/path/to/groonga-benchmark/profiled.json" sh tests/groonga-build.sh
 ```
 
 For existing builds the timing step alone needs no compilation.

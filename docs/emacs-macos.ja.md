@@ -12,10 +12,10 @@ open "../Lispect Emacs.app"
 
 既定の出力先はソースの隣の `Lispect Emacs.app` です。作業先にはソースのディレクトリ名に `-lispect-build` を加えた名前を使います。既定では既存のアプリを上書きしません。
 
-外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。
+外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。`EXTERNAL-DRIVE` は実際のボリューム名に置き換えてください。
 
 ```sh
-lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app"
+lispect compile . --work "/Volumes/EXTERNAL-DRIVE/emacs-work" -o "/Volumes/EXTERNAL-DRIVE/Lispect Emacs.app"
 ```
 
 既存の Emacs、Clang、LLVM の開発ツール、Python、Make、Autoconf、Texinfo は不要です。macOS 標準のシェル、フレームワーク、`codesign` を使います。配布物の `emacs-libs/` には GMP、GnuTLS、Tree-sitter、libgccjit など、この構成が使う共有ライブラリが入ります。Lispect が配布対象の ELN を直接生成します。開発用チェックアウトに `emacs-libs/` がない場合は `ports/emacs-31.1.90/libraries` に記載したローカルライブラリを参照します。
@@ -42,7 +42,7 @@ lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lisp
 
 ```sh
 python3 -B bench/emacs/native/whole-runtime.py \
-  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" \
+  "/path/to/Emacs.app/Contents/MacOS/Emacs" \
   target/Lispect-Dom.app/Contents/MacOS/Emacs --rounds 12 --gui
 ```
 
@@ -59,7 +59,7 @@ Emacs 31.1.90 を使い、25,000 行の ASCII テキストを処理した結果�
 
 ```sh
 python3 -B bench/emacs/native/compare-runtime.py \
-  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" \
+  "/path/to/Emacs.app/Contents/MacOS/Emacs" \
   target/Lispect-Dom.app target/arm64/lispect-commands.eln --rounds 15
 ```
 
@@ -98,7 +98,7 @@ Lispect は下記の版専用の変換済みソースを使用します。
 コンパイラの更新後も同じアプリとキャッシュを使うには、初回と同じ `--work` と `-o` に `--replace` を付けてください。この作業先にインストール記録がある署名済みアプリだけが更新対象です。入力と生成物が一致するときは、起動確認だけを行います。
 
 ```sh
-lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app" --replace
+lispect compile . --work "/Volumes/EXTERNAL-DRIVE/emacs-work" -o "/Volumes/EXTERNAL-DRIVE/Lispect Emacs.app" --replace
 ```
 
 更新時は署名と起動検査が済むまで既存のアプリを維持します。配置先のファイルシステムが macOS の `RENAME_SWAP` に対応していれば、同じボリューム内の一時領域に組み立てたアプリと入れ替え、終了時に旧版を削除します。更新中はアプリ1個分の一時空き容量が必要です。
@@ -151,12 +151,13 @@ D-Bus 有効時は kqueue の直前にある6件の名前、引数の個数、�
 ## 共通 IR から ARM64 を直接生成する
 
 開発用のチェックアウトから試す場合は、リポジトリのルートで以下を実行します。
+`EMACS_SOURCE` には展開済みの Emacs ソースのパスを指定します。
 `make arm64` は Lispect 自体の準備です。続くアプリビルドでは、外部のコンパイラを
 PATH から検索できない状態で起動します。出力先は未使用のパスを指定してください。
 
 ```sh
 make arm64
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+EMACS_SOURCE="$PWD/target/emacs-source/emacs-emacs-31.1.90"
 PATH=/nonexistent target/arm64/lispect compile "$EMACS_SOURCE" \
   --work "$PWD/target/emacs-arm64" -o "$PWD/target/Lispect-ARM64.app" --jobs 8
 ```
@@ -266,15 +267,15 @@ macOS の GUI での操作、システム IME、フォント描画、gptel の c
 ストリーミング、外部 LLM サービスとの通信はバッチテストの対象外です。
 ## 開発用の変換器を単独で検査する
 
-以下の検査と比較用ビルドには個別の開発ツールが必要です。通常の `lispect compile .` では実行しません。
+以下の検査と比較用ビルドで使う開発ツールには、Homebrew でインストールした LLVM が含まれます。通常の `lispect compile .` では実行しません。
 
 既存の Emacs 31.1.90 のファイルで命令変換だけを検査するには、次を実行します。
 SBCL で Lispect のソースを読み込み、直接入力と中間表現から生成したコードをメモリ上で比較します。
 Emacs の起動、アプリのビルド、作業ディレクトリの作成は行いません。
 
 ```sh
-python3 -B tests/emacs-initializers.py "$HOME/Applications/Emacs.app/Contents/Resources/lisp"
-python3 -B tests/emacs-import.py /opt/homebrew/opt/llvm/bin/opt "$EMACS_SOURCE/src"
+python3 -B tests/emacs-initializers.py "/path/to/Emacs.app/Contents/Resources/lisp"
+python3 -B tests/emacs-import.py "$(brew --prefix llvm)/bin/opt" "$EMACS_SOURCE/src"
 python3 -B tests/emacs-native-import.py "$EMACS_SOURCE"
 lispect check compiler/emacs-heap.lisp
 sbcl --noinform --no-sysinit --no-userinit --script tests/emacs-frontend.cl "$EMACS_SOURCE/src" --adapters
@@ -290,7 +291,7 @@ python3 -B tests/emacs-project.py
 残っていれば、ライブラリと補助プログラムも単独で検査できます。
 
 ```sh
-python3 -B tests/emacs-import.py --support "$CORE_WORK" /opt/homebrew/opt/llvm/bin/opt
+python3 -B tests/emacs-import.py --support "$CORE_WORK" "$(brew --prefix llvm)/bin/opt"
 ```
 
 この検査は既存アーカイブのメンバー名と構成済みのコンパイル設定を読み、
@@ -315,8 +316,8 @@ Makefile の入力と比較したソースを使い、起動用プログラム�
 アセンブリと LLVM IR をメモリ上で生成して検査できます。
 
 ```sh
-LLVM_BIN=/opt/homebrew/opt/llvm/bin
-SDK=/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk
+LLVM_BIN="$(brew --prefix llvm)/bin"
+SDK="$(xcrun --sdk macosx --show-sdk-path)"
 python3 -B tests/emacs-arm64.py --ports "$EMACS_SOURCE" "$CORE_WORK" "$LLVM_BIN" "$SDK"
 python3 -B tests/emacs-import.py --core-source "$EMACS_SOURCE/src" "$CORE_WORK" "$LLVM_BIN/opt"
 ```
@@ -334,7 +335,7 @@ C・Objective-C の全対象を再検査できます。`objects.txt` の全項�
 Emacs 本体やオブジェクトは生成しません。
 
 ```sh
-python3 -B tests/emacs-native-corpus.py "$ARM_OUT/lispect-unit" "$CORE_WORK/units" --opt /opt/homebrew/opt/llvm/bin/opt
+python3 -B tests/emacs-native-corpus.py "$ARM_OUT/lispect-unit" "$CORE_WORK/units" --opt "$(brew --prefix llvm)/bin/opt"
 python3 -B tests/emacs-resources.py "$CORE_WORK"
 ```
 
@@ -363,9 +364,9 @@ Lispect リポジトリのルートから実行します。
 ```sh
 brew install wget autoconf texinfo gcc libgccjit gnutls tree-sitter pkgconf
 make bootstrap
-mkdir -p "$HOME/temp/emacs"
+mkdir -p "$PWD/target/emacs-source"
 (
-  cd "$HOME/temp/emacs" || exit 1
+  cd "$PWD/target/emacs-source" || exit 1
   wget https://github.com/emacs-mirror/emacs/archive/refs/tags/emacs-31.1.90.tar.gz
   tar zxvf emacs-31.1.90.tar.gz
 )
@@ -380,7 +381,7 @@ Emacs 31.1.90 のソース、新しい作業ディレクトリ、インストー
 インストール先には既存のアプリと異なる名前を使ってください。
 
 ```sh
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+EMACS_SOURCE="$PWD/target/emacs-source/emacs-emacs-31.1.90"
 tools/lispect emacs cross install "$EMACS_SOURCE" target/source31 "$HOME/Applications/Lispect Emacs 31.app" 7
 ```
 
@@ -524,7 +525,7 @@ Lispect リポジトリのルートで、展開したままの Emacs 31.1.90 と
 両方のパスには空白を含めず、別々のディレクトリにしてください。末尾は並列数で、省略時は 6 です。
 
 ```sh
-EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+EMACS_SOURCE="$PWD/target/emacs-source/emacs-emacs-31.1.90"
 tools/lispect emacs cross all "$EMACS_SOURCE" target/emacs31 6
 ```
 
@@ -1251,11 +1252,12 @@ tools/lispect emacs install target/emacs31 "$HOME/Applications/Lispect Emacs 31.
 ## ソースディレクトリでビルドする
 
 `emacs build` も `compile` と同じ変換、検証、インストールを行います。
-出力先の既定値は `nextstep/Emacs.app` です。`-o` でソース外の場所にも出力できます。
+Lispect リポジトリのルートから実行します。出力先の既定値は `nextstep/Emacs.app` です。
+`-o` でソース外の場所にも出力できます。
 
 ```sh
 export PATH="$PWD/tools:$PATH"
-cd "$HOME/temp/emacs/emacs-emacs-31.1.90"
+cd "$PWD/target/emacs-source/emacs-emacs-31.1.90"
 lispect emacs build --plan
 lispect emacs build
 open nextstep/Emacs.app

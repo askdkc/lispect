@@ -14,7 +14,8 @@ regression here.
 
 ## Replay
 
-From the repository root, use a fresh graphical Emacs per launch.
+From the repository root, use a fresh graphical Emacs per launch. Replace
+`/path/to/Lispect Emacs.app` with the path to the app being measured.
 
 ```sh
 set -eu
@@ -26,7 +27,7 @@ for suite in run focus; do
     unset LP_DAILY_REVERSE
     if [ $((n % 2)) = 0 ]; then export LP_DAILY_REVERSE=1; fi
     export LP_DAILY_OUT="$PWD/target/daily-$suite$n.tsv"
-    "$HOME/Applications/Lispect Emacs.app/Contents/MacOS/Emacs" -Q -l "$PWD/bench/emacs/core/daily.el"
+    "/path/to/Lispect Emacs.app/Contents/MacOS/Emacs" -Q -l "$PWD/bench/emacs/core/daily.el"
   done
 done
 python3 bench/emacs/core/daily-summary.py target

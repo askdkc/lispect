@@ -43,7 +43,7 @@ The rot13-string measurements overlap substantially. The earlier [module compari
 Use a trusted source tree matching the local Emacs build. The ABI-specific output is experimental. Run the interactive benchmark in its own process because the driver exits after measurement.
 
 ```sh
-export EMACS_SOURCE="$HOME/temp/emacs/emacs-emacs-31.1.90"
+export EMACS_SOURCE="/path/to/emacs-emacs-31.1.90"
 make test-emacs-native test-emacs-editor
 emacs -Q --no-splash --no-desktop -l "$PWD/bench/emacs/editor-driver.el"
 make benchmark-emacs-native
@@ -393,7 +393,7 @@ before replacing the executable. Use the same source checkout on each run.
 
 ```sh
 python3 -B bench/emacs/native/compare-arm64.py target/Lispect-Dom.app --rounds 12 >target/emacs-dom/previous-times.json
-target/arm64/lispect compile "$HOME/temp/emacs/emacs-emacs-31.1.90" --work "$PWD/target/emacs-dom" -o "$PWD/target/Lispect-Dom.app" --replace --jobs 8
+target/arm64/lispect compile "/path/to/emacs-emacs-31.1.90" --work "$PWD/target/emacs-dom" -o "$PWD/target/Lispect-Dom.app" --replace --jobs 8
 python3 -B bench/emacs/native/compare-arm64.py target/Lispect-Dom.app --rounds 12 >target/emacs-dom/current-times.json
 ```
 
@@ -608,7 +608,7 @@ the existing app, run the following from the repository root. Set
 app="$PWD/target/Lispect-Dom.app"
 make emacs-editor EMACS_SOURCE="$EMACS_SOURCE" EMACS_TARGET="$app/Contents/MacOS/Emacs"
 python3 -B bench/emacs/native/compare-runtime.py \
-  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" "$app" \
+  "/path/to/Emacs.app/Contents/MacOS/Emacs" "$app" \
   target/emacs/editor/commands.eln --rounds 15
 ```
 
@@ -665,7 +665,7 @@ of executables.
 
 ```sh
 python3 -B bench/emacs/native/whole-runtime.py \
-  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" \
+  "/path/to/Emacs.app/Contents/MacOS/Emacs" \
   target/Lispect-Dom.app/Contents/MacOS/Emacs --rounds 12
 ```
 
@@ -747,7 +747,7 @@ and the same object cache used to link the candidate.
 ```sh
 candidate=target/Lispect-Dom.app/Contents/MacOS/Emacs
 python3 -B bench/emacs/native/whole-runtime.py \
-  "$HOME/Applications/Emacs.app/Contents/MacOS/Emacs" "$candidate" --rounds 12 --gui
+  "/path/to/Emacs.app/Contents/MacOS/Emacs" "$candidate" --rounds 12 --gui
 python3 -B bench/emacs/native/profile-compiler.py "$candidate" --work target/emacs-dom
 ```
 

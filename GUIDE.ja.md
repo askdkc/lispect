@@ -151,10 +151,10 @@ open "../Lispect Emacs.app"
 
 既定の出力先はソースの隣の `Lispect Emacs.app` です。作業先にはソースのディレクトリ名に `-lispect-build` を加えた名前を使います。既存のアプリは上書きしません。
 
-外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。
+外付けドライブに作業ファイルとアプリを置く場合は、初回から両方のパスを指定します。`EXTERNAL-DRIVE` は実際のボリューム名に置き換えてください。
 
 ```sh
-lispect compile . --work "/Volumes/G-DRIVE/emacs-work" -o "/Volumes/G-DRIVE/Lispect Emacs.app"
+lispect compile . --work "/Volumes/EXTERNAL-DRIVE/emacs-work" -o "/Volumes/EXTERNAL-DRIVE/Lispect Emacs.app"
 ```
 
 既存の Emacs、Clang、LLVM の開発ツール、Python、Make、Autoconf、Texinfo は不要です。macOS 標準のシェル、フレームワーク、`codesign` を使います。配布物の `emacs-libs/` には GMP、GnuTLS、Tree-sitter、libgccjit など、この構成が使う共有ライブラリが入ります。Lispect が配布対象の ELN を直接生成します。開発用チェックアウトに `emacs-libs/` がない場合は `ports/emacs-31.1.90/libraries` に記載したローカルライブラリを参照します。
