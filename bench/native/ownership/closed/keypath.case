@@ -1,0 +1,36 @@
+// FILE Field.swift
+public final class Record {
+ public let value:Int
+ public init(_ x:Int){value=x}
+ deinit { deaths += 1 }
+}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public func read(_ x:Record,_ key:KeyPath<Record,Int>)->Int { x[keyPath:key] }
+public func effectRead(_ x:Record,_ key:KeyPath<Record,Int>)->Int { effects += 1;return x[keyPath:key] }
+// FILE UseField.swift
+import Field
+public func sum(_ x:Record,_ n:Int)->Int {var s=0;for i in 0..<n{s &+= read(x,\.value) &+ i};return s}
+public func direct(_ x:Record)->Int {read(x,\.value)}
+public func unknown(_ x:Record,_ k:KeyPath<Record,Int>)->Int {read(x,k)}
+public func effect(_ x:Record)->Int {effectRead(x,\.value)}
+// FILE Driver.swift
+import Field
+import UseField
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000 {
+  let x=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i
+  weak var w:Record?
+  do {
+   let o=Record(x);w=o
+   precondition(direct(o)==x && unknown(o,\.value)==x && effect(o)==x)
+   let n=i%100;var expected=0;for k in 0..<n{expected &+= x &+ k}
+   precondition(sum(o,n)==expected && w != nil)
+  }
+  precondition(w==nil && deaths==i+1)
+ }
+ precondition(effects==1000)
+ print("1000 keypath results, effects and weak/deinit pass")
+} else { let n=Int(arg)!;let o=Record(7);let t=DispatchTime.now().uptimeNanoseconds;let r=sum(o,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

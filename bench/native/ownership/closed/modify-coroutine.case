@@ -1,0 +1,28 @@
+// FILE Mod.swift
+public final class Box{
+ public var storage:Int
+ public init(_ x:Int){storage=x}
+ public var value:Int {get{storage}set{storage=newValue}_modify{yield &storage}}
+ public var observed:Int {get{storage}set{effects+=1;storage=newValue}_modify{effects+=1;yield &storage}}
+ deinit{deaths+=1}
+}
+public nonisolated(unsafe) var effects=0
+public nonisolated(unsafe) var deaths=0
+// FILE UseMod.swift
+import Mod
+public func loop(_ b:Box,_ n:Int)->Int{for i in 0..<n{b.value &+= i};return b.storage}
+public func direct(_ b:Box,_ i:Int){b.value &+= i}
+public func observed(_ b:Box,_ i:Int){b.observed &+= i}
+// FILE Driver.swift
+import Mod
+import UseMod
+import Dispatch
+@inline(never) func conflict(_ x:inout Int,_ b:Box){direct(b,3);x &+= 1}
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;weak var w:Box?
+  do{let b=Box(x);w=b;let r=loop(b,n);precondition(r==x &+ (n*(n-1)/2));direct(b,i);precondition(b.storage==r &+ i);observed(b,i);precondition(b.storage==r &+ i &+ i && effects==i+1 && w===b)}
+  precondition(w==nil && deaths==i+1)
+ };print("1000 coroutine mutation/observer, weak/deinit and wrap checks pass")
+}else if arg=="conflict"{let b=Box(7);conflict(&b.storage,b);print(b.storage)}
+else{let n=Int(arg)!;let b=Box(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(b,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7+n*(n-1)/2);print(r,e)}

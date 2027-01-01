@@ -1,0 +1,16 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t power(uint64_t n,uint64_t x){uint64_t r=1;for(uint64_t i=0;i<n;i++)r*=x;return r;}
+uint64_t control(uint64_t n,uint64_t x){uint64_t r=1;for(uint64_t i=0;i<n;i++)r*=x+i;return r;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <assert.h>
+extern uint64_t power(uint64_t,uint64_t),control(uint64_t,uint64_t);
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t fast(uint64_t n,uint64_t x){uint64_t r=1;while(n){if(n&1)r*=x;x*=x;n>>=1;}return r;}
+int main(int argc,char**argv){if(argc==1){uint64_t x=5;for(uint64_t i=0;i<5000;i++){x=x*6364136223846793005ULL+1;uint64_t n=i%100,s=1,t=1;for(uint64_t j=0;j<n;j++){s*=x;t*=x+j;}assert(s==power(n,x)&&t==control(n,x));}assert(power(0,0)==1);puts("5000 diff, zero exponent, wrapping, changed factor retained");return 0;}if(argc==3){uint64_t n=strtoull(argv[1],0,10),x=strtoull(argv[2],0,10);assert(power(n,x)==fast(n,x));return 0;}uint64_t n=strtoull(argv[1],0,10),x=3,t=now(),r=power(n,x),e=now()-t;assert(r==fast(n,x));printf("%llu %llu\n",(unsigned long long)r,(unsigned long long)e);}

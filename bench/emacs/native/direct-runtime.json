@@ -1,0 +1,2272 @@
+{
+  "rounds": 24,
+  "executable_sha256": {
+    "standard": "fd60c16be646eb039e9e47b1abfb1cc7cd68bb2162c0d112e8fdee6d392e0a72",
+    "candidate": "4670be5725ec8a180524f6b361201cb11c185d650903a8c42ca6823b53fcd6cc",
+    "before": "aca8d5f744f83d9f949313062b03e50430c4bfdf329a88f298f1127c2cc7a13d"
+  },
+  "editor_inputs": {
+    "candidate": {
+      "dump_sha256": "4727efc8d7e9140c458435880757dc40e2d9654c5f63377ee2384f4135caae4f",
+      "captured_sha256": "a8ea78f26aefcacf795d49815816623cdb2cfec1bdd4a8260a5319d9f11fb602",
+      "bytecode": {
+        "files": 1640,
+        "sha256": "753dd00d751355b6bdacdd99fd9bbfac540b9aab9ec2080d45ef68f628930427"
+      },
+      "native": {
+        "files": 1875,
+        "sha256": "76b2ac5f52718a92066d7792724f221f56f3f1b1628114ea21302d5d159175e6"
+      },
+      "backend": "direct ARM64",
+      "units_sha256": "e77480bd0e8ce8728d241fcb0a86fe72423232d875ccdeb84cce4eb02212d43c"
+    },
+    "before": {
+      "dump_sha256": "735079aa2d5f1931ad1befd929cd5e00da1828b234b71f30ef0b3043e545c8be",
+      "captured_sha256": "a8ea78f26aefcacf795d49815816623cdb2cfec1bdd4a8260a5319d9f11fb602",
+      "bytecode": {
+        "files": 1640,
+        "sha256": "753dd00d751355b6bdacdd99fd9bbfac540b9aab9ec2080d45ef68f628930427"
+      },
+      "native": {
+        "files": 1875,
+        "sha256": "76b2ac5f52718a92066d7792724f221f56f3f1b1628114ea21302d5d159175e6"
+      },
+      "backend": "direct ARM64",
+      "units_sha256": "b8b1616c36f0f80c19ae1379858eac6f04a366ed9351a418fd99e22461e57b60"
+    }
+  },
+  "workload_sha256": "6ade988618ea35f110cde2411148bed13b29c4097c691ce5423b9017a922b552",
+  "warmup_order": [
+    "candidate",
+    "before",
+    "standard"
+  ],
+  "orders": [
+    [
+      "candidate",
+      "standard",
+      "before"
+    ],
+    [
+      "candidate",
+      "before",
+      "standard"
+    ],
+    [
+      "before",
+      "standard",
+      "candidate"
+    ],
+    [
+      "standard",
+      "candidate",
+      "before"
+    ],
+    [
+      "standard",
+      "before",
+      "candidate"
+    ],
+    [
+      "before",
+      "candidate",
+      "standard"
+    ],
+    [
+      "before",
+      "standard",
+      "candidate"
+    ],
+    [
+      "standard",
+      "candidate",
+      "before"
+    ],
+    [
+      "standard",
+      "before",
+      "candidate"
+    ],
+    [
+      "before",
+      "candidate",
+      "standard"
+    ],
+    [
+      "candidate",
+      "standard",
+      "before"
+    ],
+    [
+      "candidate",
+      "before",
+      "standard"
+    ],
+    [
+      "before",
+      "standard",
+      "candidate"
+    ],
+    [
+      "before",
+      "candidate",
+      "standard"
+    ],
+    [
+      "candidate",
+      "standard",
+      "before"
+    ],
+    [
+      "standard",
+      "before",
+      "candidate"
+    ],
+    [
+      "standard",
+      "candidate",
+      "before"
+    ],
+    [
+      "candidate",
+      "before",
+      "standard"
+    ],
+    [
+      "before",
+      "standard",
+      "candidate"
+    ],
+    [
+      "before",
+      "candidate",
+      "standard"
+    ],
+    [
+      "candidate",
+      "standard",
+      "before"
+    ],
+    [
+      "standard",
+      "before",
+      "candidate"
+    ],
+    [
+      "standard",
+      "candidate",
+      "before"
+    ],
+    [
+      "candidate",
+      "before",
+      "standard"
+    ]
+  ],
+  "elapsed_over": {
+    "standard": {
+      "startup": {
+        "control": {
+          "first": 80.43858299999984,
+          "median": 81.53972899999928,
+          "p95": 82.4924544500004,
+          "maximum": 86.08629200000095,
+          "count": 24
+        },
+        "candidate": {
+          "first": 32.516833000000304,
+          "median": 32.56029200000121,
+          "p95": 32.87199554999902,
+          "maximum": 32.995332999998794,
+          "count": 24
+        },
+        "ratio": 0.3993181287124648,
+        "wins": 24,
+        "ci95": [
+          0.3970563601422956,
+          0.40081395830263145
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "navigate": {
+        "control": {
+          "first": 1.343,
+          "median": 1.3559999999999999,
+          "p95": 1.4467,
+          "maximum": 1.453,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.257,
+          "median": 1.257,
+          "p95": 1.3140999999999998,
+          "maximum": 1.319,
+          "count": 24
+        },
+        "ratio": 0.9269911504424779,
+        "wins": 23,
+        "ci95": [
+          0.9022988505747127,
+          0.9338781575037146
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "edit": {
+        "control": {
+          "first": 1.365,
+          "median": 1.408,
+          "p95": 1.486,
+          "maximum": 1.51,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.353,
+          "median": 1.355,
+          "p95": 1.3657000000000001,
+          "maximum": 1.367,
+          "count": 24
+        },
+        "ratio": 0.9623579545454546,
+        "wins": 22,
+        "ci95": [
+          0.9541930937279774,
+          0.9804772234273319
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "regexp": {
+        "control": {
+          "first": 1.109,
+          "median": 1.1145,
+          "p95": 1.1278499999999998,
+          "maximum": 1.129,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.071,
+          "median": 1.103,
+          "p95": 1.1316,
+          "maximum": 1.154,
+          "count": 24
+        },
+        "ratio": 0.9896814715118887,
+        "wins": 19,
+        "ci95": [
+          0.9762331838565023,
+          0.9982062780269059
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "replace": {
+        "control": {
+          "first": 1.963,
+          "median": 2.016,
+          "p95": 2.06425,
+          "maximum": 2.071,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.668,
+          "median": 1.7065000000000001,
+          "p95": 1.75185,
+          "maximum": 1.786,
+          "count": 24
+        },
+        "ratio": 0.8464781746031746,
+        "wins": 24,
+        "ci95": [
+          0.8238188976377953,
+          0.863037534178474
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "parse": {
+        "control": {
+          "first": 1.127,
+          "median": 1.1435,
+          "p95": 1.19195,
+          "maximum": 1.201,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.718,
+          "median": 0.8314999999999999,
+          "p95": 0.9009499999999999,
+          "maximum": 0.917,
+          "count": 24
+        },
+        "ratio": 0.7271534761696545,
+        "wins": 24,
+        "ci95": [
+          0.697983697983698,
+          0.7550660792951541
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "read": {
+        "control": {
+          "first": 1.178,
+          "median": 1.177,
+          "p95": 1.195,
+          "maximum": 1.195,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.899,
+          "median": 0.917,
+          "p95": 0.9367000000000001,
+          "maximum": 0.939,
+          "count": 24
+        },
+        "ratio": 0.7790994052676296,
+        "wins": 24,
+        "ci95": [
+          0.7636776300796201,
+          0.7960327727468737
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "utf8": {
+        "control": {
+          "first": 9.065,
+          "median": 9.305,
+          "p95": 9.816899999999999,
+          "maximum": 9.992,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.65,
+          "median": 0.675,
+          "p95": 0.725,
+          "maximum": 0.777,
+          "count": 24
+        },
+        "ratio": 0.07254164427727029,
+        "wins": 24,
+        "ci95": [
+          0.07111325848187526,
+          0.0733189887036041
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "bytecode": {
+        "control": {
+          "first": 2.86,
+          "median": 2.9115,
+          "p95": 2.9724999999999997,
+          "maximum": 2.977,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.072,
+          "median": 0.073,
+          "p95": 0.075,
+          "maximum": 0.076,
+          "count": 24
+        },
+        "ratio": 0.025072986433110078,
+        "wins": 24,
+        "ci95": [
+          0.024591573516766982,
+          0.02545141874462597
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "hash": {
+        "control": {
+          "first": 1.09,
+          "median": 1.1059999999999999,
+          "p95": 1.1310999999999998,
+          "maximum": 1.133,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.387,
+          "median": 0.3795,
+          "p95": 0.397,
+          "maximum": 0.433,
+          "count": 24
+        },
+        "ratio": 0.34312839059674505,
+        "wins": 24,
+        "ci95": [
+          0.33976660682226206,
+          0.35222121486854036
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "sort": {
+        "control": {
+          "first": 4.323,
+          "median": 4.3985,
+          "p95": 4.447,
+          "maximum": 4.468,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.669,
+          "median": 0.677,
+          "p95": 0.69595,
+          "maximum": 0.7,
+          "count": 24
+        },
+        "ratio": 0.15391610776401046,
+        "wins": 24,
+        "ci95": [
+          0.15279348563673376,
+          0.15593607305936075
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "json": {
+        "control": {
+          "first": 0.369,
+          "median": 0.3735,
+          "p95": 0.3877,
+          "maximum": 0.397,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.374,
+          "median": 0.3575,
+          "p95": 0.3807,
+          "maximum": 0.39,
+          "count": 24
+        },
+        "ratio": 0.9571619812583667,
+        "wins": 17,
+        "ci95": [
+          0.9223684210526315,
+          0.9891156462585033
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "gc": {
+        "control": {
+          "first": 5.429,
+          "median": 5.542,
+          "p95": 5.677,
+          "maximum": 5.76,
+          "count": 24
+        },
+        "candidate": {
+          "first": 5.269,
+          "median": 5.3475,
+          "p95": 5.4701,
+          "maximum": 5.615,
+          "count": 24
+        },
+        "ratio": 0.9649043666546374,
+        "wins": 23,
+        "ci95": [
+          0.9546927252316577,
+          0.977134007470165
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "keyboard": {
+        "control": {
+          "first": 24.155,
+          "median": 23.4685,
+          "p95": 24.192400000000003,
+          "maximum": 24.476,
+          "count": 24
+        },
+        "candidate": {
+          "first": 8.947,
+          "median": 8.725000000000001,
+          "p95": 8.8307,
+          "maximum": 8.947,
+          "count": 24
+        },
+        "ratio": 0.371774932356137,
+        "wins": 24,
+        "ci95": [
+          0.3679635412271078,
+          0.3758317235458252
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "in_process": {
+        "control": {
+          "first": 55.376,
+          "median": 55.385999999999996,
+          "p95": 56.316399999999994,
+          "maximum": 56.461,
+          "count": 24
+        },
+        "candidate": {
+          "first": 23.334000000000003,
+          "median": 23.389499999999998,
+          "p95": 23.689,
+          "maximum": 23.698999999999998,
+          "count": 24
+        },
+        "ratio": 0.4222998591701874,
+        "wins": 24,
+        "ci95": [
+          0.4196165191740413,
+          0.42550490332225116
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "session": {
+        "control": {
+          "first": 215.46225,
+          "median": 216.7884375,
+          "p95": 220.17979995,
+          "maximum": 221.877125,
+          "count": 24
+        },
+        "candidate": {
+          "first": 154.599583,
+          "median": 155.2635415,
+          "p95": 156.16552865,
+          "maximum": 160.863333,
+          "count": 24
+        },
+        "ratio": 0.7161984434709532,
+        "wins": 24,
+        "ci95": [
+          0.7128211525253809,
+          0.7191622755616026
+        ],
+        "draws": 10000,
+        "seed": 443
+      }
+    },
+    "before": {
+      "startup": {
+        "control": {
+          "first": 54.05112499999998,
+          "median": 54.740834000000184,
+          "p95": 56.68727684999961,
+          "maximum": 57.582624999998444,
+          "count": 24
+        },
+        "candidate": {
+          "first": 32.516833000000304,
+          "median": 32.56029200000121,
+          "p95": 32.87199554999902,
+          "maximum": 32.995332999998794,
+          "count": 24
+        },
+        "ratio": 0.5948081097924285,
+        "wins": 24,
+        "ci95": [
+          0.5914842901902982,
+          0.5978997910787549
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "navigate": {
+        "control": {
+          "first": 2.237,
+          "median": 2.302,
+          "p95": 2.39425,
+          "maximum": 2.406,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.257,
+          "median": 1.257,
+          "p95": 1.3140999999999998,
+          "maximum": 1.319,
+          "count": 24
+        },
+        "ratio": 0.546046915725456,
+        "wins": 24,
+        "ci95": [
+          0.539169862259746,
+          0.5623603039785426
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "edit": {
+        "control": {
+          "first": 2.645,
+          "median": 2.674,
+          "p95": 2.7071,
+          "maximum": 3.115,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.353,
+          "median": 1.355,
+          "p95": 1.3657000000000001,
+          "maximum": 1.367,
+          "count": 24
+        },
+        "ratio": 0.5067314884068811,
+        "wins": 24,
+        "ci95": [
+          0.5044709388971684,
+          0.5087982029202546
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "regexp": {
+        "control": {
+          "first": 2.228,
+          "median": 2.2075,
+          "p95": 2.24635,
+          "maximum": 2.266,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.071,
+          "median": 1.103,
+          "p95": 1.1316,
+          "maximum": 1.154,
+          "count": 24
+        },
+        "ratio": 0.49966024915062285,
+        "wins": 24,
+        "ci95": [
+          0.4926712645226503,
+          0.5052248977737392
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "replace": {
+        "control": {
+          "first": 4.919,
+          "median": 4.8825,
+          "p95": 4.99325,
+          "maximum": 4.999,
+          "count": 24
+        },
+        "candidate": {
+          "first": 1.668,
+          "median": 1.7065000000000001,
+          "p95": 1.75185,
+          "maximum": 1.786,
+          "count": 24
+        },
+        "ratio": 0.34951356886840756,
+        "wins": 24,
+        "ci95": [
+          0.3422722620266121,
+          0.35607492453228157
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "parse": {
+        "control": {
+          "first": 0.874,
+          "median": 0.876,
+          "p95": 0.9258500000000001,
+          "maximum": 0.94,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.718,
+          "median": 0.8314999999999999,
+          "p95": 0.9009499999999999,
+          "maximum": 0.917,
+          "count": 24
+        },
+        "ratio": 0.9492009132420091,
+        "wins": 22,
+        "ci95": [
+          0.9131428571428571,
+          0.978310502283105
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "read": {
+        "control": {
+          "first": 2.948,
+          "median": 2.7904999999999998,
+          "p95": 2.89245,
+          "maximum": 2.948,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.899,
+          "median": 0.917,
+          "p95": 0.9367000000000001,
+          "maximum": 0.939,
+          "count": 24
+        },
+        "ratio": 0.3286149435585021,
+        "wins": 24,
+        "ci95": [
+          0.3197230605361264,
+          0.3327925223526736
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "utf8": {
+        "control": {
+          "first": 1.321,
+          "median": 1.35,
+          "p95": 1.4064999999999999,
+          "maximum": 1.408,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.65,
+          "median": 0.675,
+          "p95": 0.725,
+          "maximum": 0.777,
+          "count": 24
+        },
+        "ratio": 0.5,
+        "wins": 24,
+        "ci95": [
+          0.4907338769458859,
+          0.5035302861389818
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "bytecode": {
+        "control": {
+          "first": 5.596,
+          "median": 5.5885,
+          "p95": 5.61825,
+          "maximum": 5.643,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.072,
+          "median": 0.073,
+          "p95": 0.075,
+          "maximum": 0.076,
+          "count": 24
+        },
+        "ratio": 0.013062539142882705,
+        "wins": 24,
+        "ci95": [
+          0.012866333095067904,
+          0.013261648745519713
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "hash": {
+        "control": {
+          "first": 2.463,
+          "median": 2.452,
+          "p95": 2.51,
+          "maximum": 2.751,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.387,
+          "median": 0.3795,
+          "p95": 0.397,
+          "maximum": 0.433,
+          "count": 24
+        },
+        "ratio": 0.15477161500815662,
+        "wins": 24,
+        "ci95": [
+          0.15365853658536585,
+          0.15762642740619903
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "sort": {
+        "control": {
+          "first": 1.792,
+          "median": 1.7974999999999999,
+          "p95": 1.808,
+          "maximum": 1.813,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.669,
+          "median": 0.677,
+          "p95": 0.69595,
+          "maximum": 0.7,
+          "count": 24
+        },
+        "ratio": 0.37663421418637,
+        "wins": 24,
+        "ci95": [
+          0.37465258476931634,
+          0.38028953229398665
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "json": {
+        "control": {
+          "first": 1.351,
+          "median": 1.4295,
+          "p95": 1.54125,
+          "maximum": 1.573,
+          "count": 24
+        },
+        "candidate": {
+          "first": 0.374,
+          "median": 0.3575,
+          "p95": 0.3807,
+          "maximum": 0.39,
+          "count": 24
+        },
+        "ratio": 0.2500874431619447,
+        "wins": 24,
+        "ci95": [
+          0.24252953439888808,
+          0.259087669280114
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "gc": {
+        "control": {
+          "first": 9.153,
+          "median": 9.331,
+          "p95": 9.44285,
+          "maximum": 9.467,
+          "count": 24
+        },
+        "candidate": {
+          "first": 5.269,
+          "median": 5.3475,
+          "p95": 5.4701,
+          "maximum": 5.615,
+          "count": 24
+        },
+        "ratio": 0.5730897009966778,
+        "wins": 24,
+        "ci95": [
+          0.5671122994652406,
+          0.5790665530577385
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "keyboard": {
+        "control": {
+          "first": 14.644,
+          "median": 14.7805,
+          "p95": 15.1218,
+          "maximum": 15.254,
+          "count": 24
+        },
+        "candidate": {
+          "first": 8.947,
+          "median": 8.725000000000001,
+          "p95": 8.8307,
+          "maximum": 8.947,
+          "count": 24
+        },
+        "ratio": 0.5903047934778932,
+        "wins": 24,
+        "ci95": [
+          0.5875256932978401,
+          0.5939727143148035
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "in_process": {
+        "control": {
+          "first": 52.171,
+          "median": 52.51400000000001,
+          "p95": 52.714499999999994,
+          "maximum": 52.931,
+          "count": 24
+        },
+        "candidate": {
+          "first": 23.334000000000003,
+          "median": 23.389499999999998,
+          "p95": 23.689,
+          "maximum": 23.698999999999998,
+          "count": 24
+        },
+        "ratio": 0.44539551357733165,
+        "wins": 24,
+        "ci95": [
+          0.4434205395946858,
+          0.4471258780583116
+        ],
+        "draws": 10000,
+        "seed": 443
+      },
+      "session": {
+        "control": {
+          "first": 273.726583,
+          "median": 276.259625,
+          "p95": 277.6744045,
+          "maximum": 285.2615,
+          "count": 24
+        },
+        "candidate": {
+          "first": 154.599583,
+          "median": 155.2635415,
+          "p95": 156.16552865,
+          "maximum": 160.863333,
+          "count": 24
+        },
+        "ratio": 0.5620203875249595,
+        "wins": 24,
+        "ci95": [
+          0.560545441422503,
+          0.5639108164405321
+        ],
+        "draws": 10000,
+        "seed": 443
+      }
+    }
+  },
+  "results": {
+    "stderr_sha256": "bdf77a58e4785a78e24fa15e44f6f1c5dd110f8ff1d367c9a5e2dbac3a751580",
+    "navigate": "140001",
+    "navigate-buffer": "11e886a49db13745edce107fdad95041fad725b5e2b1e393a94c1d804cf5799b:140001",
+    "edit": "149000",
+    "edit-buffer": "e11d899c5926deb526d59843262f01104590b15b69b70e166ca6e8d6b638c484:114001",
+    "regexp": "30000",
+    "regexp-buffer": "237fbf2773f414d30fcc783ee045e82977aa886240bf2fa51312df2f91d8db7a:191988",
+    "replace": "198000",
+    "replace-buffer": "b37ff83ea0fa8308e9b91a6d60bca5d39d9886796425cbd8075de4c96f08cdbf:198000",
+    "parse": "139994",
+    "parse-buffer": "11e886a49db13745edce107fdad95041fad725b5e2b1e393a94c1d804cf5799b:139994",
+    "read": "300000",
+    "read-buffer": "11e886a49db13745edce107fdad95041fad725b5e2b1e393a94c1d804cf5799b:139994",
+    "utf8": "140000",
+    "bytecode": "153442576",
+    "hash": "799980000",
+    "sort": "\"a2c6f75de084c4f65a3c2d4d818b95f120afb629b6de339d04967ff84535315e\"",
+    "json": "(4000 15)",
+    "gc": "300000",
+    "keyboard": "3000"
+  },
+  "median_ms": {
+    "standard": {
+      "startup": 81.53972899999928,
+      "navigate": 1.3559999999999999,
+      "edit": 1.408,
+      "regexp": 1.1145,
+      "replace": 2.016,
+      "parse": 1.1435,
+      "read": 1.177,
+      "utf8": 9.305,
+      "bytecode": 2.9115,
+      "hash": 1.1059999999999999,
+      "sort": 4.3985,
+      "json": 0.3735,
+      "gc": 5.542,
+      "keyboard": 23.4685
+    },
+    "candidate": {
+      "startup": 32.56029200000121,
+      "navigate": 1.257,
+      "edit": 1.355,
+      "regexp": 1.103,
+      "replace": 1.7065000000000001,
+      "parse": 0.8314999999999999,
+      "read": 0.917,
+      "utf8": 0.675,
+      "bytecode": 0.073,
+      "hash": 0.3795,
+      "sort": 0.677,
+      "json": 0.3575,
+      "gc": 5.3475,
+      "keyboard": 8.725000000000001
+    },
+    "before": {
+      "startup": 54.740834000000184,
+      "navigate": 2.302,
+      "edit": 2.674,
+      "regexp": 2.2075,
+      "replace": 4.8825,
+      "parse": 0.876,
+      "read": 2.7904999999999998,
+      "utf8": 1.35,
+      "bytecode": 5.5885,
+      "hash": 2.452,
+      "sort": 1.7974999999999999,
+      "json": 1.4295,
+      "gc": 9.331,
+      "keyboard": 14.7805
+    }
+  },
+  "speed_vs_standard": {
+    "standard": 1.0,
+    "candidate": 2.3727994961655163,
+    "before": 0.8093917866614926
+  },
+  "median_session_ms": {
+    "standard": 216.7884375,
+    "candidate": 155.2635415,
+    "before": 276.259625
+  },
+  "session_ms": {
+    "standard": [
+      215.46225,
+      215.585,
+      215.62125,
+      216.487958,
+      215.888292,
+      215.540125,
+      219.459708,
+      215.216958,
+      214.824584,
+      216.495792,
+      215.067417,
+      217.816791,
+      219.310167,
+      220.306875,
+      221.877125,
+      215.964042,
+      216.424708,
+      217.081083,
+      219.043416,
+      217.943875,
+      217.442375,
+      217.5465,
+      217.488292,
+      218.422917
+    ],
+    "candidate": [
+      154.599583,
+      155.178209,
+      155.469292,
+      155.989792,
+      154.099292,
+      154.311,
+      154.252875,
+      154.470417,
+      154.797125,
+      154.467708,
+      155.676208,
+      154.974709,
+      155.576583,
+      155.775625,
+      155.264416,
+      155.109417,
+      155.65825,
+      160.863333,
+      155.394958,
+      155.262667,
+      155.154084,
+      155.853708,
+      156.196541,
+      155.804792
+    ],
+    "before": [
+      273.726583,
+      275.262041,
+      275.654542,
+      275.798417,
+      274.414583,
+      275.005208,
+      275.376791,
+      274.6415,
+      276.711584,
+      277.641875,
+      274.934083,
+      276.835792,
+      275.657042,
+      276.810666,
+      277.662292,
+      275.792583,
+      276.123667,
+      285.2615,
+      276.860834,
+      277.185458,
+      276.395583,
+      276.899125,
+      276.987416,
+      277.676542
+    ]
+  },
+  "median_in_process_ms": {
+    "standard": 55.385999999999996,
+    "candidate": 23.389499999999998,
+    "before": 52.51400000000001
+  },
+  "in_process_geomean_speed": {
+    "standard": 1.0,
+    "candidate": 2.3629770752892,
+    "before": 0.7722927221836532
+  },
+  "samples_ms": {
+    "standard": [
+      {
+        "startup": 80.43858299999984,
+        "navigate": 1.343,
+        "edit": 1.365,
+        "regexp": 1.109,
+        "replace": 1.963,
+        "parse": 1.127,
+        "read": 1.178,
+        "utf8": 9.065,
+        "bytecode": 2.86,
+        "hash": 1.09,
+        "sort": 4.323,
+        "json": 0.369,
+        "gc": 5.429,
+        "keyboard": 24.155
+      },
+      {
+        "startup": 81.90533299999991,
+        "navigate": 1.389,
+        "edit": 1.469,
+        "regexp": 1.11,
+        "replace": 1.968,
+        "parse": 1.15,
+        "read": 1.168,
+        "utf8": 9.252,
+        "bytecode": 2.895,
+        "hash": 1.084,
+        "sort": 4.468,
+        "json": 0.384,
+        "gc": 5.404,
+        "keyboard": 23.63
+      },
+      {
+        "startup": 80.96433399999992,
+        "navigate": 1.352,
+        "edit": 1.391,
+        "regexp": 1.099,
+        "replace": 2.044,
+        "parse": 1.112,
+        "read": 1.106,
+        "utf8": 9.385,
+        "bytecode": 2.886,
+        "hash": 1.08,
+        "sort": 4.429,
+        "json": 0.386,
+        "gc": 5.431,
+        "keyboard": 22.974
+      },
+      {
+        "startup": 81.28233299999988,
+        "navigate": 1.374,
+        "edit": 1.366,
+        "regexp": 1.092,
+        "replace": 1.977,
+        "parse": 1.165,
+        "read": 1.127,
+        "utf8": 9.194,
+        "bytecode": 2.907,
+        "hash": 1.082,
+        "sort": 4.333,
+        "json": 0.36,
+        "gc": 5.464,
+        "keyboard": 23.377
+      },
+      {
+        "startup": 81.6460000000001,
+        "navigate": 1.319,
+        "edit": 1.37,
+        "regexp": 1.107,
+        "replace": 1.953,
+        "parse": 1.135,
+        "read": 1.119,
+        "utf8": 9.3,
+        "bytecode": 2.907,
+        "hash": 1.067,
+        "sort": 4.428,
+        "json": 0.377,
+        "gc": 5.412,
+        "keyboard": 23.902
+      },
+      {
+        "startup": 82.3318750000004,
+        "navigate": 1.346,
+        "edit": 1.438,
+        "regexp": 1.098,
+        "replace": 1.968,
+        "parse": 1.131,
+        "read": 1.181,
+        "utf8": 9.364,
+        "bytecode": 2.891,
+        "hash": 1.07,
+        "sort": 4.424,
+        "json": 0.386,
+        "gc": 5.438,
+        "keyboard": 23.269
+      },
+      {
+        "startup": 81.06758300000027,
+        "navigate": 1.445,
+        "edit": 1.302,
+        "regexp": 1.128,
+        "replace": 2.057,
+        "parse": 1.169,
+        "read": 1.155,
+        "utf8": 9.448,
+        "bytecode": 2.977,
+        "hash": 1.11,
+        "sort": 4.315,
+        "json": 0.367,
+        "gc": 5.347,
+        "keyboard": 24.199
+      },
+      {
+        "startup": 80.92808299999987,
+        "navigate": 1.406,
+        "edit": 1.409,
+        "regexp": 1.097,
+        "replace": 2.051,
+        "parse": 1.121,
+        "read": 1.124,
+        "utf8": 9.09,
+        "bytecode": 2.977,
+        "hash": 1.103,
+        "sort": 4.332,
+        "json": 0.381,
+        "gc": 5.573,
+        "keyboard": 22.841
+      },
+      {
+        "startup": 81.40087499999993,
+        "navigate": 1.292,
+        "edit": 1.381,
+        "regexp": 1.104,
+        "replace": 1.97,
+        "parse": 1.14,
+        "read": 1.182,
+        "utf8": 9.31,
+        "bytecode": 2.908,
+        "hash": 1.094,
+        "sort": 4.447,
+        "json": 0.367,
+        "gc": 5.428,
+        "keyboard": 22.709
+      },
+      {
+        "startup": 81.0482910000001,
+        "navigate": 1.447,
+        "edit": 1.419,
+        "regexp": 1.129,
+        "replace": 2.04,
+        "parse": 1.119,
+        "read": 1.128,
+        "utf8": 9.094,
+        "bytecode": 2.911,
+        "hash": 1.112,
+        "sort": 4.335,
+        "json": 0.38,
+        "gc": 5.544,
+        "keyboard": 23.56
+      },
+      {
+        "startup": 80.86412499999973,
+        "navigate": 1.346,
+        "edit": 1.421,
+        "regexp": 1.116,
+        "replace": 2.057,
+        "parse": 1.193,
+        "read": 1.126,
+        "utf8": 9.025,
+        "bytecode": 2.921,
+        "hash": 1.116,
+        "sort": 4.344,
+        "json": 0.361,
+        "gc": 5.62,
+        "keyboard": 23.094
+      },
+      {
+        "startup": 81.74975000000018,
+        "navigate": 1.453,
+        "edit": 1.407,
+        "regexp": 1.113,
+        "replace": 2.065,
+        "parse": 1.143,
+        "read": 1.153,
+        "utf8": 9.295,
+        "bytecode": 2.89,
+        "hash": 1.126,
+        "sort": 4.347,
+        "json": 0.383,
+        "gc": 5.66,
+        "keyboard": 23.711
+      },
+      {
+        "startup": 81.41070799999994,
+        "navigate": 1.305,
+        "edit": 1.382,
+        "regexp": 1.115,
+        "replace": 2.01,
+        "parse": 1.163,
+        "read": 1.195,
+        "utf8": 9.822,
+        "bytecode": 2.927,
+        "hash": 1.132,
+        "sort": 4.447,
+        "json": 0.397,
+        "gc": 5.76,
+        "keyboard": 23.698
+      },
+      {
+        "startup": 81.8401669999993,
+        "navigate": 1.415,
+        "edit": 1.36,
+        "regexp": 1.114,
+        "replace": 2.043,
+        "parse": 1.167,
+        "read": 1.166,
+        "utf8": 9.992,
+        "bytecode": 2.941,
+        "hash": 1.111,
+        "sort": 4.378,
+        "json": 0.368,
+        "gc": 5.636,
+        "keyboard": 23.164
+      },
+      {
+        "startup": 86.08629200000095,
+        "navigate": 1.355,
+        "edit": 1.448,
+        "regexp": 1.119,
+        "replace": 2.019,
+        "parse": 1.201,
+        "read": 1.188,
+        "utf8": 9.53,
+        "bytecode": 2.897,
+        "hash": 1.1,
+        "sort": 4.427,
+        "json": 0.388,
+        "gc": 5.441,
+        "keyboard": 23.996
+      },
+      {
+        "startup": 81.3102919999995,
+        "navigate": 1.354,
+        "edit": 1.384,
+        "regexp": 1.115,
+        "replace": 2.071,
+        "parse": 1.133,
+        "read": 1.136,
+        "utf8": 8.913,
+        "bytecode": 2.912,
+        "hash": 1.119,
+        "sort": 4.355,
+        "json": 0.366,
+        "gc": 5.639,
+        "keyboard": 23.295
+      },
+      {
+        "startup": 81.50512499999962,
+        "navigate": 1.357,
+        "edit": 1.468,
+        "regexp": 1.122,
+        "replace": 2.013,
+        "parse": 1.166,
+        "read": 1.176,
+        "utf8": 9.281,
+        "bytecode": 2.947,
+        "hash": 1.111,
+        "sort": 4.356,
+        "json": 0.375,
+        "gc": 5.68,
+        "keyboard": 23.188
+      },
+      {
+        "startup": 82.28508300000215,
+        "navigate": 1.376,
+        "edit": 1.386,
+        "regexp": 1.127,
+        "replace": 2.006,
+        "parse": 1.114,
+        "read": 1.195,
+        "utf8": 9.268,
+        "bytecode": 2.94,
+        "hash": 1.105,
+        "sort": 4.415,
+        "json": 0.356,
+        "gc": 5.549,
+        "keyboard": 23.759
+      },
+      {
+        "startup": 81.57433299999894,
+        "navigate": 1.346,
+        "edit": 1.421,
+        "regexp": 1.126,
+        "replace": 2.008,
+        "parse": 1.127,
+        "read": 1.189,
+        "utf8": 9.401,
+        "bytecode": 2.944,
+        "hash": 1.117,
+        "sort": 4.421,
+        "json": 0.372,
+        "gc": 5.513,
+        "keyboard": 24.476
+      },
+      {
+        "startup": 81.50420799999836,
+        "navigate": 1.393,
+        "edit": 1.489,
+        "regexp": 1.127,
+        "replace": 2.008,
+        "parse": 1.144,
+        "read": 1.179,
+        "utf8": 9.68,
+        "bytecode": 2.865,
+        "hash": 1.091,
+        "sort": 4.421,
+        "json": 0.383,
+        "gc": 5.554,
+        "keyboard": 23.58
+      },
+      {
+        "startup": 81.73525000000126,
+        "navigate": 1.352,
+        "edit": 1.413,
+        "regexp": 1.11,
+        "replace": 2.013,
+        "parse": 1.169,
+        "read": 1.182,
+        "utf8": 9.788,
+        "bytecode": 2.935,
+        "hash": 1.133,
+        "sort": 4.436,
+        "json": 0.361,
+        "gc": 5.606,
+        "keyboard": 23.115
+      },
+      {
+        "startup": 82.01041699999934,
+        "navigate": 1.406,
+        "edit": 1.312,
+        "regexp": 1.12,
+        "replace": 2.047,
+        "parse": 1.118,
+        "read": 1.19,
+        "utf8": 9.174,
+        "bytecode": 2.885,
+        "hash": 1.126,
+        "sort": 4.426,
+        "json": 0.358,
+        "gc": 5.54,
+        "keyboard": 23.026
+      },
+      {
+        "startup": 82.5207920000004,
+        "navigate": 1.332,
+        "edit": 1.411,
+        "regexp": 1.127,
+        "replace": 2.06,
+        "parse": 1.184,
+        "read": 1.182,
+        "utf8": 9.338,
+        "bytecode": 2.941,
+        "hash": 1.107,
+        "sort": 4.351,
+        "json": 0.368,
+        "gc": 5.494,
+        "keyboard": 23.77
+      },
+      {
+        "startup": 82.12670800000055,
+        "navigate": 1.392,
+        "edit": 1.51,
+        "regexp": 1.114,
+        "replace": 2.024,
+        "parse": 1.186,
+        "read": 1.195,
+        "utf8": 9.479,
+        "bytecode": 2.929,
+        "hash": 1.089,
+        "sort": 4.382,
+        "json": 0.381,
+        "gc": 5.589,
+        "keyboard": 23.341
+      }
+    ],
+    "candidate": [
+      {
+        "startup": 32.516833000000304,
+        "navigate": 1.257,
+        "edit": 1.353,
+        "regexp": 1.071,
+        "replace": 1.668,
+        "parse": 0.718,
+        "read": 0.899,
+        "utf8": 0.65,
+        "bytecode": 0.072,
+        "hash": 0.387,
+        "sort": 0.669,
+        "json": 0.374,
+        "gc": 5.269,
+        "keyboard": 8.947
+      },
+      {
+        "startup": 32.257416000000205,
+        "navigate": 1.244,
+        "edit": 1.344,
+        "regexp": 1.071,
+        "replace": 1.669,
+        "parse": 0.835,
+        "read": 0.902,
+        "utf8": 0.679,
+        "bytecode": 0.074,
+        "hash": 0.396,
+        "sort": 0.677,
+        "json": 0.344,
+        "gc": 5.278,
+        "keyboard": 8.755
+      },
+      {
+        "startup": 32.862999999999865,
+        "navigate": 1.24,
+        "edit": 1.341,
+        "regexp": 1.074,
+        "replace": 1.732,
+        "parse": 0.871,
+        "read": 0.894,
+        "utf8": 0.693,
+        "bytecode": 0.071,
+        "hash": 0.38,
+        "sort": 0.679,
+        "json": 0.344,
+        "gc": 5.292,
+        "keyboard": 8.706
+      },
+      {
+        "startup": 32.5088340000006,
+        "navigate": 1.256,
+        "edit": 1.342,
+        "regexp": 1.091,
+        "replace": 1.669,
+        "parse": 0.825,
+        "read": 0.917,
+        "utf8": 0.777,
+        "bytecode": 0.072,
+        "hash": 0.378,
+        "sort": 0.673,
+        "json": 0.39,
+        "gc": 5.339,
+        "keyboard": 8.775
+      },
+      {
+        "startup": 32.325208000000494,
+        "navigate": 1.252,
+        "edit": 1.349,
+        "regexp": 1.067,
+        "replace": 1.735,
+        "parse": 0.866,
+        "read": 0.885,
+        "utf8": 0.67,
+        "bytecode": 0.071,
+        "hash": 0.379,
+        "sort": 0.661,
+        "json": 0.358,
+        "gc": 5.32,
+        "keyboard": 8.573
+      },
+      {
+        "startup": 32.262375000000176,
+        "navigate": 1.257,
+        "edit": 1.351,
+        "regexp": 1.078,
+        "replace": 1.681,
+        "parse": 0.785,
+        "read": 0.889,
+        "utf8": 0.672,
+        "bytecode": 0.071,
+        "hash": 0.397,
+        "sort": 0.669,
+        "json": 0.358,
+        "gc": 5.26,
+        "keyboard": 8.711
+      },
+      {
+        "startup": 32.43870900000001,
+        "navigate": 1.259,
+        "edit": 1.353,
+        "regexp": 1.074,
+        "replace": 1.731,
+        "parse": 0.82,
+        "read": 0.896,
+        "utf8": 0.647,
+        "bytecode": 0.072,
+        "hash": 0.376,
+        "sort": 0.664,
+        "json": 0.372,
+        "gc": 5.237,
+        "keyboard": 8.754
+      },
+      {
+        "startup": 32.403958999999816,
+        "navigate": 1.261,
+        "edit": 1.345,
+        "regexp": 1.115,
+        "replace": 1.667,
+        "parse": 0.725,
+        "read": 0.935,
+        "utf8": 0.708,
+        "bytecode": 0.072,
+        "hash": 0.384,
+        "sort": 0.674,
+        "json": 0.338,
+        "gc": 5.356,
+        "keyboard": 8.73
+      },
+      {
+        "startup": 32.873582999998874,
+        "navigate": 1.259,
+        "edit": 1.356,
+        "regexp": 1.102,
+        "replace": 1.751,
+        "parse": 0.794,
+        "read": 0.884,
+        "utf8": 0.657,
+        "bytecode": 0.074,
+        "hash": 0.373,
+        "sort": 0.675,
+        "json": 0.355,
+        "gc": 5.305,
+        "keyboard": 8.72
+      },
+      {
+        "startup": 32.51900000000063,
+        "navigate": 1.245,
+        "edit": 1.354,
+        "regexp": 1.113,
+        "replace": 1.672,
+        "parse": 0.777,
+        "read": 0.928,
+        "utf8": 0.684,
+        "bytecode": 0.072,
+        "hash": 0.374,
+        "sort": 0.674,
+        "json": 0.341,
+        "gc": 5.295,
+        "keyboard": 8.628
+      },
+      {
+        "startup": 32.67916699999951,
+        "navigate": 1.309,
+        "edit": 1.36,
+        "regexp": 1.086,
+        "replace": 1.674,
+        "parse": 0.875,
+        "read": 0.898,
+        "utf8": 0.664,
+        "bytecode": 0.075,
+        "hash": 0.378,
+        "sort": 0.677,
+        "json": 0.35,
+        "gc": 5.4,
+        "keyboard": 8.716
+      },
+      {
+        "startup": 32.69870899999994,
+        "navigate": 1.315,
+        "edit": 1.359,
+        "regexp": 1.086,
+        "replace": 1.728,
+        "parse": 0.861,
+        "read": 0.892,
+        "utf8": 0.728,
+        "bytecode": 0.071,
+        "hash": 0.38,
+        "sort": 0.685,
+        "json": 0.352,
+        "gc": 5.409,
+        "keyboard": 8.806
+      },
+      {
+        "startup": 32.60274999999879,
+        "navigate": 1.319,
+        "edit": 1.356,
+        "regexp": 1.104,
+        "replace": 1.659,
+        "parse": 0.866,
+        "read": 0.931,
+        "utf8": 0.66,
+        "bytecode": 0.071,
+        "hash": 0.377,
+        "sort": 0.677,
+        "json": 0.351,
+        "gc": 5.3,
+        "keyboard": 8.598
+      },
+      {
+        "startup": 32.17345800000082,
+        "navigate": 1.249,
+        "edit": 1.35,
+        "regexp": 1.094,
+        "replace": 1.739,
+        "parse": 0.724,
+        "read": 0.923,
+        "utf8": 0.65,
+        "bytecode": 0.071,
+        "hash": 0.374,
+        "sort": 0.661,
+        "json": 0.379,
+        "gc": 5.448,
+        "keyboard": 8.829
+      },
+      {
+        "startup": 32.32462499999933,
+        "navigate": 1.284,
+        "edit": 1.359,
+        "regexp": 1.154,
+        "replace": 1.737,
+        "parse": 0.878,
+        "read": 0.916,
+        "utf8": 0.675,
+        "bytecode": 0.074,
+        "hash": 0.375,
+        "sort": 0.683,
+        "json": 0.357,
+        "gc": 5.363,
+        "keyboard": 8.798
+      },
+      {
+        "startup": 32.445582999999445,
+        "navigate": 1.25,
+        "edit": 1.352,
+        "regexp": 1.118,
+        "replace": 1.742,
+        "parse": 0.807,
+        "read": 0.895,
+        "utf8": 0.691,
+        "bytecode": 0.074,
+        "hash": 0.379,
+        "sort": 0.678,
+        "json": 0.364,
+        "gc": 5.434,
+        "keyboard": 8.756
+      },
+      {
+        "startup": 32.995332999998794,
+        "navigate": 1.277,
+        "edit": 1.366,
+        "regexp": 1.115,
+        "replace": 1.685,
+        "parse": 0.779,
+        "read": 0.92,
+        "utf8": 0.676,
+        "bytecode": 0.073,
+        "hash": 0.386,
+        "sort": 0.683,
+        "json": 0.346,
+        "gc": 5.383,
+        "keyboard": 8.709
+      },
+      {
+        "startup": 32.60158400000179,
+        "navigate": 1.251,
+        "edit": 1.348,
+        "regexp": 1.118,
+        "replace": 1.786,
+        "parse": 0.917,
+        "read": 0.937,
+        "utf8": 0.649,
+        "bytecode": 0.076,
+        "hash": 0.433,
+        "sort": 0.7,
+        "json": 0.368,
+        "gc": 5.615,
+        "keyboard": 8.494
+      },
+      {
+        "startup": 32.62500000000301,
+        "navigate": 1.258,
+        "edit": 1.367,
+        "regexp": 1.103,
+        "replace": 1.747,
+        "parse": 0.853,
+        "read": 0.923,
+        "utf8": 0.678,
+        "bytecode": 0.075,
+        "hash": 0.369,
+        "sort": 0.676,
+        "json": 0.345,
+        "gc": 5.474,
+        "keyboard": 8.831
+      },
+      {
+        "startup": 32.668208000000476,
+        "navigate": 1.256,
+        "edit": 1.36,
+        "regexp": 1.113,
+        "replace": 1.672,
+        "parse": 0.834,
+        "read": 0.926,
+        "utf8": 0.671,
+        "bytecode": 0.075,
+        "hash": 0.391,
+        "sort": 0.69,
+        "json": 0.371,
+        "gc": 5.231,
+        "keyboard": 8.751
+      },
+      {
+        "startup": 32.614959,
+        "navigate": 1.308,
+        "edit": 1.359,
+        "regexp": 1.112,
+        "replace": 1.67,
+        "parse": 0.829,
+        "read": 0.927,
+        "utf8": 0.692,
+        "bytecode": 0.074,
+        "hash": 0.386,
+        "sort": 0.683,
+        "json": 0.363,
+        "gc": 5.286,
+        "keyboard": 8.692
+      },
+      {
+        "startup": 32.860249999998814,
+        "navigate": 1.252,
+        "edit": 1.363,
+        "regexp": 1.103,
+        "replace": 1.685,
+        "parse": 0.857,
+        "read": 0.939,
+        "utf8": 0.652,
+        "bytecode": 0.073,
+        "hash": 0.397,
+        "sort": 0.69,
+        "json": 0.344,
+        "gc": 5.405,
+        "keyboard": 8.69
+      },
+      {
+        "startup": 32.765874999999056,
+        "navigate": 1.253,
+        "edit": 1.359,
+        "regexp": 1.111,
+        "replace": 1.752,
+        "parse": 0.905,
+        "read": 0.917,
+        "utf8": 0.675,
+        "bytecode": 0.075,
+        "hash": 0.377,
+        "sort": 0.697,
+        "json": 0.363,
+        "gc": 5.381,
+        "keyboard": 8.745
+      },
+      {
+        "startup": 32.47375000000119,
+        "navigate": 1.259,
+        "edit": 1.364,
+        "regexp": 1.134,
+        "replace": 1.749,
+        "parse": 0.799,
+        "read": 0.926,
+        "utf8": 0.677,
+        "bytecode": 0.074,
+        "hash": 0.397,
+        "sort": 0.683,
+        "json": 0.381,
+        "gc": 5.367,
+        "keyboard": 8.618
+      }
+    ],
+    "before": [
+      {
+        "startup": 54.05112499999998,
+        "navigate": 2.237,
+        "edit": 2.645,
+        "regexp": 2.228,
+        "replace": 4.919,
+        "parse": 0.874,
+        "read": 2.948,
+        "utf8": 1.321,
+        "bytecode": 5.596,
+        "hash": 2.463,
+        "sort": 1.792,
+        "json": 1.351,
+        "gc": 9.153,
+        "keyboard": 14.644
+      },
+      {
+        "startup": 53.95687500000035,
+        "navigate": 2.327,
+        "edit": 3.115,
+        "regexp": 2.1,
+        "replace": 4.999,
+        "parse": 0.859,
+        "read": 2.835,
+        "utf8": 1.351,
+        "bytecode": 5.619,
+        "hash": 2.51,
+        "sort": 1.792,
+        "json": 1.391,
+        "gc": 9.049,
+        "keyboard": 14.613
+      },
+      {
+        "startup": 54.64283400000048,
+        "navigate": 2.317,
+        "edit": 2.564,
+        "regexp": 2.139,
+        "replace": 4.972,
+        "parse": 0.849,
+        "read": 2.831,
+        "utf8": 1.319,
+        "bytecode": 5.585,
+        "hash": 2.442,
+        "sort": 1.793,
+        "json": 1.375,
+        "gc": 9.005,
+        "keyboard": 14.781
+      },
+      {
+        "startup": 54.83883399999989,
+        "navigate": 2.373,
+        "edit": 2.67,
+        "regexp": 2.225,
+        "replace": 4.891,
+        "parse": 0.85,
+        "read": 2.76,
+        "utf8": 1.366,
+        "bytecode": 5.582,
+        "hash": 2.751,
+        "sort": 1.805,
+        "json": 1.451,
+        "gc": 9.072,
+        "keyboard": 14.802
+      },
+      {
+        "startup": 54.49429100000014,
+        "navigate": 2.287,
+        "edit": 2.657,
+        "regexp": 2.237,
+        "replace": 4.997,
+        "parse": 0.94,
+        "read": 2.751,
+        "utf8": 1.34,
+        "bytecode": 5.591,
+        "hash": 2.473,
+        "sort": 1.808,
+        "json": 1.415,
+        "gc": 9.408,
+        "keyboard": 14.815
+      },
+      {
+        "startup": 54.43737500000001,
+        "navigate": 2.28,
+        "edit": 2.672,
+        "regexp": 2.187,
+        "replace": 4.895,
+        "parse": 0.926,
+        "read": 2.743,
+        "utf8": 1.336,
+        "bytecode": 5.564,
+        "hash": 2.459,
+        "sort": 1.789,
+        "json": 1.425,
+        "gc": 9.357,
+        "keyboard": 14.624
+      },
+      {
+        "startup": 54.92545899999968,
+        "navigate": 2.217,
+        "edit": 2.681,
+        "regexp": 2.248,
+        "replace": 4.872,
+        "parse": 0.874,
+        "read": 2.726,
+        "utf8": 1.349,
+        "bytecode": 5.568,
+        "hash": 2.46,
+        "sort": 1.799,
+        "json": 1.477,
+        "gc": 9.286,
+        "keyboard": 15.132
+      },
+      {
+        "startup": 54.23275000000061,
+        "navigate": 2.345,
+        "edit": 2.696,
+        "regexp": 2.165,
+        "replace": 4.886,
+        "parse": 0.862,
+        "read": 2.747,
+        "utf8": 1.317,
+        "bytecode": 5.613,
+        "hash": 2.45,
+        "sort": 1.793,
+        "json": 1.482,
+        "gc": 9.376,
+        "keyboard": 14.776
+      },
+      {
+        "startup": 54.183208000001315,
+        "navigate": 2.234,
+        "edit": 2.622,
+        "regexp": 2.227,
+        "replace": 4.944,
+        "parse": 0.876,
+        "read": 2.861,
+        "utf8": 1.358,
+        "bytecode": 5.643,
+        "hash": 2.441,
+        "sort": 1.808,
+        "json": 1.349,
+        "gc": 9.222,
+        "keyboard": 15.064
+      },
+      {
+        "startup": 54.3755000000008,
+        "navigate": 2.319,
+        "edit": 2.674,
+        "regexp": 2.212,
+        "replace": 4.854,
+        "parse": 0.869,
+        "read": 2.745,
+        "utf8": 1.36,
+        "bytecode": 5.614,
+        "hash": 2.378,
+        "sort": 1.801,
+        "json": 1.43,
+        "gc": 9.349,
+        "keyboard": 14.65
+      },
+      {
+        "startup": 54.56599999999945,
+        "navigate": 2.215,
+        "edit": 2.653,
+        "regexp": 2.191,
+        "replace": 4.931,
+        "parse": 0.894,
+        "read": 2.818,
+        "utf8": 1.346,
+        "bytecode": 5.596,
+        "hash": 2.483,
+        "sort": 1.801,
+        "json": 1.548,
+        "gc": 9.065,
+        "keyboard": 14.918
+      },
+      {
+        "startup": 54.58770899999976,
+        "navigate": 2.354,
+        "edit": 2.671,
+        "regexp": 2.172,
+        "replace": 4.865,
+        "parse": 0.899,
+        "read": 2.778,
+        "utf8": 1.348,
+        "bytecode": 5.577,
+        "hash": 2.425,
+        "sort": 1.767,
+        "json": 1.461,
+        "gc": 9.36,
+        "keyboard": 15.254
+      },
+      {
+        "startup": 54.59383399999851,
+        "navigate": 2.252,
+        "edit": 2.67,
+        "regexp": 2.212,
+        "replace": 4.876,
+        "parse": 0.87,
+        "read": 2.798,
+        "utf8": 1.368,
+        "bytecode": 5.599,
+        "hash": 2.457,
+        "sort": 1.796,
+        "json": 1.573,
+        "gc": 9.351,
+        "keyboard": 14.862
+      },
+      {
+        "startup": 54.938124999999616,
+        "navigate": 2.327,
+        "edit": 2.677,
+        "regexp": 2.198,
+        "replace": 4.852,
+        "parse": 0.872,
+        "read": 2.834,
+        "utf8": 1.368,
+        "bytecode": 5.594,
+        "hash": 2.444,
+        "sort": 1.803,
+        "json": 1.469,
+        "gc": 9.352,
+        "keyboard": 14.873
+      },
+      {
+        "startup": 56.88408299999992,
+        "navigate": 2.23,
+        "edit": 2.667,
+        "regexp": 2.266,
+        "replace": 4.874,
+        "parse": 0.922,
+        "read": 2.812,
+        "utf8": 1.346,
+        "bytecode": 5.6,
+        "hash": 2.414,
+        "sort": 1.813,
+        "json": 1.389,
+        "gc": 9.467,
+        "keyboard": 14.813
+      },
+      {
+        "startup": 54.85091599999947,
+        "navigate": 2.239,
+        "edit": 2.69,
+        "regexp": 2.21,
+        "replace": 4.876,
+        "parse": 0.867,
+        "read": 2.781,
+        "utf8": 1.398,
+        "bytecode": 5.547,
+        "hash": 2.454,
+        "sort": 1.801,
+        "json": 1.503,
+        "gc": 9.296,
+        "keyboard": 14.853
+      },
+      {
+        "startup": 55.11383300000006,
+        "navigate": 2.211,
+        "edit": 2.679,
+        "regexp": 2.201,
+        "replace": 4.85,
+        "parse": 0.876,
+        "read": 2.783,
+        "utf8": 1.326,
+        "bytecode": 5.594,
+        "hash": 2.443,
+        "sort": 1.796,
+        "json": 1.439,
+        "gc": 9.378,
+        "keyboard": 14.757
+      },
+      {
+        "startup": 57.582624999998444,
+        "navigate": 2.406,
+        "edit": 2.674,
+        "regexp": 2.234,
+        "replace": 4.866,
+        "parse": 0.89,
+        "read": 2.846,
+        "utf8": 1.357,
+        "bytecode": 5.586,
+        "hash": 2.501,
+        "sort": 1.794,
+        "json": 1.439,
+        "gc": 9.158,
+        "keyboard": 14.709
+      },
+      {
+        "startup": 54.517624999999015,
+        "navigate": 2.372,
+        "edit": 2.691,
+        "regexp": 2.207,
+        "replace": 4.839,
+        "parse": 0.896,
+        "read": 2.809,
+        "utf8": 1.408,
+        "bytecode": 5.564,
+        "hash": 2.424,
+        "sort": 1.739,
+        "json": 1.379,
+        "gc": 9.405,
+        "keyboard": 14.78
+      },
+      {
+        "startup": 55.09266700000026,
+        "navigate": 2.216,
+        "edit": 2.702,
+        "regexp": 2.179,
+        "replace": 4.878,
+        "parse": 0.883,
+        "read": 2.769,
+        "utf8": 1.371,
+        "bytecode": 5.571,
+        "hash": 2.51,
+        "sort": 1.734,
+        "json": 1.375,
+        "gc": 9.312,
+        "keyboard": 14.644
+      },
+      {
+        "startup": 55.45883399999951,
+        "navigate": 2.319,
+        "edit": 2.695,
+        "regexp": 2.164,
+        "replace": 4.884,
+        "parse": 0.872,
+        "read": 2.774,
+        "utf8": 1.395,
+        "bytecode": 5.58,
+        "hash": 2.427,
+        "sort": 1.801,
+        "json": 1.386,
+        "gc": 9.313,
+        "keyboard": 14.587
+      },
+      {
+        "startup": 55.57204199999788,
+        "navigate": 2.212,
+        "edit": 2.654,
+        "regexp": 2.203,
+        "replace": 4.907,
+        "parse": 0.925,
+        "read": 2.898,
+        "utf8": 1.327,
+        "bytecode": 5.573,
+        "hash": 2.486,
+        "sort": 1.745,
+        "json": 1.448,
+        "gc": 9.252,
+        "keyboard": 14.739
+      },
+      {
+        "startup": 54.9083330000002,
+        "navigate": 2.332,
+        "edit": 2.708,
+        "regexp": 2.208,
+        "replace": 4.892,
+        "parse": 0.915,
+        "read": 2.751,
+        "utf8": 1.408,
+        "bytecode": 5.614,
+        "hash": 2.404,
+        "sort": 1.803,
+        "json": 1.429,
+        "gc": 9.449,
+        "keyboard": 14.68
+      },
+      {
+        "startup": 55.01133399999958,
+        "navigate": 2.398,
+        "edit": 2.687,
+        "regexp": 2.21,
+        "replace": 4.881,
+        "parse": 0.877,
+        "read": 2.815,
+        "utf8": 1.345,
+        "bytecode": 5.537,
+        "hash": 2.409,
+        "sort": 1.801,
+        "json": 1.363,
+        "gc": 9.394,
+        "keyboard": 14.881
+      }
+    ]
+  }
+}

@@ -364,6 +364,23 @@
 ; Swift emits this exact ARM64 ARC handshake. No general inline assembly.
 (defun li-arc-marker () str
   "call void asm sideeffect \"mov\\09fp, fp\\09\\09// marker for objc_retainAutoreleaseReturnValue\", \"\"()")
+; Some ARM64 C++ headers spell bit reversal with a single instruction.
+; Preserve its exact input/output constraints, including the absence of
+; side effects, clobbers and other operands. Never forward assembly text.
+(defun li-rbit-head () str "tail call i64 asm \"rbit $0, $1\", \"=r,r\"")
+(defun li-rbit-attrs ((attrs str)) bool
+  (or (= attrs "") (and (begins attrs " #") (> (bytes attrs) 2)
+                        (dialect-digits? (slice attrs 2 (bytes attrs))))))
+(defun li-rbit ((ctx node) (dst str) (text str)) str
+  (let* ((start (+ (bytes dst) 3 (bytes (li-rbit-head))))
+         (parts (li-split (slice text start (bytes text)) 32))
+         (arg (li-take parts)) (attrs (li-call-suffix parts))
+         (v (slice arg 5 (- (bytes arg) 1))))
+    (require (and (begins arg "(i64 ") (= (li-end arg) 41)
+                  (or (begins v "%") (integer? v)) (li-rbit-attrs attrs))
+             "import: invalid rbit operand")
+    (li-effect ctx "call")
+    (li-bind ctx dst "i64" (cat4 "(rbit " (li-value ctx v) " " (cat (li-quote attrs) ")")))))
 (defun li-instruction ((ctx node) (src str) (line node)) str
   (let* ((text (tag line))
          (args (li-split (if (begins text "switch ") (slice text 0 (- (bytes text) 2)) text) 44))
@@ -383,6 +400,8 @@
            (li-effect ctx "call")
            (cat4 "(assume-align " (li-value ctx (get parts 0)) " " (cat (li-value ctx (get align 1)) ")"))))
         ((= text (li-arc-marker)) (li-effect ctx "call") "(arc-marker)")
+        ((and (= op "tail") (begins text (cat4 dst " = " (li-rbit-head) "(i64 ")))
+         (li-rbit ctx dst text))
         ((= op "ret")
          (let ((ty (li-take words)))
            (require (= ty (get ctx 6)) "import: return type mismatch")
@@ -461,6 +480,13 @@
              "import: duplicate label")
     (name-insert (at ctx 2) b)
     (push! blocks b)))
+; LLVM numbers an unnamed entry in the same sequence as unnamed
+; parameters. A named argument does not consume a numeric ID.
+(defun li-entry-label ((ctx node)) str
+  (let ((args (at ctx 0)))
+    (decimal (fold (i 0 (size args)) (next 0)
+      (let* ((name (get args i)) (suffix (slice name 1 (bytes name))))
+        (if (dialect-digits? suffix) (+ (integer suffix) 1) next))))))
 (defun li-collect ((ctx node) (lines node) (lo i64) (hi i64)) node
   (let ((blocks (node "")) (switching (node "")) (counter (node "0")) (phis (node "")))
     (fold (i lo hi) (k 0)
@@ -473,7 +499,7 @@
                         "import: invalid label")
                (li-new-block ctx blocks (slice label 0 (- (bytes label) 1)))))
             (else
-              (when (= (size blocks) 0) (li-new-block ctx blocks "0") (tick counter))
+              (when (= (size blocks) 0) (li-new-block ctx blocks (li-entry-label ctx)) (tick counter))
               (let* ((block (at blocks (- (size blocks) 1)))
                      (code (li-trim (li-note ctx raw (pos counter)))))
                 (cond

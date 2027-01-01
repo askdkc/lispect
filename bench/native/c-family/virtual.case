@@ -1,0 +1,29 @@
+// FILE provider.cpp
+#include "model.hpp"
+namespace {
+struct Derived final:Base {uint64_t evaluate(uint64_t x) const override{return x*3+7;}};
+struct Other final:Base {uint64_t evaluate(uint64_t x) const override{return x*5-2;}};
+static const Derived singleton;
+static const Other other;
+}
+const Base *instance(){return &singleton;}
+const Base *alternative(){return &other;}
+// FILE consumer.cpp
+#include "model.hpp"
+uint64_t loop(uint64_t n){auto p=instance();uint64_t z=0;for(uint64_t i=0;i<n;i++)z+=p->evaluate(i);return z;}
+uint64_t unknown(const Base*p,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;i++)z+=p->evaluate(i);return z;}
+// FILE driver.cpp
+#include "model.hpp"
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+extern uint64_t loop(uint64_t),unknown(const Base*,uint64_t);
+uint64_t now(){timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){if(argc==1){for(uint64_t n=0;n<5000;n++){uint64_t a=n*(n-1)/2;assert(loop(n)==3*a+7*n&&unknown(alternative(),n)==5*a-2*n&&unknown(instance(),n)==3*a+7*n);}puts("5000 loop and unknown dynamic dispatch controls");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now(),z=loop(n),e=now()-t;assert(z==3*(n*(n-1)/2)+7*n);printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);}
+// FILE model.hpp
+#pragma once
+#include <stdint.h>
+struct Base { virtual uint64_t evaluate(uint64_t) const=0; };
+const Base *instance();
+const Base *alternative();

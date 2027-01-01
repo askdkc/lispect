@@ -1,0 +1,30 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t masked_sum(uint64_t lo,uint64_t hi,uint64_t mask){uint64_t n=0;for(uint64_t i=lo;i<hi;i++)n+=i&mask;return n;}
+uint64_t masked_ctl(uint64_t lo,uint64_t hi,uint64_t mask){uint64_t n=0;for(uint64_t i=lo;i<hi;i++)n+=i|mask;return n;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t masked_sum(uint64_t,uint64_t,uint64_t),masked_ctl(uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t a,uint64_t b,uint64_t d,int ctl){uint64_t z=0;for(uint64_t i=a;i<b;i++)z+=ctl?(i|d):(i&d);return z;}
+static uint64_t oracle(uint64_t a,uint64_t b,uint64_t m){if(a>=b)return 0;uint64_t sum=0;for(int i=0;i<64;i++){__uint128_t half=(__uint128_t)1<<i,cycle=half*2;if(!(m&(uint64_t)half))continue;__uint128_t x=a,y=b,rx=x%cycle,ry=y%cycle;__uint128_t cx=(x/cycle)*half+(rx>half?rx-half:0),cy=(y/cycle)*half+(ry>half?ry-half:0);sum+=(uint64_t)((cy-cx)*half);}return sum;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint64_t a[]={0,1,2,255,256,257,UINT64_MAX-1,UINT64_MAX,1ULL<<63,(1ULL<<63)-1};for(unsigned i=0;i<10;i++)for(unsigned j=0;j<10;j++)for(unsigned k=0;k<10;k++)assert(masked_sum(a[i],a[j],a[k])==oracle(a[i],a[j],a[k]));for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t l=s;s=s*6364136223846793005ULL+1;uint64_t h=s;s=s*6364136223846793005ULL+1;assert(masked_sum(l,h,s)==oracle(l,h,s));}puts("65536 full-width ranges+1000 edge triples");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t l=s,h=l+i%1025;s=s*6364136223846793005ULL+1;if(i&128)h=l-1;assert(masked_sum(l,h,s)==ref(l,h,s,0));assert(masked_ctl(l,h,s)==ref(l,h,s,1));}puts("65536 random and OR control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;uint64_t l=s>>1;s=s*6364136223846793005ULL+1;z+=masked_sum(l,l+524288+(i&127),s);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

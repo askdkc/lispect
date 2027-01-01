@@ -1,0 +1,19 @@
+[
+  {
+    "schema": 1,
+    "region": "r0",
+    "rule": "window.residual",
+    "parameters": {"index": "j", "upper": "i", "width": "w"},
+    "requires": ["positive-width", "stable-inputs"],
+    "retain": []
+  },
+  {
+    "schema": 1,
+    "region": "r0",
+    "rule": "window.residual",
+    "parameters": {"index": "j", "upper": "i", "width": "w"},
+    "requires": ["positive-width", "stable-inputs"],
+    "retain": ["same-document"],
+    "bounds": {"lo": ["max", 0, ["+", ["-", "i", "w"], 1]], "hi": ["+", "i", 1]}
+  }
+]

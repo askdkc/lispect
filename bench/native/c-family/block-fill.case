@@ -1,0 +1,45 @@
+// FILE provider.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void fill32(unsigned char *d,unsigned char c){__builtin_memset(d,c,32);}
+void fill32_ctl(unsigned char *d,unsigned char c){__builtin_memset(d,c,31);}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void fill32(unsigned char*,unsigned char);
+void fill32_ctl(unsigned char*,unsigned char);
+void fill_blocks(unsigned char*d,unsigned char c,size_t n){for(size_t i=0;i<n;i++)fill32(d+i*32,c);}
+void fill_control(unsigned char*d,unsigned char c,size_t n){for(size_t i=0;i<n;i++)fill32_ctl(d+i*32,c);}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void fill_blocks(unsigned char*,unsigned char,size_t),fill_control(unsigned char*,unsigned char,size_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t z=0;long ps=sysconf(_SC_PAGESIZE);unsigned char*d=(unsigned char*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(d!=MAP_FAILED);assert(!mprotect(d+ps,ps,PROT_NONE));size_t n=ps/32;
+ if(argc==1){for(unsigned c=0;c<256;c++)for(size_t k=0;k<=n;k++){memset(d,0xa5,ps);fill_blocks(d+ps-k*32,(unsigned char)c,k);for(size_t j=ps-k*32;j<(size_t)ps;j++)assert(d[j]==c);if(k<n)assert(d[ps-k*32-1]==0xa5);}fill_blocks(NULL,7,0);memset(d,0xa5,ps);fill_control(d,31,n);for(size_t j=0;j<(size_t)ps;j++)assert(d[j]==(j%32==31?0xa5:31));puts("256 values, all guard-page suffixes, zero/null, 31-byte hole control");return 0;}
+ uint64_t r=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<r;i++){fill_blocks(d,(unsigned char)i,n);z+=d[(i*31)%(size_t)ps]+d[(i*31+97)%(size_t)ps];}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

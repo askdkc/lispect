@@ -92,6 +92,8 @@ compile_emacs_source() {
 }
 # Route source trees before delegating ordinary single-file compilations.
 case "${1-}" in
+    compile-c-closed|compile-owned)
+        exec /bin/sh "$root/tools/compile-file" "$root" "$@" ;;
     compile)
         shift
         case "${1-}" in

@@ -213,8 +213,8 @@
   (push! (at f 5) (iv-num (arm-pc f)))
   (fold (j 3 (- (size b) 1)) (k 0) (ia-statement f (at b j)) 0)
   (ia-end f fn (at b (- (size b) 1)) frame))
-(defun ia-function ((fn node) (symbols node)) str
-  (let* ((series (ir-series-plan fn)) (abi (at (at fn 1) 1)) (name (eu-text (at (at fn 1) 0)))
+(defun ia-function ((fn node) (symbols node) (policy node)) str
+  (let* ((series (ir-series-select fn policy "ssa/packet")) (abi (at (at fn 1) 1)) (name (eu-text (at (at fn 1) 0)))
          (nargs (eu-num (at fn 3))) (slots (at fn 4)) (n (size slots))
          (frame (logand (+ (* 24 n) 15) -16))
          (f (add (two "0" slots (node "")) (share symbols))) (calls (node "")) (linkage (node "")))
@@ -230,7 +230,7 @@
                            (cat "arm64: unsupported linkage or ABI " (tag attr)))))))
     (require (not (repl-contains (eu-text (at abi 2)) "section")) "arm64: custom function section")
     (fold (i 0 3) (k 0) (push! f (node "")) 0)
-    (if (found series) (ir-series-emit f series)
+    (if (found series) (ir-series-emit f fn series)
       (progn
         (ir-ao-optimize fn)
         (arm-word f 2847898621) ; stp x29,x30,[sp,#-16]!
@@ -277,7 +277,7 @@
          (else false)) "arm64: unsupported Swift entry metadata")
        (put out "swift-entry"))
       (else (require (= name "@llvm.used") "arm64: unsupported global data")))))
-(defun ir-arm-module ((forms node)) unit
+(defun ir-arm-module ((forms node) (policy node)) unit
   (let ((out (node "")) (symbols (node "")))
     (each forms (lambda ((x node)) unit
       (cond ((= (head x) "native") (push! symbols (one (eu-text (at (at x 1) 0)) (node "function"))))
@@ -290,7 +290,7 @@
              (push! symbols (one "@printf" (node "printf"))))
             (else (progn0)))))
     (each forms (lambda ((x node)) unit
-      (cond ((= (head x) "native") (put out (ia-function x symbols)))
+      (cond ((= (head x) "native") (put out (ia-function x symbols policy)))
             ((= (head x) "target-triple")
              (require (begins (eu-text (at x 1)) "arm64-apple-macosx") "arm64: incompatible target"))
             ((= (head x) "data-layout")
@@ -300,4 +300,5 @@
             ((= (head x) "lto") (error "arm64: LTO unsupported"))
             (else (progn0)))))
     (require (and (> (size out) 0) (fold (i 0 (size forms)) (any false) (or any (= (head (at forms i)) "native")))) "arm64: no native functions")
+    (when (found policy) (opt-write policy))
     (print (join out "\n"))))

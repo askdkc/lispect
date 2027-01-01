@@ -1,0 +1,30 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+int contains(const unsigned char (&x)[4096],unsigned char needle)
+#else
+int contains(const unsigned char x[static 4096],unsigned char needle)
+#endif
+{for(uint64_t i=0;i<4096;i++)if(x[i]==needle)return 1;return 0;}
+int control(const unsigned char*x,unsigned char needle){for(uint64_t i=0;i<4096;i++)if(x[i]==needle)return 1;return 0;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern int contains(const unsigned char(&)[4096],unsigned char);
+#define CHECK(p,n) contains(*(const unsigned char(*)[4096])(p),(n))
+#else
+extern int contains(const unsigned char[static 4096],unsigned char);
+#define CHECK(p,n) contains((p),(n))
+#endif
+extern int control(const unsigned char*,unsigned char);
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){long page=sysconf(_SC_PAGESIZE);assert(page>=4096);unsigned char*p=(unsigned char*)mmap(0,page*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED&&mprotect(p+page,page,PROT_NONE)==0);p+=page-4096;memset(p,0x80,4096);if(argc==1){assert(!CHECK(p,255)&&CHECK(p,128));for(int i=0;i<4096;i++){p[i]=255;assert(CHECK(p,255)&&control(p,255));p[i]=128;}puts("4096 positions, misses, high bytes, guard page, unbounded control");}else{uint64_t n=strtoull(argv[1],0,10);p[4095]=255;uint64_t t=now(),s=0;for(uint64_t i=0;i<n;i++)s+=CHECK(p,(i&1)?255:254);uint64_t e=now()-t;assert(s==n/2);printf("%llu %llu\n",(unsigned long long)s,(unsigned long long)e);}munmap(p-(page-4096),page*2);}

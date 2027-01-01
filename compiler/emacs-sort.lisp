@@ -5,6 +5,8 @@
   (read-all "
     (ts_is_int i64 item) (ts_int i64 item) (ts_fix item i64) (ts_digit i64 i64 i64)
     (ts_flip i64 sort-state i64)
+    (ts_numeric_order i64 item)
+    (ts_dense i64 sort-state i64 i64)
     (ts_pred item sort-state) (ts_keyfn item sort-state) (ts_autoload item sort-state)
     (ts_set_pred i64 sort-state item) (ts_size i64 sort-state)
     (ts_symbol i64 item) (ts_indirect item item) (ts_head item item)

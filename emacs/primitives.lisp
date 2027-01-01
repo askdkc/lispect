@@ -53,12 +53,11 @@
 ; 3 searches association keys and 4 searches association values,
 ; and 5 counts a proper list with errors on cycles or dotted tails.
 (defun lp_dp_list_hit ((mode i64) (cell item) (key item)) i64
-  (if (or (< mode 2) (= mode 5)) 0
-    (let* ((v (dp_first cell)))
-      (if (= mode 2) (lp_dp_eq v key)
-        (if (/= (lp_dp_consp v) 0)
-            (lp_dp_eq (if (= mode 3) (dp_first v) (dp_rest v)) key)
-          0)))))
+  (let* ((v (dp_first cell)))
+    (if (= mode 2) (lp_dp_eq v key)
+      (if (/= (lp_dp_consp v) 0)
+          (lp_dp_eq (if (= mode 3) (dp_first v) (dp_rest v)) key)
+        0))))
 
 ; The checkpoint moves at lengths 2, 6, 14, ... . Beyond 65534 the
 ; iterator also polls once per 65536 steps between checkpoints.
@@ -69,7 +68,7 @@
         (if (= mode 1) (if (= tail 0) (dp_length n) (dp_nil))
           (if (= mode 5) (if (= tail 0) (dp_length n) (dp_bad_list tail))
             (if (= tail 0) (dp_nil) (dp_bad_list original)))))
-    (if (/= (lp_dp_list_hit mode tail key) 0)
+    (if (and (>= mode 2) (/= mode 5) (/= (lp_dp_list_hit mode tail key) 0))
         (if (= mode 2) tail (dp_first tail))
       (let* ((len (+ n 1))
              (before (if (and (= mode 1) (= (logand len 65535) 0)) (dp_poll) 0))
@@ -1670,9 +1669,7 @@
       (if (and (> rest 0) (< rest 16)) (dp_invalid) rest))))
 
 (defun lp_dp_pool_scan ((index i64)) i64
-  (if (= index 256) index
-    (if (/= (dp_pool_present index) 0) index
-      (lp_dp_pool_scan (+ index 1)))))
+  (if (or (< index 0) (> index 256)) (dp_invalid) (dp_pool_next index)))
 
 (defun lp_dp_pool_pick ((need i64)) i64
   (if (> need 2040) (dp_invalid)

@@ -27,6 +27,9 @@
            (require (< (pos p) (bytes src)) "C: unterminated comment") (mo-step p 2))
           ((or (nc-alpha a) (nc-digit a))
            (while (or (nc-alpha (peek src (pos p))) (nc-digit (peek src (pos p)))) (tick p))
+           (when (and (nc-digit a) (= (peek src (pos p)) 46) (nc-digit (peek src (+ 1 (pos p)))))
+             (tick p)
+             (while (nc-digit (peek src (pos p))) (tick p)))
            (put out (slice src i (pos p))))
           ((= a 34)
            (while (and (< (pos p) (bytes src)) (/= (peek src (pos p)) 34))
@@ -37,6 +40,8 @@
           ((= a 39)
            (require (and (= (peek src (+ i 2)) 39) (/= (peek src (+ i 1)) 92)) "C: expected one character")
            (put out (decimal (byte-at src (+ i 1)))) (mo-step p 2))
+          ((and (or (= pair "<<") (= pair ">>")) (= (peek src (+ i 2)) 61))
+           (put out (cat pair "=")) (mo-step p 2))
           ((and (= (bytes pair) 2) (nc-in pair "== != <= >= && || ++ -- -> << >> += -= *= /= %= ^= &= |= ::")) (put out pair) (tick p))
           (else (put out (slice src i (+ i 1)))))))
     out))
@@ -55,6 +60,7 @@
 (defun nc-unsigned ((ty str)) bool (nc-in ty "b h t j m y"))
 (defun nc-type-ir ((ty str)) str
   (cond ((= ty "v") "void") ((nc-pointer ty) "ptr") ((= ty "b") "i1")
+        ((= ty "d") "double")
         ((nc-in ty "c a h") "i8") ((nc-in ty "s t") "i16")
         ((nc-in ty "i j") "i32") ((nc-in ty "l m x y") "i64")
         ((begins ty "R") (cat "%struct." (nc-base ty)))
@@ -79,7 +85,7 @@
 
 (defun nc-types () node
   (read-all "(void v) (char c) (int i) (short s) (long l) (unsigned j) (signed i)
-    (_Bool b) (struct record) (const qualifier)"))
+    (_Bool b) (double d) (struct record) (const qualifier)"))
 (defun nc-type-start ((m node) (p node)) bool (found (lookup (at m 2) (nc-look p))))
 (defun nc-type ((m node) (p node)) str
   (let* ((qual (nc-eat p "const")) (u (nc-eat p "unsigned"))
@@ -95,36 +101,61 @@
                 (else
                  (let* ((s (nc-pop p)) (entry (lookup (at m 2) s)))
                    (require (found entry) (cat "C: unknown type " s)) (get entry 0)))))))
+    (when (= (tag ty) "d") (require (/= (tag m) "objc") "Objective-C: unsupported double ABI"))
     (when (or qual (nc-eat p "const")) (set-tag! ty (cat "K" (tag ty))))
     (while (nc-eat p "*") (set-tag! ty (cat "P" (tag ty))))
     (tag ty)))
-(defun nc-unqual ((ty str)) str (if (begins ty "K") (nc-base ty) ty))
+(defun nc-unqual ((ty str)) str
+  (cond ((begins ty "V") (nc-unqual (nc-base ty))) ((begins ty "K") (nc-base ty)) (else ty)))
 (defun nc-type-name ((ty str)) str
   (cond ((nc-pointer ty) (cat "P" (nc-type-name (nc-base ty))))
         ((begins ty "K") (cat "K" (nc-type-name (nc-base ty))))
         ((begins ty "R") (cat (decimal (- (bytes ty) 1)) (nc-base ty)))
         (else ty)))
+; Itanium substitutions are numbered in completion order, including
+; intermediate qualified types, the array and the reference itself.
+(defun nc-abi-index ((i i64)) str
+  (let ((low (rem i 36)))
+    (cat (if (< i 36) "" (nc-abi-index (/ i 36)))
+         (slice "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ" low (+ low 1)))))
+(defun nc-abi-remember ((seen node) (key str) (body str)) str
+  (let ((n (size seen)))
+    (push! seen (one key (node (if (= n 0) "S_" (cat3 "S" (nc-abi-index (- n 1)) "_")))))
+    body))
+(defun nc-abi-nested ((seen node) (ty str)) str
+  (let ((prior (lookup seen ty)))
+    (cond ((found prior) (get prior 0))
+          ((or (nc-pointer ty) (begins ty "K") (begins ty "V"))
+           (nc-abi-remember seen ty (cat (slice ty 0 1) (nc-abi-nested seen (nc-base ty)))))
+          ((begins ty "R") (nc-abi-remember seen ty (nc-type-name ty)))
+          (else (nc-type-name ty)))))
+(defun nc-arg-symbol ((a node) (seen node)) str
+  (if (= (size a) 3)
+    (let* ((elem (nc-base (get a 0))) (prefix (cat3 "A" (get a 1) "_"))
+           (array (cat prefix elem)) (ref (cat "&" array)) (prior (lookup seen ref)))
+      (if (found prior) (get prior 0)
+        (let ((body (nc-abi-remember seen array (cat prefix (nc-abi-nested seen elem)))))
+          (nc-abi-remember seen ref (cat "R" body)))))
+    (nc-abi-nested seen (get a 0))))
 (defun nc-symbol ((m node) (name str) (params node) (clink bool) (local bool)) str
   (if (or clink (/= (tag m) "cpp") (= name "main")) (cat "@" name)
     (let ((parts (node "")) (seen (node "")))
       (unless (= (get m 10) "")
-        (put parts "N") (put parts (decimal (bytes (get m 10)))) (put parts (get m 10)))
+        (put seen "namespace") (put parts "N") (put parts (decimal (bytes (get m 10)))) (put parts (get m 10)))
       (when local (put parts "L"))
       (put parts (decimal (bytes name))) (put parts name)
       (unless (= (get m 10) "") (put parts "E"))
       (when (= (size params) 0) (put parts "v"))
       (each params (lambda ((a node)) unit
-        (let ((t0 (get a 0)))
-          (when (or (nc-pointer t0) (begins t0 "R"))
-            (require (not (found (lookup seen t0))) "C++: repeated compound parameter type")
-            (put seen t0))
-          (put parts (nc-type-name t0)))))
+        (put parts (nc-arg-symbol a seen))))
       (cat "@_Z" (join parts "")))))
 ; Values are (source type, operand [, lvalue]). The IR has separate
 ; tokens for numbered SSA slots and quoted immediates.
 (defun nc-val ((ty str) (operand str)) node (one ty (node operand)))
 (defun nc-const ((ty str) (n i64)) node (nc-val ty (li-quote (decimal n))))
-(defun nc-place ((ty str) (addr str)) node (two ty (node addr) (node "lvalue")))
+(defun nc-place ((ty str) (addr str)) node
+  (if (begins ty "V") (two (nc-base ty) (node addr) (node "volatile"))
+    (two ty (node addr) (node "lvalue"))))
 (defun nc-num ((s str)) node
   (let* ((v (lower s)) (hex (begins v "0x")) (end (iv-num (bytes v))))
     (while (and (> (pos end) 0) (or (= (peek v (- (pos end) 1)) 117) (= (peek v (- (pos end) 1)) 108)))
@@ -178,12 +209,13 @@
     (let ((ty (nc-unqual (tag v))))
       (require (nc-abi-type (at f 0) ty) "C: unsupported aggregate load")
       (nc-init-event f (get v 0) "read")
-      (nc-bind f ty (cat4 "(read \"\" " (get v 0) " " (cat (nc-align ty) ")"))))))
+      (nc-bind f ty (cat4 (if (= (get v 1) "volatile") "(read \"volatile \" " "(read \"\" ")
+                          (get v 0) " " (cat (nc-align ty) ")"))))))
 (defun nc-cmp ((f node) (op str) (a node) (b node)) node
   (nc-bind f "b" (cat4 "(compare icmp " (li-quote op) " "
     (cat4 (nc-type-ir (tag a)) " " (get a 0) (cat3 " " (get b 0) ")")))))
 (defun nc-truth ((f node) (v node)) node
-  (require (nc-scalar (tag v)) "C: expected condition")
+  (require (and (nc-scalar (tag v)) (/= (tag v) "d")) "C: expected integer or pointer condition")
   (if (= (tag v) "b") v
     (nc-cmp f "ne" v (nc-val (tag v) (if (nc-pointer (tag v)) "\"null\"" "\"0\"")))))
 ; Preserve a known index through the usual integer conversions. This lets
@@ -200,12 +232,17 @@
 (defun nc-cast ((f node) (v node) (to str)) node
   (let* ((src (tag v)) (same (= src to)))
     (require (or (and (nc-scalar src) (nc-scalar to)) (and same (nc-small-record (at f 0) to))) "C: incompatible types")
-    (cond (same v) ((= to "b") (nc-truth f v))
+    (cond (same v)
+          ((or (= src "d") (= to "d")) (fail "C: unsupported binary64 conversion"))
+          ((= to "b") (nc-truth f v))
           ((nc-pointer to)
            (cond ((and (= src "Pv") (/= (tag (at f 0)) "cpp")) (nc-val to (get v 0)))
                  ((and (not (nc-pointer src)) (= (get v 0) "\"0\"")) (nc-val to "\"null\""))
                  ((and (nc-pointer src) (or (= (nc-base to) (cat "K" (nc-base src)))
-                                            (and (= to "Pv") (not (begins src "PK"))))) (nc-val to (get v 0)))
+                                            (= (nc-base to) (cat "V" (nc-base src)))
+                                            (= (nc-base to) (cat "VK" (nc-base src)))
+                                            (and (= to "Pv") (not (begins src "PK"))
+                                                 (not (begins src "PV"))))) (nc-val to (get v 0)))
                  (else (error (cat4 "C: incompatible pointer " src " -> " to)) (missing))))
           ((nc-pointer src) (error "C: implicit pointer to integer") (missing))
           ((integer? (nc-integer-token v))
@@ -219,7 +256,7 @@
   (require (and (= (size dst) 2) (not (begins (tag dst) "K"))) "C: expected writable lvalue")
   (let* ((ty (tag dst)) (x (nc-cast f v ty)))
     (nc-init-event f (get dst 0) "write")
-    (nc-line f (cat4 "(write \"\" " (nc-type-token ty) " "
+    (nc-line f (cat4 (if (= (get dst 1) "volatile") "(write \"volatile \" " "(write \"\" ") (nc-type-token ty) " "
       (cat4 (get x 0) " " (get dst 0) (cat3 " " (nc-align ty) ")")))) x))
 (defun nc-branch ((f node) (v node) (yes node) (no node)) unit
   (nc-end f (two (get (nc-truth f v) 0) yes no)))
@@ -265,6 +302,10 @@
 (defun nc-bin ((f node) (op str) (left node) (right node)) node
   (let* ((a (tag left)) (b (tag right)) (ptr (or (nc-pointer a) (nc-pointer b))))
     (cond
+      ((or (= a "d") (= b "d"))
+       (require (and (= a "d") (= b "d") (nc-in op "+ - * /")) "C: expected binary64 arithmetic")
+       (let ((code (cond ((= op "+") "fadd") ((= op "-") "fsub") ((= op "*") "fmul") (else "fdiv"))))
+         (nc-bind f "d" (cat4 "(binary " code " \"\" " (cat4 (get left 0) " " (get right 0) ")")))))
       ((and ptr (= op "+")) (if (nc-pointer a) (nc-offset f left right) (nc-offset f right left)))
       ((and ptr (= op "-") (nc-pointer a))
        (nc-offset f left (nc-bin f "-" (nc-const "l" 0) (nc-cast f right "l"))))
@@ -341,6 +382,8 @@
     (let ((variadic (> (size sig) 5)))
       (require (if variadic (>= (size args) (size ps)) (= (size ps) (size args)))
                (cat "C: wrong argument count for " (tag sig))))
+    (each ps (lambda ((a node)) unit
+      (require (or (/= (size a) 3) (/= (get a 2) "reference")) "C++: call requires array reference")))
     (put call "invoke") (put call "\"\"") (put call (li-quote (if (= attr "") "" (cat attr " "))))
     (put call (if (> (size sig) 5) (li-quote (get sig 5)) "\"\"")) (put call (li-quote (get sig 1))) (put call "\"\"")
     (fold (i 0 (size ps)) (k 0)
@@ -349,6 +392,7 @@
                                        " " (get v 0) ")")))) 0)
     (fold (i (size ps) (size args)) (k 0)
       (let* ((v (at args i)) (a (nc-cast f v (nc-promo (tag v)))))
+        (require (/= (tag a) "d") "C: variadic binary64 argument unsupported")
         (put call (cat4 "(" (nc-type-ir (tag a)) " \"\" " (cat (get a 0) ")")))) 0)
     (if (= ty "v") (progn (nc-line f (cat3 "(do " (li-form call) ")")) (nc-val "v" ""))
       (nc-bind f ty (li-form call)))))
@@ -392,15 +436,31 @@
             (set-at! m 2 scope0)
             sig))))))
 
+; Preserve the checked intrinsic in the typed module. The ordinary
+; Darwin emitter handles constant and variable lengths, including zero.
+; A volatile or const destination is never silently unqualified.
+(defun nc-byte-fill ((f node) (args node)) node
+  (require (and (= (size args) 3) (nc-in (get args 0) "Pc Pa Ph")
+                (nc-in (get args 1) "i j l m x y c a h s t")
+                (nc-in (get args 2) "i j l m x y c a h s t")) "C: unsupported memset arguments")
+  (let* ((m (at f 0)) (addr (get (at args 0) 0))
+         (v (nc-cast f (at args 1) "h")) (count (nc-cast f (at args 2) "m"))
+         (decl "(extern \"@llvm.memset.p0.i64\" void \"\" \"\" (ptr \"\") (i8 \"\") (i64 \"\") (i1 \"immarg\"))"))
+    (unless (found (lookup (at m 1) decl)) (put (at m 1) decl))
+    (nc-line f (cat4 "(do (invoke \"\" \"\" \"\" \"@llvm.memset.p0.i64\" \"\" (ptr \"\" " addr
+                ") (i8 \"\" " (cat4 (get v 0) ") (i64 \"\" " (get count 0) ") (i1 \"\" \"false\")))")))
+    (nc-val "Pv" addr)))
 (defun nc-call ((f node) (p node) (env node) (s str)) node
   (let* ((m (at f 0)) (args (node "")))
     (unless (nc-eat p ")")
       (push! args (nc-expr f p env 1))
       (while (nc-eat p ",") (push! args (nc-expr f p env 1)))
       (nc-need p ")"))
-    (let ((sig (nc-resolve m s args)))
-      (require (and (found sig) (not (found (lookup env s)))) (cat "C: unknown function " s))
-      (nc-invoke f sig args))))
+    (if (and (= s "__builtin_memset") (not (found (lookup env s))) (not (found (lookup (at m 0) s))))
+      (nc-byte-fill f args)
+      (let ((sig (nc-resolve m s args)))
+        (require (and (found sig) (not (found (lookup env s)))) (cat "C: unknown function " s))
+        (nc-invoke f sig args)))))
 (defun nc-receiver ((f node) (p node) (env node)) node
   (let* ((m (at f 0)) (decl (lookup (at m 2) (nc-look p)))
          (class0 (and (found decl) (begins (get decl 0) "O") (not (found (lookup env (nc-look p))))))
@@ -442,6 +502,15 @@
            (nc-in (nc-unqual (nc-base to)) "c a h"))
     (nc-val to (get v 0))
     (nc-cast f v to)))
+; Accept a bounded plain decimal and delegate nearest-even encoding
+; to the existing ARM64 literal converter. Do not parse through float.
+(defun nc-double ((s str)) node
+  (let* ((dot (li-locate s 46)) (literal (cat s "e+00")))
+    (require (and (<= (bytes s) 13) (dialect-digits? (slice s 0 dot))
+                  (dialect-digits? (slice s (+ dot 1) (bytes s))))
+             "C: unsupported binary64 literal")
+    (ea-real literal false)
+    (nc-val "d" (li-quote literal))))
 (defun nc-primary ((f node) (p node) (env node)) node
   (let* ((s (nc-pop p)) (m (at f 0)) (v (node "")))
     (push! v (cond
@@ -460,6 +529,7 @@
       ((= s "&")
        (let ((x (nc-primary f p env)))
          (require (= (size x) 2) "C: address of non-lvalue")
+         (require (/= (get x 1) "volatile") "C: pointer to volatile storage unsupported")
          (require (not (found (lookup (at f 4) (get x 0)))) "C: uninitialized local address escapes")
          (nc-val (cat "P" (tag x)) (get x 0))))
       ((or (= s "++") (= s "--"))
@@ -468,9 +538,12 @@
       ((= s "!") (nc-cmp f "eq" (nc-truth f (nc-load f (nc-primary f p env))) (nc-const "b" 0)))
       ((or (= s "+") (= s "-") (= s "~"))
        (let* ((x (nc-load f (nc-primary f p env))) (ty (nc-promo (tag x))))
-         (if (= s "~") (nc-bin f "^" x (nc-const ty -1))
-           (nc-bin f s (nc-const ty 0) x))))
-      ((nc-digit (peek s 0)) (nc-num s))
+         (cond ((= ty "d")
+                (require (/= s "~") "C: integer operand required")
+                (if (= s "-") (nc-bind f "d" (cat3 "(fneg " (get x 0) ")")) x))
+               ((= s "~") (nc-bin f "^" x (nc-const ty -1)))
+               (else (nc-bin f s (nc-const ty 0) x)))))
+      ((nc-digit (peek s 0)) (if (repl-contains s ".") (nc-double s) (nc-num s)))
       ((= (peek s 0) 34) (nc-lit m (eu-text (at (read-all s) 0))))
       ((and (= (tag m) "cpp") (nc-eat p "::"))
        (let ((key (cat3 s "::" (nc-id p)))) (nc-need p "(") (nc-call f p env key)))
@@ -487,10 +560,18 @@
           (set-at! v 0 (nc-member f (if (= op ".") (nc-val (cat "P" (tag x)) (get x 0)) (nc-load f x)) (nc-id p))))))
     (at v 0)))
 (defun nc-expr ((f node) (p node) (env node) (rank i64)) node
-  (let* ((raw (nc-primary f p env))
-         (lhs (one "" (if (and (= rank 1) (nc-eat p "="))
-                          (nc-store f raw (nc-expr f p env 1))
-                          (nc-load f raw)))))
+  (let* ((begin (pos p)) (raw (nc-primary f p env))
+         (lhs (one "" (cond
+                       ((nc-in (nc-look p) "++ --")
+                        ; One lvalue evaluation, including the final
+                        ; failed test of an unsigned countdown.
+                        (let* ((op (nc-pop p)) (prior (nc-load f raw)))
+                          (require (and (= (pos p) (+ begin 2)) (nc-word (get p begin))
+                                        (nc-in (tag prior) "j m y")) "C: expected unsigned postfix variable")
+                          (nc-store f raw (nc-bin f (if (= op "--") "-" "+") prior (nc-const "i" 1)))
+                          prior))
+                       ((and (= rank 1) (nc-eat p "=")) (nc-store f raw (nc-expr f p env 1)))
+                       (else (nc-load f raw))))))
     (while (>= (nc-rank (nc-look p)) rank)
       (let* ((op (nc-pop p)) (next (+ 1 (nc-rank op))) (left (at lhs 0)))
         (if (or (= op "&&") (= op "||"))
@@ -511,17 +592,20 @@
             (nc-edge f done b)
             (let ((id (nc-slot f (tag a)))) (nc-bb f done id) (nc-val (tag a) id)))))
       (at lhs 0))))
-; Locals are initially addressable. The common promotion pass converts
-; non-escaping initialized cells to SSA, including loop-carried values.
+; C-family declarations here all have fixed size. Reserve one slot per
+; declaration in the entry block. A stack operation in a loop would otherwise
+; grow SP on every iteration, including for address-taken records and arrays.
+; Initializers and definite-initialization events stay at the declaration.
 (defun nc-local ((f node) (env node) (name str) (ty str) (count i64)) node
   (let* ((raw (nc-unqual ty)) (t0 (nc-type-ir raw))
          (record (begins raw "R")) (m (at f 0))
          (shape (if (> count 0) (cat4 "[" (decimal count) " x " (cat t0 "]")) t0))
-         (addr (nc-bind f (cat "P" ty)
-           (cat4 "(stack " (li-quote shape) (if record " 8" (cat " " (nc-align raw))) ")")))
-         (place (if (> count 0) addr (nc-place ty (get addr 0)))))
+         (ptr (cat "P" ty)) (id (nc-slot f ptr))
+         (place (if (> count 0) (nc-val ptr id) (nc-place ty id))))
     (require (and (/= raw "v") (or (not record) (found (lookup (at m 3) raw)))) "C: incomplete local type")
     (require (not (found (lookup env name))) (cat "C: duplicate or shadowed local " name))
+    (put (at f 6) (cat4 "(bind " id " (stack "
+      (cat3 (li-quote shape) (if record " 8" (cat " " (nc-align raw))) "))")))
     (push! env (one name (share place))) place))
 (defun nc-decl-local ((f node) (p node) (env node)) unit
   (let ((ty (nc-type (at f 0) p)))
@@ -543,14 +627,14 @@
 (defun nc-update ((f node) (p node) (env node)) unit
   (let* ((pre (if (or (= (nc-look p) "++") (= (nc-look p) "--")) (nc-pop p) ""))
          (dst (nc-primary f p env))
-         (op (if (/= pre "") pre (if (nc-in (nc-look p) "= += -= *= /= %= &= |= ^= ++ --") (nc-pop p) ""))))
+         (op (if (/= pre "") pre (if (nc-in (nc-look p) "= += -= *= /= %= &= |= ^= <<= >>= ++ --") (nc-pop p) ""))))
     (cond
       ((= op "") (nc-load f dst) (progn0))
       ((= op "=") (nc-store f dst (nc-expr f p env 1)) (progn0))
       (else
        (let* ((a (nc-load f dst))
               (b (if (or (= op "++") (= op "--")) (nc-const "i" 1) (nc-expr f p env 1))))
-         (nc-store f dst (nc-bin f (slice op 0 1) a b)) (progn0))))))
+         (nc-store f dst (nc-bin f (slice op 0 (if (= (bytes op) 3) 2 1)) a b)) (progn0))))))
 (defun nc-test ((f node) (p node) (env node)) node
   (nc-need p "(") (let ((v (nc-expr f p env 1))) (nc-need p ")") v))
  ; Emit short-circuit control flow directly for an if/while condition.
@@ -688,7 +772,7 @@
 (defun nc-switch ((f node) (p node) (env node)) unit
   (let* ((value (nc-test f p env)) (ty (nc-promo (tag value)))
          (done (iv-num -1)) (old (at f 3)))
-    (require (and (nc-scalar (tag value)) (not (nc-pointer (tag value)))) "C: switch selector must be integer")
+    (require (and (nc-scalar (tag value)) (/= (tag value) "d") (not (nc-pointer (tag value)))) "C: switch selector must be integer")
     (let ((v (nc-cast f value ty)))
       (nc-need p "{")
       (let* ((arms (nc-switch-labels f p env ty)) (fallback (one "" done)))
@@ -814,8 +898,12 @@
     (else (cat4 "(branch " (tag s) " (" (cat4 (get s 0) ") (" (get s 1) "))")))))
 ; The opening brace has already been consumed. Only this body is scanned.
 (defun nc-param-modification ((p node) (j i64) (end i64)) bool
+  ; *p = v assigns through p. Do not spill an unmodified pointer
+  ; parameter on account of the assignment to its pointee.
   (or (and (> j 0) (nc-in (get p (- j 1)) "& ++ --"))
-      (and (< (+ j 1) end) (nc-in (get p (+ j 1)) "= += -= *= /= %= &= |= ^= ++ --"))))
+      (and (< (+ j 1) end) (nc-in (get p (+ j 1)) "= += -= *= /= %= &= |= ^= <<= >>= ++ --")
+           (not (and (>= j 2) (= (get p (- j 1)) "*") (nc-in (get p (- j 2)) "{ ; }")
+                     (= (get p (+ j 1)) "="))))))
 (defun nc-param-writes ((p node) (params node)) node
   (let ((changed (node "")) (i (iv-num (pos p))) (depth (iv-num 1)) (end (size p)))
     (unless (= (size params) 0)
@@ -885,17 +973,51 @@
           (fold (i 0 (size preds)) (k 0)
             (when (= (pos (at reach i)) 1)
               (nc-init-transfer events i (nc-init-in preds reach out i) true) (progn0)) 0) (progn0)))))))
+; The native reader requires monotonically numbered definitions. Move
+; each fixed allocation ahead of the body, renumbering only value slots,
+; never block destinations, integer literals, field numbers or alignments.
+(defun nc-order-slot ((slots node) (order node) (ids node) (owner node) (i i64)) unit
+  (let ((old (eu-num (at owner i))) (id (iv-num (size order))))
+    (set-at! ids old (share id))
+    (push! order (at slots old))
+    (set-at! owner i id)))
+(defun nc-frame ((text str)) str
+  (let* ((fn (at (read-all text) 0)) (slots (at fn 4))
+         (order (node "(")) (ids (ea-list (size slots) "")))
+    (fold (i 0 (eu-num (at fn 3))) (k 0) (push! order (at slots i)) 0)
+    (fold (i 5 (size fn)) (k 0)
+      (let* ((b (at fn i)) (args (at b 2)))
+        (fold (j 0 (size args)) (z 0) (nc-order-slot slots order ids args j) 0)
+        (fold (j 3 (size b)) (z 0)
+          (let ((s (at b j)))
+            (when (= (head s) "bind") (nc-order-slot slots order ids s 1))) 0)) 0)
+    (set-at! fn 4 order)
+    (fold (i 5 (size fn)) (k 0)
+      (let ((b (at fn i)))
+        (fold (j 3 (size b)) (z 0)
+          (let ((s (at b j)))
+            (cond ((= (head s) "bind") (ea-substitute ids (at s 2)))
+                  ((= (head s) "do") (ea-substitute ids (at s 1)))
+                  ((= (head s) "case") (ea-subst ids s 2))
+                  (else (ea-substitute ids s)))) 0)
+        (av-edges (ea-end b) false (lambda ((edge node)) unit
+          (fold (j 1 (size edge)) (z 0) (ea-subst ids edge j) 0) (progn0)))) 0)
+    (repl-text fn)))
 (defun nc-function ((m node) (p node) (sig node) (params node)) unit
   (let* ((ty (get sig 0)) (f (two ty m (node ""))) (env (copy (at m 5))) (out (node ""))
          (prefix (get sig 3)) (ext (nc-extension ty)) (abi (node ""))
          (mutations (nc-param-writes p params)))
     (require (/= (get sig 4) "defined") (cat "C: duplicate definition " (tag sig)))
-    (put f "") (put f "") (push! f (node "")) (put f (tag sig)) (nc-bb f (iv-num 0) "")
+    (put f "") (put f "") (push! f (node "")) (put f (tag sig)) (push! f (node ""))
+    (nc-bb f (iv-num 0) "")
     (put abi "abi")
     (put abi (li-quote (if (and (/= prefix "") (/= ext "")) (cat3 prefix " " ext) (cat prefix ext))))
     (put abi (li-quote (get sig 4)))
     (set-tag! (at sig 4) "defined")
+    (when (found (at m 14)) (push! (at m 14) (one (get sig 1) (share params))))
     (each params (lambda ((a node)) unit
+      (when (and (= (size a) 3) (= (get a 2) "reference"))
+        (require (and (found a) (nc-indexed-only p (tag a))) "C++: expected indexed use of array reference"))
       (nc-slot f (get a 0)) (put abi (li-quote (nc-extension (get a 0))))))
     (fold (i 0 (size params)) (k 0)
       (let* ((a (at params i)) (t0 (get a 0)) (v (nc-val t0 (decimal i))))
@@ -916,9 +1038,10 @@
       (let* ((b (at (at f 2) i)) (lines (node "")))
         (put lines "block") (put lines (li-quote (cat "b" (decimal i))))
         (put lines (cat3 "(" (get b 0) ")"))
+        (when (= i 0) (each (at f 6) (lambda ((slot node)) unit (put lines (tag slot)))))
         (fold (j 1 (- (size b) 1)) (z 0) (put lines (get b j)) 0)
         (put lines (nc-terminal (at b (- (size b) 1)))) (put out (li-form lines))) 0)
-    (put (at m 1) (li-form out))))
+    (put (at m 1) (if (= (size (at f 6)) 0) (li-form out) (nc-frame (li-form out))))))
 (defun nc-type-def ((m node) (name str) (ty str)) unit
   (let ((old (lookup (at m 2) name)))
     (require (or (not (found old)) (= (get old 0) ty)) (cat "C: conflicting type " name))
@@ -928,9 +1051,24 @@
 (defun nc-define ((m node) (name str) (value node)) unit
   (require (not (found (lookup (at m 5) name))) (cat "C: duplicate constant " name))
   (push! (at m 5) (one name value)))
+; Darwin stdint.h pastes these suffixes onto one integer token.
+; Keep the definitions in the preprocessor table so defined() and
+; #undef have the same effect as for object-like macros.
+(defun nc-integer-macros ((m node)) unit
+  (each (li-split "INT8_C UINT8_C INT16_C UINT16_C INT32_C UINT32_C INT64_C UINT64_C INTMAX_C UINTMAX_C" 32)
+    (lambda ((item node)) unit
+      (let* ((name (tag item)) (prior (lookup (at m 9) name))
+             (suffix (cond ((= name "UINT32_C") "U") ((= name "INT64_C") "LL")
+                           ((= name "UINT64_C") "ULL") ((= name "INTMAX_C") "L")
+                           ((= name "UINTMAX_C") "UL") (else ""))))
+        (if (found prior) (require (= (get prior 0) "integer-macro") "C: redefined integer macro")
+          (push! (at m 9) (one name (one "integer-macro" (node suffix)))))))))
 (defun nc-header ((m node) (name str)) unit
   (cond
     ((or (= name "<stdint.h>") (and (= (tag m) "cpp") (= name "<cstdint>")))
+     (nc-integer-macros m)
+     (nc-macro m "UINT64_MAX" (nc-lex "18446744073709551615ULL"))
+     (nc-macro m "UINT32_MAX" (nc-lex "4294967295U"))
      (nc-aliases m "(int8_t a) (uint8_t h) (int16_t s) (uint16_t t) (int32_t i) (uint32_t j)
                     (int64_t x) (uint64_t y) (intptr_t l) (uintptr_t m)"))
     ((= name "<stddef.h>") (nc-aliases m "(size_t m) (ptrdiff_t l)")
@@ -980,14 +1118,28 @@
   (require (nc-word name) "C: invalid macro name")
   (let ((old (lookup (at m 9) name)))
     (when (found old)
-      (require (= (join (at old 0) " ") (join body " ")) (cat "C: macro redefinition " name)))
+      (require (and (/= (get old 0) "integer-macro") (= (join (at old 0) " ") (join body " ")))
+               (cat "C: macro redefinition " name)))
     (push! (at m 9) (one name body))))
 (defun nc-expand ((m node) (src node) (out node) (depth i64)) unit
   (require (< depth 32) "C: recursive macro")
-  (each src (lambda ((token node)) unit
-    (let ((macro0 (if (not (nc-alpha (peek (tag token) 0))) (missing) (lookup (at m 9) (tag token)))))
-      (if (found macro0) (nc-expand m (at macro0 0) out (+ 1 depth))
-        (push! out token))))))
+  (let ((i (iv-num 0)))
+    (while (< (pos i) (size src))
+      (let* ((token (at src (pos i)))
+             (macro0 (if (nc-alpha (peek (tag token) 0)) (lookup (at m 9) (tag token)) (missing))))
+        (tick i)
+        (cond
+          ((not (found macro0)) (push! out token))
+          ((= (get macro0 0) "integer-macro")
+           (if (and (< (pos i) (size src)) (= (get src (pos i)) "("))
+             (progn
+               (require (and (< (+ (pos i) 2) (size src)) (= (get src (+ (pos i) 2)) ")")
+                             (nc-digit (peek (get src (+ (pos i) 1)) 0)))
+                        "C: integer macro requires a single constant")
+               (put out (cat (get src (+ (pos i) 1)) (get (at macro0 0) 0)))
+               (mo-step i 3))
+             (push! out token)))
+          (else (nc-expand m (at macro0 0) out (+ 1 depth))))))))
 (defun nc-pp-value ((m node) (p node)) bool
   (cond
     ((nc-eat p "!") (not (nc-pp-value m p)))
@@ -1073,7 +1225,7 @@
     (put ir "record") (put ir (li-quote (cat "%struct." name))) (put ir "natural")
     (while (not (nc-eat p "}"))
       (let* ((ty (nc-type m p)) (key (nc-id p)))
-        (require (and (not (found (lookup members key))) (nc-scalar ty) (not (begins ty "K")))
+        (require (and (not (found (lookup members key))) (nc-scalar ty) (/= ty "d") (not (begins ty "K")))
                  "C: unsupported or duplicate record member")
         (put ir (nc-type-ir ty))
         (push! members (two key (node ty) (iv-num (size members))))
@@ -1084,6 +1236,44 @@
       (eu-record (at m 11) (at (read-all text) 0))
       (put (at m 1) text))
     (when (= (tag m) "cpp") (nc-type-def m name (cat "R" name)))))
+; C array parameters decay to pointers. Only an explicit static
+; minimum (or an actual C++ array reference) proves a whole span.
+; Retain that fact on the definition, separate from the lowered ABI.
+(defun nc-bound ((p node)) str
+  (let ((n (li-natural (nc-pop p))))
+    (require (and (<= (bytes n) 9) (/= (peek n 0) 48)) "C: expected a positive decimal array bound")
+    (nc-need p "]") n))
+(defun nc-parameter ((m node) (p node) (ty str)) node
+  (if (and (= (tag m) "cpp") (nc-eat p "("))
+    (progn
+      (nc-need p "&")
+      (let ((key (if (nc-word (nc-look p)) (nc-id p) "")))
+        (nc-need p ")") (nc-need p "[")
+        (require (nc-in ty "Kc Ka Kh") "C++: unsupported reference type")
+        (add (two key (node (cat "P" ty)) (node (nc-bound p))) (node "reference"))))
+    (let* ((restricted (and (nc-pointer ty)
+                   (or (nc-eat p "__restrict") (nc-eat p "__restrict__")
+                       (and (= (tag m) "c") (nc-eat p "restrict")))))
+           (key (if (nc-word (nc-look p)) (nc-id p) "")))
+      (if (nc-eat p "[")
+        (let ((param (one key (node (cat "P" ty)))))
+          (unless (nc-eat p "]")
+            (if (nc-eat p "static")
+              (progn
+                (require (and (= (tag m) "c") (nc-in ty "c a h Kc Ka Kh")) "C: unsupported static bound")
+                (put param (nc-bound p)) (put param "minimum"))
+              (progn (nc-bound p) (progn0))))
+          param)
+        (if restricted (two key (node ty) (node "restrict")) (one key (node ty)))))))
+(defun nc-indexed-only ((p node) (key str)) bool
+  (let ((i (iv-num (pos p))) (depth (iv-num 1)) (ok (node "yes")))
+    (while (and (< (pos i) (size p)) (> (pos depth) 0))
+      (let ((s (get p (pos i))))
+        (cond ((= s "{") (tick depth)) ((= s "}") (mo-step depth -1))
+              ((and (= s key) (or (>= (+ (pos i) 1) (size p)) (/= (get p (+ (pos i) 1)) "[")))
+               (set-tag! ok ""))
+              (else (progn0)))) (tick i))
+    (and (= (pos depth) 0) (found ok))))
 (defun nc-signature ((m node) (p node)) node
   (let ((params (node "")))
     (nc-need p "(")
@@ -1095,12 +1285,17 @@
               (nc-need p ".") (nc-need p ".")
               (require (and (> (size params) 0) (= (nc-look p) ")")) "C: invalid variadic prototype")
               (set-tag! params "variadic") (set-tag! more ""))
-            (let ((ty (nc-type m p)))
+            (let* ((cv (and (= (nc-look p) "const") (< (+ (pos p) 1) (size p))
+                            (= (get p (+ (pos p) 1)) "volatile")))
+                   (vol (progn (when cv (tick p)) (nc-eat p "volatile"))) (t0 (nc-type m p))
+                   (ty (if vol (cat (if cv "PVK" "PV") (nc-base t0)) t0)))
+              (when vol
+                (require (and (nc-pointer t0) (nc-in (nc-unqual (nc-base t0)) "h t i j l m x y"))
+                         "C: unsupported volatile parameter"))
               (unless (and (= ty "v") (= (size params) 0) (= (nc-look p) ")"))
-                (let* ((key (if (nc-word (nc-look p)) (nc-id p) ""))
-                       (t0 (if (nc-eat p "[") (progn (nc-need p "]") (cat "P" ty)) ty)))
-                  (require (nc-abi-type m t0) "C: unsupported parameter type")
-                  (push! params (one key (node t0)))))
+                (let ((a (nc-parameter m p ty)))
+                  (require (nc-abi-type m (get a 0)) "C: unsupported parameter type")
+                  (push! params a)))
               (unless (nc-eat p ",") (set-tag! more ""))))))
       (nc-need p ")"))
     params))
@@ -1155,6 +1350,50 @@
         (when (nc-eat p "}") (set-tag! more ""))
         (progn (nc-need p "}") (set-tag! more ""))))
     (nc-type-def m (nc-id p) "j") (nc-need p ";")))
+(defun nc-volatile-global ((m node) (p node) (external bool) (local bool)) unit
+  ; A plain scalar definition or declaration at file scope. Never
+  ; propagate a read or drop a write of this location. Qualified
+  ; pointers, aggregate initializers and dynamic C++ storage stay out.
+  (let* ((ty (nc-type m p)) (name (nc-id p)) (sym (li-quote (cat "@" name)))
+         (attrs (if external "external" (if local "internal" ""))))
+    (require (and (nc-in ty "a h s t i j x y l m") (= (get m 10) "")
+                  (not (and local external)) (not (found (lookup (at m 0) name))))
+             "C: unsupported volatile global")
+    (let ((initial (cond (external "")
+                         ((nc-eat p "=")
+                          (let ((text (nc-pop p)))
+                            (require (nc-digit (peek text 0)) "C: expected integer initializer")
+                            (decimal (nc-convert-bits (integer (nc-integer-token (nc-num text))) ty))))
+                         (else "0"))))
+      (nc-need p ";")
+      (nc-define m name (two ty (node sym) (node "volatile")))
+      (put (at m 1)
+        (cat4 "(global " sym " mutable "
+          (cat4 (nc-type-token ty) " " (li-quote attrs)
+            (cat4 (cat3 " " (li-quote initial) " ") (li-quote (cat "align " (nc-align ty))) ")" "")))))))
+; Stars belong to the declarator, not to the preceding declaration
+; specifiers. A pointer typedef is retained as the common base type.
+(defun nc-decl-base ((p node) (ty str)) str
+  (let ((j (iv-num (pos p))) (base (node ty)))
+    (while (and (> (pos j) 0) (= (get p (- (pos j) 1)) "*") (nc-pointer (tag base)))
+      (set-tag! base (nc-base (tag base))) (mo-step j -1))
+    (tag base)))
+(defun nc-top-declaration ((m node) (p node) (ty str) (c-link bool) (local bool) (attr bool) (multiple bool)) unit
+  (let* ((base (nc-decl-base p ty)) (name (nc-id p)) (params (nc-signature m p)) (sym (nc-symbol m name params c-link local))
+         (sig (nc-declare m (nc-top-sig (nc-scope m name) ty sym params local))))
+    (require (or (= ty "v") (nc-abi-type m ty)) "C: unsupported return type")
+    (when (= name "main") (require (and (= ty "i") (not local)) "C: invalid main"))
+    (when attr (require (= (get sig 4) "") "C: duplicate attributes") (set-tag! (at sig 4) "noinline"))
+    (cond
+      ((nc-eat p ";") (progn0))
+      ((nc-eat p ",")
+       (require (not attr) "C: attributes on mixed function declarators")
+       (let ((next (node base)))
+         (while (nc-eat p "*") (set-tag! next (cat "P" (tag next))))
+         (nc-top-declaration m p (tag next) c-link local false true)))
+      (else
+        (require (and (not multiple) (/= (tag params) "variadic")) "C: unsupported function definition")
+        (nc-need p "{") (nc-function m p sig params)))))
 (defun nc-top ((m node) (p node) (extern0 bool)) unit
   (let* ((external (nc-eat p "extern"))
          (c-link (or extern0 (and external (= (tag m) "cpp") (nc-eat p "\"C\"")))))
@@ -1173,15 +1412,10 @@
        (if (nc-eat p "enum") (nc-typedef-enum m p)
          (let ((ty (nc-type m p))) (nc-type-def m (nc-id p) ty) (nc-need p ";"))))
       (else
-       (let* ((local (nc-eat p "static")) (inline0 (and local (nc-eat p "inline"))) (attr (nc-noinline p)) (ret (nc-type m p)) (name (nc-id p))
-              (params (nc-signature m p)) (sym (nc-symbol m name params c-link local))
-              (sig (nc-declare m (nc-top-sig (nc-scope m name) ret sym params local))))
-         (require (or (= ret "v") (nc-abi-type m ret)) "C: unsupported return type")
-         (when (= name "main") (require (and (= ret "i") (not local)) "C: invalid main"))
-         (when attr (require (= (get sig 4) "") "C: duplicate attributes") (set-tag! (at sig 4) "noinline"))
-         (unless (nc-eat p ";")
-           (require (/= (tag params) "variadic") "C: variadic definition unsupported")
-           (nc-need p "{") (nc-function m p sig params)))))))
+       (let* ((local (nc-eat p "static")) (inline0 (and local (nc-eat p "inline"))) (attr (nc-noinline p)))
+         (if (and (not inline0) (not attr) (nc-eat p "volatile"))
+           (nc-volatile-global m p external local)
+           (nc-top-declaration m p (nc-type m p) c-link local attr false)))))))
 (defun nc-external ((sig node)) str
   (let ((parts (node "")))
     (require (= (get sig 3) "") (cat "C: undefined static function " (tag sig)))
@@ -1193,9 +1427,11 @@
     (when (> (size sig) 5) (put parts "variadic"))
     (li-form parts)))
 (defun nc-source ((src str) (lang str) (defines node) (paths node) (deps node)) str
+  (nc-source-bounds src lang defines paths deps (node "")))
+(defun nc-source-bounds ((src str) (lang str) (defines node) (paths node) (deps node) (bounds node)) str
   (let ((m (node lang)) (lines (node "")))
     (fold (i 0 7) (k 0) (put m "") 0)
-    (push! m paths) (put m "") (put m "") (put m "") (put m "arm64") (push! m deps) (push! m (name-table 256)) (nc-type-def m "_Bool" "b")
+    (push! m paths) (put m "") (put m "") (put m "") (put m "arm64") (push! m deps) (push! m (name-table 256)) (push! m bounds) (nc-type-def m "_Bool" "b")
     (each (nc-types) (lambda ((pair node)) unit (nc-type-def m (head pair) (get pair 1))))
     (when (= lang "cpp") (nc-type-def m "bool" "b") (nc-macro m "__cplusplus" (nc-lex "201703L")))
     (when (= lang "objc") (nc-macro m "__OBJC__" (nc-lex "1")))
@@ -1217,10 +1453,16 @@
         (nc-define m "true" (nc-const "b" 1)) (nc-define m "false" (nc-const "b" 0)))
       (while (< (pos p) (size p)) (nc-top m p false)))
     (put lines "(native-module 1)") (put lines (cat3 "(source-file " (li-quote src) ")"))
+    (put lines "(data-layout \"e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32\")")
     (put lines "(target-triple \"arm64-apple-macosx13.0.0\")")
     (each (at m 0) (lambda ((sig node)) unit
       (when (/= (get sig 4) "defined") (put lines (nc-external sig)))))
-    (each (at m 1) (lambda ((row node)) unit (put lines (tag row))))
+    ; C allows a record definition between functions. Native modules
+    ; require all record layouts before the first function body.
+    (each (at m 1) (lambda ((row node)) unit
+      (when (begins (tag row) "(record ") (put lines (tag row)))))
+    (each (at m 1) (lambda ((row node)) unit
+      (unless (begins (tag row) "(record ") (put lines (tag row)))))
     (cat (join lines "\n") "\n")))
 ; Ninja's Make-style depfile describes only files actually read. Header
 ; declarations built into the frontend have no external dependency.
@@ -1240,12 +1482,189 @@
       (require (= (console "write-text-new" (cat3 dir "/deps\n" text)) (decimal (bytes text)))
                "C: depfile write failed"))))
 
+; Infer the footprint of closed C and C++ helpers on the source
+; frontend's typed SSA. A place is (root, owner, byte displacement).
+; Owners are formal parameters or fixed stack objects. Exact stores
+; can feed subsequent reads in the same block. Only private functions
+; with a complete summary can preserve those facts across a call.
+;
+; Context: layouts, definitions, function, slot origins, stored values,
+; effects, proposed replacements, call depth. Only analyses of internal
+; one-block functions are exported to callers. Recursive or unresolved
+; calls are barriers. No source-level annotation is trusted.
+(defun nc-field-place ((ctx node) (v node)) node
+  (if (integer? (tag v)) (at (at ctx 3) (pos v)) (missing)))
+(defun nc-displace ((place node) (delta i64)) node
+  (if (and (found place) (<= (bytes (get place 1)) 12) (<= (bytes (decimal delta)) 12))
+    (two (tag place) (at place 0) (iv-num (+ (pos (at place 1)) delta)))
+    (missing)))
+(defun nc-forget ((ctx node)) unit
+  (set-tag! (at ctx 5) "opaque")
+  (set-at! ctx 4 (node "")))
+(defun nc-source-range ((ctx node) (a node) (width i64) (write bool)) bool
+  (cond
+    ((or (not (found a)) (<= width 0) (= (get a 1) "?") (> (bytes (get a 1)) 12))
+     (nc-forget ctx) false)
+    ((= (get a 0) "formal")
+     (let ((effects (at ctx 5)))
+       (when (< (size effects) 32)
+         (push! effects (two (if write "store" "load") a (iv-num width))))
+       (when (>= (size effects) 32) (nc-forget ctx))
+       false))
+    (else
+     (let* ((start (pos (at a 1))) (extent (pos (at (at a 0) 0))))
+       (if (and (>= start 0) (<= width extent) (<= start (- extent width))) true
+         (progn (nc-forget ctx) false))))))
+; A write invalidates all overlapping bytes, including partial updates.
+; A direct formal cannot point into this invocation's private frame.
+(defun nc-kill-fields ((ctx node) (a node) (width i64)) unit
+  (let ((kept (node "")) (lo (pos (at a 1))))
+    (each (at ctx 4) (lambda ((e node)) unit
+      (let* ((place (at e 0)) (offset (pos (at place 1))) (n (eu-width (get e 1))))
+        (when (or (/= (tag place) (tag a)) (<= (+ offset n) lo) (<= (+ lo width) offset))
+          (push! kept e)))))
+    (set-at! ctx 4 kept)))
+(defun nc-saved-type ((ty str)) bool
+  (or (= ty "ptr") (= ty "i64") (= ty "i32") (= ty "i16") (= ty "i8")))
+(defun nc-field-store ((ctx node) (s node)) unit
+  (let* ((ty (eu-ty (at s 2))) (v (at s 3)) (a (nc-field-place ctx (at s 4))) (width (eu-width ty)))
+    (if (or (/= (eu-text (at s 1)) "") (not (nc-saved-type ty))) (nc-forget ctx)
+      (when (nc-source-range ctx a width true)
+        (nc-kill-fields ctx a width)
+        (when (or (integer? (tag v)) (ir-immediate v))
+          (push! (at ctx 4) (add (two (eu-cell-key a) a (node ty)) v)))))))
+(defun nc-field-read ((ctx node) (s node) (ty str) (x node)) node
+  (let ((a (nc-field-place ctx (at x 2))))
+    (if (or (/= (eu-text (at x 1)) "") (not (nc-saved-type ty)))
+      (progn (nc-forget ctx) (missing))
+      (if (nc-source-range ctx a (eu-width ty) false)
+        (let ((saved (lookup (at ctx 4) (eu-cell-key a))))
+          (if (and (found saved) (= (get saved 1) ty))
+            (let ((operand (at saved 2)))
+              ; Keep direct reads of narrow, whole stack cells available
+              ; to SSA promotion. Inserting a freeze here hides the
+              ; unsigned-byte origin required by the reduction checker.
+              ; Displaced fields and indirect accesses keep their proofs.
+              (unless (and (< (eu-width ty) 8) (= (tag a) (get x 2))
+                           (= (pos (at (at a 0) 0)) (eu-width ty)) (integer? (tag operand)))
+                (push! (at ctx 6) (two "" s (two "(" (node "freeze") operand))))
+              (if (= ty "ptr") (nc-field-place ctx operand) (missing)))
+            (missing)))
+        (missing)))))
+; An origin in a callee is relative to its own formal. Substitute the
+; caller's actual place at every edge, including permutations and aliases.
+(defun nc-actual-place ((ctx node) (x node) (a node)) node
+  (if (and (found a) (= (get a 0) "formal")
+           (< (+ 6 (pos (at (at a 0) 0))) (size x)))
+    (let ((arg (at x (+ 6 (pos (at (at a 0) 0))))))
+      (nc-displace (nc-field-place ctx (at arg 2)) (pos (at a 1))))
+    (missing)))
+(defun nc-callee-fields ((ctx node) (x node)) node
+  (let* ((row (named-lookup (at ctx 1) (eu-callee x))) (depth (pos (at ctx 7))))
+    (if (or (not (found row)) (>= depth 10)) (missing)
+      (progn
+        (when (= (size row) 1)
+          (push! row (missing))
+          (set-at! row 1 (nc-field-body (at ctx 0) (at ctx 1) (at row 0) (at ctx 6) (+ depth 1))))
+        (at row 1)))))
+(defun nc-field-call ((ctx node) (s node) (x node)) node
+  (let ((summary (nc-callee-fields ctx x)))
+    (if (not (found summary)) (progn (nc-forget ctx) (missing))
+      (let* ((effects (at summary 0)) (projected (at summary 1))
+             (actual (nc-actual-place ctx x projected)))
+        (each effects (lambda ((e node)) unit
+          (let* ((a (nc-actual-place ctx x (at e 0)))
+                 (width (pos (at e 1))) (store (= (tag e) "store")))
+            (when (and (nc-source-range ctx a width store) store)
+              (nc-kill-fields ctx a width)))))
+        ; Only a pure address projection can erase the call itself.
+        ; The original module and the resulting offset are both checked.
+        (when (and (= (head s) "bind") (found actual)
+                   (= (tag effects) "projection") (= (size effects) 0))
+          (let* ((arg (at (at x (+ 6 (pos (at (at projected 0) 0)))) 2))
+                 (offset (two "(" (node "offset") (sx-string ""))))
+            (push! offset (sx-string "i8")) (put offset "ptr") (push! offset arg)
+            (push! offset (two "(" (node "i64") (one "\"" (at projected 1))))
+            (push! (at ctx 6) (two "" s offset))))
+        (when (and (/= (tag effects) "projection") (= (get ctx 5) "projection"))
+          (set-tag! (at ctx 5) "effect"))
+        actual))))
+(defun nc-field-rhs ((ctx node) (s node)) node
+  (let* ((id (pos (at s 1))) (x (at s 2)) (op (head x))
+         (ty (eu-ty (at (at (at (at ctx 2) 4) id) 0))))
+    (cond
+      ((and (= op "stack") (= (size x) 3))
+       (two (get s 1) (one "fixed" (iv-num (eu-stride (at ctx 0) (eu-text (at x 1))))) (iv-num 0)))
+      ((= op "freeze") (nc-field-place ctx (at x 1)))
+      ((= op "offset")
+       (let ((a (nc-field-place ctx (at x 4))))
+         (if (found a)
+           (let ((out (eu-offset (at ctx 0) a x)))
+             (if (or (= (get out 1) "?") (> (bytes (get out 1)) 12))
+               (progn (nc-forget ctx) (missing)) out))
+           (progn (nc-forget ctx) (missing)))))
+      ((= op "read") (nc-field-read ctx s ty x))
+      ((= op "invoke") (nc-field-call ctx s x))
+      ((or (= op "binary") (= op "cast") (= op "compare") (= op "choose"))
+       (when (= (get ctx 5) "projection") (set-tag! (at ctx 5) "effect"))
+       (missing))
+      (else (nc-forget ctx) (missing)))))
+(defun nc-field-body ((records node) (table node) (fn node) (plan node) (depth i64)) node
+  (let* ((types (at fn 4)) (slots (ea-list (size types) ""))
+         (attributes (eu-text (at (at (at fn 1) 1) 2)))
+         (ctx (add (add (add (add (add (add (two "" records table) fn) (share slots))
+                           (node "")) (node (if (= attributes "") "projection" "effect"))) plan) (iv-num depth))))
+    (fold (i 0 (eu-num (at fn 3))) (k 0)
+      (when (= (eu-ty (at (at types i) 0)) "ptr")
+        (set-at! slots i (two (decimal i) (one "formal" (iv-num i)) (iv-num 0)))) 0)
+    (fold (i 5 (size fn)) (k 0)
+      (let ((block (at fn i)))
+        ; Dataflow facts do not survive a block boundary. Preserve only
+        ; SSA pointer origins, whose definitions dominate their uses.
+        (set-at! ctx 4 (node ""))
+        (fold (j 3 (- (size block) 1)) (z 0)
+          (let ((s (at block j)))
+            (cond ((= (head s) "bind") (set-at! slots (pos (at s 1)) (nc-field-rhs ctx s)))
+                  ((= (head s) "write") (nc-field-store ctx s))
+                  ((and (= (head s) "do") (= (head (at s 1)) "invoke"))
+                   (nc-field-call ctx s (at s 1)) (progn0))
+                  (else (nc-forget ctx)))) 0)) 0)
+    (let* ((term (ea-end (at fn 5))) (effects (at ctx 5))
+           (projected (if (and (= (head term) "return") (= (size term) 2)
+                            (= (eu-ty (at fn 2)) "ptr"))
+                     (nc-field-place ctx (at term 1)) (missing))))
+      (if (and (= (size fn) 6) (= (head term) "return") (/= (tag effects) "opaque"))
+        (two "closed" effects projected) (missing)))))
+(defun nc-field-pass ((forms node) (records node)) bool
+  (let* ((table (name-table (size forms))) (plan (node "")))
+    (each forms (lambda ((fn node)) unit
+      (when (and (= (head fn) "native") (= (size fn) 6)
+                 (= (eu-text (at (at (at fn 1) 1) 1)) "internal"))
+        (name-insert table (one (eu-text (at (at fn 1) 0)) fn)))))
+    (each forms (lambda ((fn node)) unit
+      (when (= (head fn) "native")
+        (let ((row (named-lookup table (eu-text (at (at fn 1) 0)))))
+          (if (found row)
+            (when (= (size row) 1)
+              (push! row (missing))
+              (set-at! row 1 (nc-field-body records table fn plan 0)))
+            (progn (nc-field-body records table fn plan 0) (progn0)))))))
+    (when (> (size plan) 0)
+      (ir-check forms)
+      (each plan (lambda ((entry node)) unit (set-at! (at entry 0) 2 (at entry 1)))))
+    (> (size plan) 0)))
+
 (defun nc-compile ((stage str) (src str) (lang str)) unit
-  (let ((mode (node "")) (defines (node "")) (paths (node "")) (deps (node "")) (cur (iv-num 3)))
+  (let ((mode (node "")) (defines (node "")) (paths (node "")) (deps (node "")) (cur (iv-num 3))
+        (policy (opt-policy)))
     (while (< (pos cur) (argc))
       (let ((flag (cf-option cur)))
         (cond
           ((or (= flag "--no-clang") (= flag "--arm64")) (progn0))
+          ((or (= flag "--opt-in") (= flag "--disable-rule"))
+           (let ((rule (cf-option cur)))
+             (require (ea-target-rule rule) "E_USAGE: unsupported direct ARM64 rule")
+             (opt-select policy flag rule)))
           ((or (= flag "-c") (= flag "--emit-ir"))
            (require (not (found mode)) "C: conflicting output modes") (set-tag! mode flag))
           ((= flag "-x")
@@ -1262,17 +1681,24 @@
           ((= flag "-D") (put defines (cf-option cur)))
           ((begins flag "-D") (put defines (slice flag 2 (bytes flag))))
           (else (error (cat "C: unsupported native option " flag))))))
-    (let* ((text (nc-source src lang defines paths (share deps))) (forms (read-all text)) (out (cat stage "/program")))
-      ; --emit-ir has no native emitter: retain its full check. For objects,
-      ; first retain the independent module envelope/record ordering check,
-      ; then perform the same typed-body, lifetime and range validation once
-      ; in ea-module/ea-checked. The native emitter remains checked=true.
-      (if (= (tag mode) "--emit-ir") (progn (ir-check forms) (progn0))
-          (progn (ir-prepare (copy forms)) (progn0)))
+    (require (not (and (ag-active policy) (= (tag mode) "--emit-ir")))
+             "E_USAGE: target rules require ARM64 code generation")
+    ; A field rewrite is conditional on checking the original module
+    ; in nc-field-pass. Check its replacement in both output modes.
+    (let* ((bounds (node "translation-unit"))
+           (text (nc-source-bounds src lang defines paths (share deps) (share bounds))) (forms (read-all text))
+           (out (cat stage "/program")) (records (ir-prepare (copy forms)))
+           (fields (nc-field-pass forms records))
+           (changed (or (nr-pass forms (nr-summaries forms true) false) fields))
+           (lowered (if (and changed (= (tag mode) "--emit-ir"))
+                      (let ((lines (node "")))
+                        (each forms (lambda ((form node)) unit (put lines (repl-text form))))
+                        (cat (join lines "\n") "\n")) text)))
+      (when (= (tag mode) "--emit-ir") (ir-check forms) (progn0))
       (when (found deps) (nc-write-deps stage deps))
       (if (= (tag mode) "--emit-ir")
-        (require (= (console "write-text-new" (cat3 out "\n" text)) (decimal (bytes text))) "C: IR write failed")
-        (let ((object (ea-module forms "" true "")))
+        (require (= (console "write-text-new" (cat3 out "\n" lowered)) (decimal (bytes lowered))) "C: IR write failed")
+        (let ((object (nr-native-object forms bounds policy)))
           (if (= (tag mode) "-c") (ow-write object out)
             (let ((ctx (lk-new)) (libs (one "" (node "/usr/lib/libSystem.B.dylib"))))
               (when (= lang "objc") (put libs "/usr/lib/libobjc.A.dylib"))

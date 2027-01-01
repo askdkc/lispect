@@ -1,0 +1,20 @@
+// FILE Invoke.swift
+public func applyOnce(_ op: @escaping (Int)->Int, _ x:Int)->Int { op(x) }
+public var savedOp: ((Int)->Int)?
+public func escape(_ op: @escaping (Int)->Int, _ x:Int)->Int { savedOp=op;return op(x) }
+// FILE ClosureUse.swift
+import Invoke
+@inline(never) public func calc(_ n:Int,_ seed:Int)->Int { var total=0;for i in 0..<n {let f:(Int)->Int={x in x &+ seed};total &+= applyOnce(f,i)};return total }
+@inline(never) public func escapeCheck(_ seed:Int)->Int { let f:(Int)->Int={x in x &+ seed};return escape(f,7) }
+public var invoked=0
+@inline(never) public func effectCalc(_ n:Int,_ seed:Int)->Int {var total=0;for i in 0..<n {let f:(Int)->Int={x in invoked += 1;return x &+ seed};total &+= applyOnce(f,i)};return total}
+public var destroyed=0
+public final class CaptureBox {public let n:Int;public init(_ n:Int){self.n=n};deinit {destroyed += 1}}
+@inline(never) public func referenceCapture(_ box:CaptureBox)->Int {let f:(Int)->Int={x in x &+ box.n};return applyOnce(f,7)}
+// FILE Driver.swift
+import Invoke
+import ClosureUse
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check" {var calls=0;for i in 0..<1000 {let n=i%97;let seed=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i;var expect=0;for j in 0..<n{expect &+= seed &+ j};precondition(calc(n,seed)==expect && effectCalc(n,seed)==expect);calls+=n;precondition(escapeCheck(seed)==seed &+ 7 && savedOp?(3)==seed &+ 3); savedOp=nil;weak var w:CaptureBox?;do{let b=CaptureBox(seed);w=b;precondition(referenceCapture(b)==seed &+ 7 && w===b)};precondition(w==nil && destroyed==i+1)};precondition(invoked==calls);print("1000 closures, escape, captured object destruction and effects match")}
+else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let v=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(v==7*n+n*(n-1)/2);print(v,elapsed)}

@@ -41,11 +41,11 @@
   (a-stage "build --arm64-reference - -o baseline" src)
   (if (= (a-mode) "general") (a-distinct "optimized" "baseline") (progn0))
   (t-equal (a-ok "./optimized" "" "") (a-ok "./baseline" "" "")))
-(defun a-grid ((path str)) unit
+(defun a-grid-with ((path str) (flags str)) unit
   (let ((src (read-file path)))
-    (t-ok (a-run "./stage2" "build --arm64 - -o projected" src (arg 1) false))
+    (t-ok (a-run "./stage2" (cat3 "build --arm64 " flags "- -o projected") src (arg 1) false))
     (a-stage "build --arm64 --no-interval - -o raw" src)
-    (a-stage "build --arm64 - -o without-z3" src)
+    (a-stage (cat3 "build --arm64 " flags "- -o without-z3") src)
     (a-compare "raw" "without-z3")
     (when (= (a-mode) "general") (a-distinct "raw" "projected"))
     (a-stage "build --arm64-reference - -o oracle" src)
@@ -55,7 +55,55 @@
         (let* ((args (join params " ")) (answer (a-ok "./oracle" args "")))
           (t-equal (a-ok "./raw" args "") answer)
           (t-equal (a-ok "./projected" args "") answer))))))
+(defun a-grid ((path str)) unit (a-grid-with path ""))
 (defun a-numeric () unit
+  (t-section "Direct integer-list projections and lifetime boundaries")
+  (when (= (a-mode) "general")
+    (a-differential "
+      (defun project ((x i64)) i64
+        (let ((x (list (+ x 1) (* x 31))))
+          (+ (length x) (* (car x) (car (cdr x))))))
+      (defun empty ((v i64)) bool
+        (let* ((xs (list v 19))) (endp (cdr (cdr xs)))))
+      (defun sum ((n i64)) i64
+        (fold (i -15 n) (t 0)
+          (let ((pair (list i t))) (+ (car pair) (car (cdr pair))))))
+      (defun rest-of ((p list)) list (cdr p))
+      (defun last-value ((p list)) i64 (car (rest-of p)))
+      (defun last-of-three ((p list)) i64 (last-value (rest-of p)))
+      (defun third ((n i64)) i64 (last-of-three (list (* n n) n (+ n 98))))
+      (print (project -9)) (print (empty 5)) (print (sum 615)) (print (third 9))")
+    (let ((src (read-file "bench/native/list-projections.lisp")))
+      (a-stage "build --arm64 - -o optimized" src)
+      (a-stage "build --arm64-reference - -o baseline" src)
+      (let ((fast (read-all (a-ok "./optimized" "200000" "")))
+            (slow (read-all (a-ok "./baseline" "200000" ""))))
+        (t-equal (get fast 1) (get slow 1))
+        (t-equal (get fast 0) (get fast 2))
+        (require (> (pos (at slow 2)) (pos (at slow 0))) "reference must allocate")))
+    (a-pair "(defun f ((n i64)) list (let ((xs (list n))) xs)) (print (car (f 5)))")
+    (a-pair "(defun f ((n i64)) i64
+               (let ((xs (list n))) (funcall (lambda () i64 (car xs)))))
+             (print (f 42))")
+    (a-pair "(defun f ((n i64)) i64
+               (let ((xs (list n))) (progn (gc) (car xs))))
+             (print (f 42))")
+    (a-pair "(defun observe ((xs list)) i64 (gc) (car xs))
+             (defun f ((n i64)) i64 (let ((xs (list n))) (observe xs)))
+             (print (f 42)) (print (gc-count))")
+    (a-pair "(defun tail-of ((xs list)) list (cdr xs))
+             (defun suffix ((n i64)) list (tail-of (list 0 n)))
+             (let ((kept (suffix 85))) (gc) (print (car kept)))")
+    (t-fail (a-run "./stage2" "run --arm64 -"
+              "(defun f ((n i64)) i64 (let ((xs (list n (/ 1 n)))) (car xs))) (print (f 0))"
+              "/nonexistent" false) "division by zero")
+    (t-fail (a-run "./stage2" "run --arm64 -"
+              "(defun f ((n i64)) i64 (let ((xs (list n))) (car (cdr xs)))) (print (f 0))"
+              "/nonexistent" false) "car of empty list")
+    (t-fail (a-run "./stage2" "run --arm64 -"
+              "(defun f ((n i64)) i64 (let ((xs (list n true))) (car xs))) (print (f 0))"
+              "/nonexistent" false) "E_TYPE")
+    (progn0))
   (t-section "byte substitutions, empty input, UTF-8 and fallbacks")
   (when (= (a-mode) "general")
     (a-differential "
@@ -75,6 +123,20 @@
         (fold (i 0 (bytes s)) (out \"\")
           (let ((b (byte-at s i)))
             (if (and (<= 48 b) (< b 58)) out (cat out (slice s i (+ i 1))))))))")
+    (a-differential "
+      (let ((s \"Az-東京\")) (print
+        (fold (i 0 (bytes s)) (out \"\")
+          (let* ((digits \"0123456789abcdef\") (b (byte-at s i))
+                 (hi (shr b 4)) (lo (logand b 15)))
+            (cat out (cat (slice digits hi (+ hi 1)) (slice digits lo (+ lo 1))))))))")
+    (a-differential "
+      (let ((s \"ab\")) (print
+        (fold (i 0 (bytes s)) (out \"\")
+          (let ((b (byte-at s i)))
+            (let ((b 0) (old b)) (cat out (if (= old 97) \"A\" \"B\")))))))")
+    (a-pair "
+      (let ((s \"ab\")) (print (fold (i 0 (bytes s)) (out \"\")
+        (let* ((b (byte-at s i)) (unused (print b))) (cat out \"x\")))))")
     (a-pair "
       (let ((s \"abc\")) (print (fold (i 0 (bytes s)) (out \"\")
         (cat out (if (= (byte-at s i) 98) (progn (print i) \"b\") \"_\")))))"))
@@ -82,7 +144,7 @@
   (a-reject "" "(let* ((x (node \"old\")) (y x)) (print (tag x)))")
   (t-section "scalar registers, inline calls, SIMD tails and carries")
   (a-differential "(print (fold (i -5 5) (n 1) (+ i n)))")
-  (t-section "affine series, wrapping, non-unit carries and nonlinear fallback")
+  (t-section "polynomial series, wrapping, non-unit carries and fallback")
   (a-differential "
     (defun linear ((i i64) (a i64) (b i64)) i64 (- b (* a (- i 3))))
     (defun sum ((lo i64) (hi i64) (a i64) (b i64)) i64
@@ -97,13 +159,36 @@
     (print (fold (i -7 11) (s -3) (+ s s i)))
     (print (fold (i -7 11) (s -3) (* 3 (+ s i))))
     (print (fold (i -7 11) (s -3) (+ s (* i s))))")
+  (a-differential "
+    (defun residual ((i i64) (a i64) (b i64)) i64 (+ (* a i) b))
+    (defun moments ((lo i64) (hi i64) (a i64) (b i64)) unit
+      (print (fold (i lo hi) (s -19)
+        (let ((x (residual i a b))) (+ s (* x x)))))
+      (print (fold (i lo hi) (s 9223372036854775807)
+        (let ((x (residual i a b))) (- (+ x s) (* x x x))))))
+    (fold (n -2 67) (t 0) (moments -23 (+ n -23) 357 -1023) t)
+    (moments 9223372036854775806 9223372036854775807 5 11)
+    (moments -9223372036854775808 -9223372036854775787 9223372036854775807 7)
+    (print (fold (i -4 15) (s 1) (+ s (* i i i i))))
+    (print (fold (i -4 15) (s 1) (- (* i i) s)))
+    (print (fold (i -4 15) (s 1) (+ (* i i) (* i s))))
+    (print (fold (i -4 15) (s 1) (+ s (rem (* i i) 13))))")
   ; A scalar reference cannot finish these ranges. Expected values use
   ; exact integers for seed + n*offset + slope*(lo+hi-1)*n/2, then wrap.
   (when (= (a-mode) "general")
     (a-stage "build --arm64 - -o wide" (read-file "bench/native/series.lisp"))
     (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775807 357 1023 7") "-659\n")
     (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775806 357 1023 7") "9223372036854774840\n")
-    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 0 357 1023 7") "4611686018427387911\n"))
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 0 357 1023 7") "4611686018427387911\n")
+    ; Exact power sums over [lo,hi), reduced modulo 2^64 only at the end.
+    (a-stage "build --arm64 - -o wide" (read-file "bench/native/squared-error.lisp"))
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775807 357 1023 7")
+             "9223372036854332259\n")
+    (a-stage "build --arm64 - -o wide" "
+      (print (fold (i (arg-int 0) (arg-int 1)) (s 7)
+        (let ((x (+ (* 357 i) 1023))) (- (+ x s) (* x x x)))))")
+    (t-equal (a-tool "timeout" "5 ./wide -9223372036854775808 9223372036854775806") "324910957\n")
+    (t-equal (a-tool "timeout" "5 ./wide -5000000000000000000 84021452175686507") "7494757280414241135\n"))
   (a-differential "
     (defun scramble ((v i64) (m i64)) i64
       (let* ((x (logand (+ (* -1789 v) m) 4294967295))) (logxor x (shr x 17))))
@@ -267,7 +352,18 @@
       (t-ok (run-process (t-with (two "ln" (node "-s") (node (repl-trim (get z3 0)))) (t-path "z3")) ""))
       (when (= (a-mode) "general")
         (t-section "proved native interval reductions and fallback")
-        (a-grid "bench/solid/volume.lisp") (a-grid "examples/ring.lisp"))
+        (a-grid "bench/solid/volume.lisp") (a-grid "examples/ring.lisp")
+        (t-section "arm64 interval decisions, missing solver and two exclusions")
+        (a-grid-with "bench/solid/two-holes.lisp" "--opt-in interval.two-exclusions ")
+        (let ((two0 (read-file "bench/solid/two-holes.lisp")))
+          (a-stage "build --arm64 --opt-report no-z3.json --opt-in interval.two-exclusions - -o cold" two0)
+          (t-has (read-file (t-path "no-z3.json")) "solver_unknown")
+          (a-compare "raw" "cold")
+          (t-ok (a-run "./stage2" "build --arm64 --opt-report fast.json --opt-in interval.two-exclusions - -o hot"
+                     two0 (arg 1) false))
+          (t-has (read-file (t-path "fast.json")) "lispect/arm64")
+          (a-compare "projected" "hot")
+          (t-equal (a-ok "./hot" "7 55 13" "") "549950\n")))
       (a-verified "higher-order" "42\n") (a-verified "invariant" "1000000\n")))
   (a-stage "build --arm64 - -o sample" "
     (defun id ((x i64)) i64 x)

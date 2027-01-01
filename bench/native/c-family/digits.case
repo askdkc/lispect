@@ -1,0 +1,17 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t digits(uint64_t x){uint64_t n=0;while(x){n++;x/=10;}return n;}
+uint64_t control(uint64_t x){uint64_t n=0;while(x){n+=x&1;x/=10;}return n;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+extern uint64_t digits(uint64_t),control(uint64_t);
+static uint64_t ref(uint64_t x){uint64_t n=0;while(x){n++;x/=10;}return n;}
+static uint64_t ctl(uint64_t x){uint64_t n=0;while(x){n+=x&1;x/=10;}return n;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=3;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(digits(s)==ref(s)&&control(s)==ctl(s));}for(uint64_t p=1;;){assert(digits(p)==ref(p)&&digits(p-1)==ref(p-1)&&digits(p+1)==ref(p+1));if(p>UINT64_MAX/10)break;p*=10;}assert(digits(0)==0&&digits(UINT64_MAX)==20);puts("65536 arbitrary values, each power10 +/-1, zero/max, control");return 0;}uint64_t n=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=digits(s);}uint64_t e=now()-t;printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);}

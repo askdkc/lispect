@@ -1,0 +1,24 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t mix(uint64_t x){return (x ^ (x >> 19)) * 0x9e3779b97f4a7c15ULL;}
+volatile uint64_t effects;
+uint64_t effect(uint64_t x){++effects;return mix(x);}
+// FILE consumer.c
+#include <stdint.h>
+extern uint64_t mix(uint64_t),effect(uint64_t);
+uint64_t run(uint64_t x,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;i++)z+=mix(x)+i;return z;}
+uint64_t dynamic(uint64_t x,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;i++)z+=mix(x+i);return z;}
+uint64_t effects_run(uint64_t x,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;i++)z+=effect(x)+i;return z;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <assert.h>
+extern uint64_t run(uint64_t,uint64_t),dynamic(uint64_t,uint64_t),effects_run(uint64_t,uint64_t),effects;
+static uint64_t ref(uint64_t x){return (x^(x>>19))*0x9e3779b97f4a7c15ULL;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){
+ if(argc==1){uint64_t s=3;for(int i=0;i<1000;i++){s=s*6364136223846793005ULL+1;uint64_t n=i%29,a=0,b=0;for(uint64_t j=0;j<n;j++){a+=ref(s)+j;b+=ref(s+j);}uint64_t old=effects;assert(run(s,n)==a&&dynamic(s,n)==b&&effects_run(s,n)==a&&effects==old+n);}puts("1000 checks incl wrap, zero length, dynamic input, observable effects");return 0;}
+ uint64_t n=strtoull(argv[1],0,10),x=UINT64_C(0x7ffffffffffffff0);uint64_t t=now(),r=run(x,n),e=now()-t;assert(r==ref(x)*n+n*(n-1)/2);printf("%llu %llu\n",(unsigned long long)r,(unsigned long long)e);return 0;
+}

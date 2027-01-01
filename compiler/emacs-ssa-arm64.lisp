@@ -106,6 +106,30 @@
   (cond ((= ty "ptr") 64) ((= ty "float") 32) ((= ty "double") 64)
         ((begins ty "i") (integer (slice ty 1 (bytes ty))))
         (else 0)))
+; Parse both halves of an integer without going through a machine-sized
+; decimal conversion. Four 32-bit digits keep radix*digit+carry exact.
+(defun ea-wide-literal ((bits i64) (s str)) node
+  (require (and (> bits 64) (<= bits 128)) "ARM64: wide literal width")
+  (if (ea-zero-literal s) (two "" (iv-num 0) (iv-num 0))
+    (let* ((negative (begins s "-")) (hex (begins s "0x")) (radix (if hex 16 10))
+           (start (cond (negative 1) (hex 2) (else 0))) (digits (ea-list 4 "0")))
+      (require (and (> (bytes s) start) (<= (- (bytes s) start) (if hex 32 39)))
+               "ARM64: wide integer literal")
+      (fold (i start (bytes s)) (k 0)
+        (let ((d (ea-digit (byte-at s i))))
+          (require (< d radix) "ARM64: digit outside radix")
+          (require (= (fold (j 0 4) (carry d)
+                        (let* ((cell (at digits j)) (v (+ (* radix (pos cell)) carry)))
+                          (move cell (logand v 4294967295)) (shr v 32))) 0)
+                   "ARM64: wide literal overflow")) 0)
+      (let* ((lo (logior (pos (at digits 0)) (shl (pos (at digits 1)) 32)))
+             (hi (logior (pos (at digits 2)) (shl (pos (at digits 3)) 32)))
+             (mask (ea-mask (- bits 64))) (sign (shl 1 (- bits 65))))
+        (require (and (= (logand hi mask) hi)
+                      (or (not negative) (= (logand hi sign) 0) (and (= hi sign) (= lo 0))))
+                 "ARM64: wide literal out of range")
+        (two "" (iv-num (if negative (- 0 lo) lo))
+                (iv-num (if negative (logand mask (- (- 0 hi) (if (= lo 0) 0 1))) hi)))))))
 (defun ea-size ((records node) (ty str)) i64
   (let ((bits (ea-width ty)))
     (cond ((> bits 0) (require (<= bits 128) "ARM64: scalar size") (/ (+ bits 7) 8))
@@ -286,7 +310,7 @@
       (let* ((b (at fun i)) (start (pos next)) (runs (one "" (iv-num -1))))
         (when paths (move live (- i 5)))
         (when (= i 5)
-          (fold (j 0 (dt-min 4 args)) (z 0) (push! (at live j) (at runs 0)) 0)
+          (fold (j 0 (dt-min 8 args)) (z 0) (push! (at live j) (at runs 0)) 0)
           (progn0))
         (each (at b 2) (lambda ((v node)) unit
           (when paths (put (at (at live (eu-num v)) 0) (tag live)))
@@ -308,7 +332,6 @@
               ((and (or (ea-forwardable s)
                         (and bind (= (head rhs) "choose") (= (get rhs 1) "i1")
                              (let ((w (ea-width (ea-slot-type fun (eu-num (at s 1)))))) (and (> w 0) (<= w 64)))))
-                    (/= (head rhs) "ao-plan")
                     (not (and (= (head rhs) "binary") (= (get rhs 1) "frem"))))
                (move (at runs 0) (pos next))
                (push! (at live (pos next)) (at runs 0)))
@@ -319,13 +342,14 @@
                     (not (repl-contains (eu-text (at rhs 5)) "returns_twice")))
                (set-at! runs 0 (iv-num (pos next)))
                (push! (at live (pos next)) (at runs 0)))
-              ; A scalar edge or scalar return cannot overwrite an input
-              ; before using it. Wider parallel copies still need x0..x7.
+              ; Up to seven edge operands are staged above x7. A larger
+              ; tuple may overwrite an input before consuming it.
               ((or (= (head rhs) "return")
-                   (and (= (head rhs) "jump") (<= (size (at rhs 1)) 2))
-                   (and (= (head rhs) "branch") (<= (size (at rhs 2)) 2) (<= (size (at rhs 3)) 2)))
+                   (and (= (head rhs) "jump") (<= (size (at rhs 1)) 8))
+                   (and (= (head rhs) "branch") (<= (size (at rhs 2)) 8) (<= (size (at rhs 3)) 8)))
                (move (at runs 0) (pos next)))
-              ((or (= (head s) "write") (= (head rhs) "elided")) (progn0))
+              ((or (= (head s) "write") (= (head s) "inline-span") (= (head rhs) "elided")
+                   (and (= (head s) "do") (begins (eu-callee rhs) "@llvm.lifetime."))) (progn0))
               (else (set-at! runs 0 (iv-num -1))))
             ; Alignment and fixed allocation sizes are not SSA uses.
             (cond
@@ -363,10 +387,10 @@
       (each live (lambda ((s node)) unit
         (unless (found (at s 0)) (set-tag! (at s 0) "pinned")))))
     live))
-(defun ea-live-slot ((f node) (free node) (length i64)) i64
-  (if (and (= length 8) (> (pos free) 0))
+(defun ea-live-slot ((f node) (free node) (length i64) (fixed bool) (ty str)) i64
+  (if (and (not fixed) (= length 8) (> (pos free) 0))
     (progn (mo-step free -1) (pos (at free (pos free))))
-    (ea-reserve f length 8)))
+    (ea-reserve f length (if (and (= length 16) (eu-vector-type ty)) 16 8))))
 (defun ea-assign ((f node) (fun node)) unit
   (let* ((live (ea-live-info fun (> (size fun) 6))) (n (size live)) (reuse (iv-num 0))
          (release (node "")) (slots (at f 2)) (records (ea-records f)))
@@ -378,7 +402,7 @@
         (mo-step reuse 1)))
       (let* ((ref (at live i)) (ty (eu-ty (at (at (at fun 4) i) 0)))
              (length (ea-region records ty))
-             (off (if (found (at ref 0)) (ea-reserve f length 8) (ea-live-slot f reuse length))))
+             (off (ea-live-slot f reuse length (found (at ref 0)) ty)))
         (when (and (= length 8) (not (found (at ref 0))))
           (push! (at release (+ 1 (pos ref))) (iv-num off)))
         (push! slots (one (decimal off) (add (two ty (at ref 1) (iv-num -1)) (share ref)))) 0))
@@ -559,7 +583,7 @@
     (fold (r 0 8) (k 0) (when (found (at pins r)) (move (at ends r) (size (at f 2)))) 0)
     (fold (i 0 (size (at f 2))) (k 0)
       (let ((ref (at (at (ea-at f i) 0) 2)) (reg (ea-reg f i)))
-        (when (and (>= reg 0) (< reg 4) (not (found (at pins reg)))) (move (at ends reg) (pos ref)))
+        (when (and (>= reg 0) (< reg 8) (not (found (at pins reg)))) (move (at ends reg) (pos ref)))
         (when (and (= reg -2) (= (size ref) 3)
                    (/= (get ref 0) "fixed") (<= (pos ref) (pos (at ref 2))))
           (fold (j 0 8) (z 0)
@@ -577,7 +601,7 @@
                        (or ok (= (pos (at (at pins r) p)) i)))) "E_LIFETIME: pinned argument or scalar overwritten"))
         (when (and (>= r 0) (< r 8) (not (found (at pins r))))
           (require (and (< (pos (at ends r)) i) (= (size ref) 3)
-                        (if (< i args) (and (= i r) (< r 4)) (/= (get ref 0) "fixed"))
+                        (if (< i args) (and (= i r) (< r 8)) (/= (get ref 0) "fixed"))
                         (<= (pos ref) (pos (at ref 2)))) "E_LIFETIME: volatile register escape")
           (move (at ends r) (pos ref)))) 0)
     (progn0)))
@@ -602,6 +626,58 @@
   (each blocks (lambda ((b node)) unit
     (let ((mask (at taken (pos b))))
       (move mask (logior (pos mask) (shl 1 reg)))))))
+; Volatile assignments may span branches, switches and loops. Staging
+; a narrow edge uses x8..x14. Arithmetic plans also avoid x0..x7.
+; A call or unrecognized statement disqualifies the whole bank.
+(defun ea-low-clobbers ((b node)) i64
+  (let* ((term (ea-end b)) (op (head term)) (mask (iv-num 0)))
+    (if (or (> (size (at b 2)) 7)
+            (not (or (= op "return") (= op "branch") (= op "jump") (= op "case") (= op "dispatch"))))
+      255
+      (progn
+        (av-edges term true (lambda ((e node)) unit (when (> (size e) 8) (move mask 255))))
+        (fold (j 3 (- (size b) 1)) (bits (pos mask))
+          (let* ((s (at b j)) (kind (head s)))
+            (cond
+              ((or (= kind "write") (= kind "inline-span") (= kind "elided") (= kind "assume-align")
+                   (and (= kind "do") (begins (eu-callee (at s 1)) "@llvm.lifetime."))) bits)
+              ((= kind "bind")
+               (let* ((x (at s 2)) (rhs (head x)))
+                 (cond ((or (= rhs "elided") (= rhs "offset") (= rhs "cast") (= rhs "read")
+                            (= rhs "compare") (= rhs "choose") (= rhs "bitfield") (ea-scalar-bitop x)
+                            (and (= rhs "binary") (/= (get x 1) "frem"))) bits)
+                       ((or (= rhs "ao-plan") (= rhs "forward-word") (= rhs "shifted-reg") (ea-word-lane x)) bits)
+                       (else 255))))
+              (else 255))))))))
+(defun ea-volatile-paths ((f node) (fn node)) unit
+  (let* ((n (- (size fn) 5)) (slots (at f 2)) (preds (ea-list n ""))
+         (seen (ea-list n "-1")) (taken (ea-list n "0")) (added (node "")))
+    (fold (i 0 n) (z 0)
+      (let ((b (ea-block fn i)))
+        (move (at taken i) (ea-low-clobbers b))
+        (av-edges (ea-end b) true (lambda ((e node)) unit
+          (push! (at preds (eu-num (at e 0))) (iv-num i))))) 0)
+    ; Existing local intervals and ABI pins own their entire blocks for
+    ; this pass. Use a separate traversal to check the final assignment.
+    (fold (i 0 (size slots)) (z 0)
+      (let ((r (ea-reg f i)))
+        (when (and (>= r 0) (< r 8))
+          (ea-occupy taken (ea-coverage (at (at (ea-at f i) 0) 2) preds seen i) r))) 0)
+    (fold (i (eu-num (at fn 3)) (size slots)) (z 0)
+      (let ((ref (at (at (ea-at f i) 0) 2)))
+        (when (and (= (ea-reg f i) -2) (= (get ref 0) "fixed")
+                   (= (size (at ref 0)) 1) (> (pos (at ref 1)) 0)
+                   (/= (pos (at taken (pos (at (at ref 0) 0)))) 255))
+          (let* ((path (ea-coverage ref preds seen i))
+                 (mask (fold (j 0 (size path)) (m 0)
+                         (logior m (pos (at taken (pos (at path j)))))))
+                 (reg (fold (r 0 8) (selected -1)
+                        (if (and (< selected 0) (= (logand mask (shl 1 r)) 0)) r selected))))
+            (when (>= reg 0)
+              (ea-occupy taken path reg)
+              (move (ea-place-reg f i) reg)
+              (put added (decimal i)))))) 0)
+    (when (> (size added) 0) (av-check-paths f preds added (node "") true))))
 ; Existing interval assignments can share within one block. New values
 ; may reuse their registers only in wholly disjoint blocks. Never grow
 ; the save area for a single use unless that use is inside a loop
@@ -651,13 +727,13 @@
                 (when (> (shr (- r 19) 1) (pos pairs)) (move pairs (shr (- r 19) 1)))
                 (put added (decimal i)))))) 0) 0)
     (av-registers f preds added pinned)))
-; The first four GP arguments already reside in x0..x3. Keep them
+; The first eight GP arguments already reside in x0..x7. Keep them
 ; there when the last use is in the entry block's initial call-free
 ; run. The volatile allocator honors those live ranges.
 ; Scalar scratch registers are above x7. Any other ABI placement ends the prefix.
 (defun ea-incoming ((f node) (fun node)) unit
   (let ((abi (at (at fun 1) 1)))
-    (fold (i 0 (dt-min 4 (eu-num (at fun 3)))) (valid true)
+    (fold (i 0 (dt-min 8 (eu-num (at fun 3)))) (valid true)
       (let* ((ref (at (at (ea-at f i) 0) 2)) (attr (eu-text (at abi (+ i 3))))
              (gp (and valid (or (= (ea-ty f i) "ptr") (begins (ea-ty f i) "i"))
                       (> (ea-width (ea-ty f i)) 0) (<= (ea-width (ea-ty f i)) 64)
@@ -684,7 +760,11 @@
                        (< (integer (eu-text (at (at s 2) 4))) 4096)
                        (= (+ 1 (size params)) (size edge)))
               (let* ((src (eu-num (at s 1))) (ref (at (at (ea-at f src) 0) 2)))
-                (when (and (< (ea-reg f src) 0) (= (pos (at ref 1)) 1))
+                (when (and (or (< (ea-reg f src) 0)
+                               (and (< (ea-reg f src) 8)
+                                    (ea-target-enabled (at f 0) "arm64.loop-latch")
+                                    (same-node? s (at (at (at f 0) 8) 2))))
+                           (= (pos (at ref 1)) 1))
                   (fold (j 0 (size params)) (z 0)
                     (let* ((dst (eu-num (at params j))) (reg (ea-reg f dst)))
                       (when (and (>= reg 20) (= (get edge (+ j 1)) (decimal src))
@@ -784,7 +864,7 @@
       (let* ((b (at fun i)) (params (at b 2)))
         ; Parallel scalar edge copies define block arguments in registers.
         ; Keep each such owner reserved across backedges and calls.
-        (when (ea-scalar-edge f params)
+        (when (or (ea-scalar-edge f params) (ea-mixed-edge f params))
           (each params (lambda ((v node)) unit
             (let* ((id (eu-num v)) (ref (at (at (ea-at f id) 0) 2)))
               (set-tag! (at ref 0) "fixed")
@@ -815,6 +895,7 @@
       (unless (or (found skip) (> (size pinned) 0)) (ea-pin-clz f fun pins))
       (ea-volatile-locals f pins))
     (unless (or (found skip) (> (size pinned) 0))
+      (when (> (size fun) 6) (ea-volatile-paths f fun))
       (fold (r 20 29) (k 0)
         (when (= (pos next) r)
           (let ((best (iv-num -1)) (score (iv-num (if (= r 20) 1 (+ 4 (pos returns))))))
@@ -871,6 +952,8 @@
     (put f "-1") ; eligible result of the current statement
     (put f "-1") ; fused comparison condition
     (ea-allocate f fun) ; f[19] extra saved pairs
+    (av-edge-calls f)
+    (put (at f 19) "0") ; f[19][0] number of D8..D15 pairs below the X pairs
     (put f "0") ; f[20] displacement of a forwarded address
     (put f "") ; f[21] exception type selectors
     f))
@@ -934,6 +1017,7 @@
            (fold (i 6 (size x)) (ok true)
              (let ((ty (eu-ty (at (at x i) 0))))
                (and ok (= (size (at x i)) 3) (> (ea-width ty) 0) (<= (ea-width ty) 64)
+                    (not (repl-contains (eu-text (at (at x i) 1)) "swiftself"))
                     (not (ea-float-type ty))))))
     (get (at x 6) 2) ""))
 ; Scalar CLZ has no ABI traffic or hidden operand except the constant
@@ -941,17 +1025,44 @@
 (defun ea-scalar-clz ((x node)) bool
   (and (= (head x) "invoke") (= (size x) 8)
        (or (= (eu-callee x) "@llvm.ctlz.i32") (= (eu-callee x) "@llvm.ctlz.i64"))
-       (= (eu-text (at x 1)) "") (= (eu-text (at x 2)) "")
+       (or (= (eu-text (at x 1)) "") (= (eu-text (at x 1)) "tail "))
+       (or (= (eu-text (at x 2)) "")
+           (= (eu-text (at x 2)) (if (= (eu-callee x) "@llvm.ctlz.i32")
+                                    "range(i32 0, 33) " "range(i64 0, 65) ")))
        (= (eu-text (at x 3)) "") (= (eu-text (at x 5)) "")
        (= (get (at x 6) 0) (if (= (eu-callee x) "@llvm.ctlz.i32") "i32" "i64"))
        (= (eu-text (at (at x 6) 1)) "") (= (get (at x 7) 0) "i1")
        (= (eu-text (at (at x 7) 1)) "") (= (get (at x 7) 2) "\"")
-       (or (= (eu-text (at (at x 7) 2)) "0") (= (eu-text (at (at x 7) 2)) "1"))))
+       (let ((flag (eu-text (at (at x 7) 2))))
+         (or (= flag "0") (= flag "1") (= flag "true") (= flag "false")))))
+; These scalar operations have no call boundary. They use only the
+; destination register, plus the unallocated D0 scratch for popcount.
+; Keep the exact CLZ predicate for plans that depend on CLZ semantics.
+(defun ea-crc-byte ((x node)) bool
+  (and (= (head x) "invoke") (= (size x) 8) (= (eu-callee x) "@llvm.aarch64.crc32b")
+       (= (eu-text (at x 1)) "") (= (eu-text (at x 2)) "") (= (eu-text (at x 3)) "")
+       (= (eu-text (at x 5)) "") (= (ea-param-ty x 0) "i32") (= (ea-param-ty x 1) "i32")
+       (= (eu-text (at (at x 6) 1)) "") (= (eu-text (at (at x 7) 1)) "")))
+(defun ea-scalar-bitop ((x node)) bool
+  (or (ea-scalar-clz x)
+      (and (= (head x) "invoke") (or (= (size x) 7) (= (size x) 8))
+           (or (= (eu-text (at x 1)) "") (= (eu-text (at x 1)) "tail "))
+           (= (eu-text (at x 2)) "") (= (eu-text (at x 3)) "") (= (eu-text (at x 5)) "")
+           (= (size (at x 6)) 3) (= (get (at x 6) 0) "i64") (= (eu-text (at (at x 6) 1)) "")
+           (if (= (size x) 7)
+             (or (= (eu-callee x) "@llvm.bitreverse.i64") (= (eu-callee x) "@llvm.ctpop.i64"))
+             (and (= (eu-callee x) "@llvm.cttz.i64") (= (size (at x 7)) 3)
+                  (= (get (at x 7) 0) "i1") (= (eu-text (at (at x 7) 1)) "")
+                  (= (get (at x 7) 2) "\"")
+                  (let ((v (eu-text (at (at x 7) 2))))
+                    (or (= v "false") (= v "true") (= v "0") (= v "1"))))))))
 (defun ea-first-use ((s node)) str
   (cond
     ((or (= (head s) "branch") (= (head s) "dispatch")) (get s 1))
     ((= (head s) "case") (get s 2))
     ((and (= (head s) "jump") (= (size (at s 1)) 2)) (get (at s 1) 1))
+    ((and (= (head s) "bind") (ea-word-lane (at s 2))) "")
+    ((and (= (head s) "bind") (= (head (at s 2)) "forward-word")) (get (at s 2) 1))
     ((and (= (head s) "bind") (= (head (at s 2)) "ao-plan"))
      (let ((v (at (at (at s 2) 2) 0)))
        (if (= (tag v) "ssa") (get v 0) "")))
@@ -960,7 +1071,7 @@
           (= (get (at s 2) 1) "i1")) (get (at s 2) 2))
     ((= (head s) "write") (get s 4))
     ((= (head s) "do") (ea-first-actual (at s 1)))
-    ((and (= (head s) "bind") (ea-scalar-clz (at s 2))) (get (at (at s 2) 6) 2))
+    ((and (= (head s) "bind") (ea-scalar-bitop (at s 2))) (get (at (at s 2) 6) 2))
     ((and (= (head s) "bind") (= (head (at s 2)) "invoke")) (ea-first-actual (at s 2)))
     ((and (= (head s) "bind") (= (head (at s 2)) "cast")
           (= (get (at s 2) 1) "bitcast")) "")
@@ -969,10 +1080,15 @@
             (or vector (eu-vector-type (eu-ty (at (at (at s 2) i) 0)))))) "")
     ((ea-forwardable s)
      (let* ((x (at s 2)) (op (head x)))
-       (get x (cond ((= op "read") 2) ((or (= op "binary") (= op "bitfield")) 3) (else 4)))))
+       (get x (cond ((= op "read") 2) ((or (= op "binary") (= op "bitfield") (= op "shifted-reg")) 3)
+                    (else 4)))))
     (else "")))
 (defun ea-once ((f node) (stmt node) (next node)) i64
   (if (and (or (ea-forwardable stmt)
+               (and (= (head stmt) "bind") (= (head next) "bind") (= (head (at next 2)) "compare")
+                    (= (head (at stmt 2)) "invoke")
+                    (let ((name (eu-callee (at stmt 2))))
+                      (or (= name "@llvm.vector.reduce.umax.v16i8") (= name "@llvm.vector.reduce.add.v8i8"))))
                (and (= (head stmt) "bind") (= (head (at stmt 2)) "invoke")
                     (not (begins (eu-callee (at stmt 2)) "@llvm."))
                     (not (ea-float-type (ea-ty f (eu-num (at stmt 1)))))))
@@ -1003,6 +1119,10 @@
 (defun ea-constant-pointer ((obj node) (reg i64) (s str)) unit
   (cond
     ((begins s "@") (ea-global-address obj reg s 0))
+    ; Darwin typeinfo can use the same high-bit tag as a pointer
+    ; literal while keeping the result in integer form for comparison.
+    ((begins s "add (i64 ptrtoint ")
+     (ea-constant-pointer obj reg (cat3 "inttoptr (i64 " s " to ptr)")))
     ((begins s "inttoptr (i64 ")
      (let ((parts (li-split (li-inner (slice s 9 (bytes s))) 32)))
        (if (and (= (size parts) 5) (= (get parts 1) "add")
@@ -1049,6 +1169,7 @@
     (else (error (cat "ARM64: pointer literal " s)))))
 (defun ea-address-literal ((s str)) bool
   (or (begins s "@") (begins s "inttoptr ") (begins s "ptrtoint ")
+      (begins s "add (i64 ptrtoint ")
       (begins s "getelementptr ") (begins s "sub (i32 ptrtoint ")
       (begins s "add (i32 sub (i32 0, i32 ptrtoint ") (begins s "sub (i64 0, i64 ptrtoint ")))
 ; Keep the checked home store. Forward only from its exact 64-bit
@@ -1062,13 +1183,21 @@
              (/= (logand prev 31) 31))
       (ea-mov o reg (logand prev 31))
       (ea-mem o true reg 19 off 8))))
+(defun ea-word-lane ((x node)) bool
+  (and (= (head x) "extractelement") (ea-q-words (eu-ty (at x 1)))
+       (integer? (get x 2)) (ir-immediate (at (at x 3) 1))))
 (defun ea-forwardable ((stmt node)) bool
   (and (= (head stmt) "bind")
        (let ((op (head (at stmt 2))))
-         (or (= op "ao-plan") (= op "bitfield") (= op "read") (= op "binary") (= op "compare") (= op "cast") (= op "offset") (ea-scalar-clz (at stmt 2))))))
+         (or (= op "ao-plan") (= op "bitfield") (= op "shifted-reg") (= op "forward-word")
+             (ea-word-lane (at stmt 2))
+             (= op "read") (= op "binary") (= op "compare") (= op "cast") (= op "offset")
+             (ea-crc-byte (at stmt 2)) (ea-scalar-bitop (at stmt 2))))))
 (defun ea-arg ((f node) (reg i64) (ty str) (v node)) unit
   (let* ((o (ea-obj f)) (bits (ea-width ty)))
     (cond
+      ((and (> bits 64) (= (tag v) "\""))
+       (arm-imm o reg (pos (at (ea-wide-literal bits (eu-text v)) 0))))
       ((eu-record-constant v)
        (let ((p (eu-record-pointer (at (at f 0) 2) (ea-records f) v)))
          (ea-global-address o reg (eu-text (at p 1)) (eu-num (at p 2)))))
@@ -1122,19 +1251,58 @@
     (arm-word o 4043310410) (arm-word o 1426063265))
   (unless (= (logand n 12288) 0) (arm-word o (+ 3510633471 (shr (logand n 12288) 2))))
   (unless (= (logand n 4095) 0) (arm-word o (+ 3506439167 (shl (logand n 4095) 10)))))
+; Emacs scans through its evaluator when a primitive collects. A branch
+; that uses no argument slots may otherwise retain a previous call's
+; weak keys. Initialize only newly reserved storage, before placing any
+; arguments. x9 and v16 are caller-saved and carry no incoming arguments.
+(defun ea-evaluator-frame ((f node)) bool
+  (and (= (tag (at f 0)) "evaluator")
+       (or (= (get f 8) "_eval_sub") (= (get f 8) "_funcall_subr") (= (get f 8) "_Ffuncall"))))
+(defun ea-clear-evaluator ((o node) (n i64)) unit
+  (when (> n 0)
+    (arm-word o 1325458448) ; MOVI V16.16B, #0
+    ; Keep stores independent for frames within the signed STP range.
+    (if (<= n 1024)
+      (progn
+        (fold (i 0 (/ n 32)) (k 0)
+          (arm-word o (+ 2902475376 (shl i 16))) 0) ; STP Q16,Q16,[X19,#32*i]
+        (when (/= (rem n 32) 0) (ea-qword o false 16 19 (- n 16))))
+      (progn
+        (ea-mov o 9 19)
+        (fold (i 0 (/ n 32)) (k 0)
+          (arm-word o 2894151984) 0) ; STP Q16,Q16,[X9],#32
+        (when (/= (rem n 32) 0) (arm-word o 1031799088))))))
+; Darwin compact unwind reads x19 at [fp,-8], x20 at [fp,-16],
+; then x21 at [fp,-24], etc. STP writes its first operand to the
+; lower address. Swapping both operands on both save and restore
+; would work for RET but break a stack walk or a C++ exception.
+(defun ea-save-pairs ((o node) (extra i64)) unit
+  (arm-word o 2847898621)
+  (arm-word o 2432697341)
+  (fold (i 0 (+ extra 1)) (k 0)
+    (arm-word o (+ 2847887348 (* i 2050))) 0)
+  (progn0))
+(defun ea-pop-pairs ((o node) (extra i64)) unit
+  ; These compact callbacks allocate no locals below the saved pairs.
+  (fold (i 0 (+ extra 1)) (k 0)
+    (arm-word o (+ 2831241204 (* (- extra i) 2050))) 0)
+  (arm-word o 2831252477) (arm-word o 3596551104))
+(defun ea-d-pairs ((f node)) i64 (pos (at (at f 19) 0)))
 (defun ea-prologue ((f node)) unit
   (let* ((o (ea-obj f)) (n (mo-align (pos (at f 5)) 16)))
-    (arm-word o 2847898621)
-    (arm-word o 2432697341)
-    (arm-word o 2847888371)
-    (fold (i 1 (+ 1 (pos (at f 19)))) (k 0)
-      (arm-word o (+ 2847888371 (* i 2050))) 0)
+    (ea-save-pairs o (pos (at f 19)))
+    ; Darwin only requires the lower 64 bits of v8..v15 to be saved.
+    (fold (i 0 (ea-d-pairs f)) (k 0)
+      (arm-word o (+ 1841243113 (* 2050 i))) 0)
     (ea-stack-space o n)
-    (arm-word o 2432697331)))
+    (arm-word o 2432697331)
+    (when (ea-evaluator-frame f) (ea-clear-evaluator o n))))
 (defun ea-ret ((f node) (o node)) unit
+  (fold (i 0 (ea-d-pairs f)) (k 0)
+    (arm-word o (- (- 1837048745 (* 63486 i)) (* 65536 (+ 1 (pos (at f 19)))))) 0)
   (fold (i 1 (+ 1 (pos (at f 19)))) (k 0)
-    (arm-word o (- 2843694003 (* i 63486))) 0)
-  (arm-word o 2843694003) (arm-word o 2432697279)
+    (arm-word o (- 2843692980 (* i 63486))) 0)
+  (arm-word o 2843692980) (arm-word o 2432697279)
   (arm-word o 2831252477) (arm-word o 3596551104))
 
 ; Lane operations use the storage layout of the native type. A vector
@@ -1213,6 +1381,8 @@
                            (or (= (eu-text v) "0") (= (eu-text v) "null"))) 31
                     (ea-source f 14 ty v))))
          (ea-mem o false src 19 off 8)))
+      ((and (ea-full-q ty) (integer? (tag v)) (>= (ea-q-reg f (eu-num v)) 0))
+       (ea-qword o false (ea-q-reg f (eu-num v)) 19 off))
       ((= (tag v) "\"") (ea-aggregate-literal f ty (eu-text v) off))
       (else (ea-copy o 19 (ea-off f (eu-num v)) 19 off (ea-region (ea-records f) ty))))))
 (defun ea-field ((r node) (ty str) (index i64)) node
@@ -1240,6 +1410,8 @@
   (let* ((o (ea-obj f)) (r (ea-records f)) (op (head x)) (ty (eu-ty (at x 1)))
          (base (at x 2)) (dst (ea-off f id)) (target (ea-ty f id)))
     (cond
+      ((and (= op "shufflevector") (= ty "<16 x i8>") (= target ty)
+            (ea-byte-extract f id x)) (progn0))
       ((= op "shufflevector")
        (let* ((lanes (ea-lanes ty)) (mask (eu-text (at (at x 4) 1))) (rhs (at (at x 3) 1)))
          (fold (i 0 (ea-lanes target)) (k 0)
@@ -1248,6 +1420,12 @@
                (ea-load-lane f 9 ty rhs (- at0 lanes)))
              (ea-store-lane f id 9 i) 0))
          (progn0)))
+      ((and (= op "extractelement") (ea-q-words ty) (integer? (tag base)) (>= (ea-q-reg f (eu-num base)) 0))
+       (let ((i (ea-integer (eu-text (at (at x 3) 1)))) (wide (= ty "<2 x i64>")) (d (ea-dest f id)))
+         (require (and (< i (ea-lanes ty)) (>= i 0)) "ARM64: vector lane")
+         (arm-word o (+ (if wide 1309162496 235158528) (shl i (if wide 20 19))
+                        (shl (ea-q-reg f (eu-num base)) 5) d))
+         (ea-save f id d)))
       ((= op "extractelement")
        (let ((i (ea-integer (eu-text (at (at x 3) 1)))))
          (ea-load-lane f 9 ty base i) (ea-home f id 9)))
@@ -1292,7 +1470,7 @@
   (and (= (head s) "bind") (= (head (at s 2)) "offset")
        (= (head next) "bind") (= (head (at next 2)) "read") (= (size (at next 2)) 4)
        (let* ((x (at s 2)) (ty (ea-ty f (eu-num (at next 1))))
-              (width (ea-width ty)) (shape (eu-text (at x 2)))
+              (width (if (= ty "<8 x i8>") 64 (ea-width ty))) (shape (eu-text (at x 2)))
               (index (at x (- (size x) 1))))
          (and (or (= width 8) (= width 16) (= width 32) (= width 64))
               (= (eu-ty (at x 3)) "ptr") (= (get index 0) "i64")
@@ -1393,22 +1571,121 @@
     (let ((off (pos (at (ea-at f (eu-num v)) 1))))
       (if (and (< off (* 4096 n)) (= (rem off n) 0)) off -1))
     -1))
+; Scalar loads/stores can keep a base and a scaled immediate separate
+; even when scheduling put other instructions between them. Rewrite
+; only the address operand. Keep the GEP when a guard or any other
+; consumer still uses its result. Recompute liveness after this pass.
+(defun ea-offset-use ((causes node) (uses node) (op node) (k i64) (bits i64)) unit
+  (let ((v (at op k)))
+    (when (and (integer? (tag v)) (or (= bits 8) (= bits 16) (= bits 32) (= bits 64) (= bits 128)))
+      (let ((item (at causes (pos v))) (bytes0 (/ bits 8)))
+        (when (and (found item) (integer? (tag item))
+                   (< (pos item) (* bytes0 4096)) (= (rem (pos item) bytes0) 0))
+          (let ((s (at item 0)) (count (at (at uses (pos v)) 1)))
+            (set-at! op k (add (two "(" (node "base+offset") (at (at s 2) 4)) (one "\"" (node (tag item)))))
+            (mo-step count -1)
+            (when (= (pos count) 0) (ea-elide s))))))))
+; Keep a comparison in NEON's full byte mask representation when its
+; only user in the function is a byte select or a sign extension in
+; this block. No load or other effect moves. The new operands participate
+; in the next liveness calculation, including any intervening call.
+(defun ea-fold-byte-mask ((causes node) (uses node) (fn node) (b i64) (s node) (x node)) unit
+  (let* ((choose (= (head x) "choose")) (v (at x (if choose 2 4))))
+    (when (and (integer? (tag v)) (= (ea-slot-type fn (eu-num (at s 1))) "<16 x i8>")
+               (= (pos (at (at uses (eu-num v)) 1)) 1))
+      (let ((site (at causes (eu-num v))))
+        (when (and (= (tag site) "mask") (= (pos (at site 0)) b))
+          (let* ((cmp (at site 1)) (expr (two "(" (node "byte-mask") (at cmp 2))))
+            (when choose (push! expr (at x 3)) (push! expr (at x 4)))
+            (set-at! s 2 expr)
+            (ea-elide cmp)))))))
+; Adjacent, unflagged scalar instructions only. LSL/LSR can be part of
+; operand two of an integer ALU instruction. A subtraction is ordered.
+; Preserve the original shift if any other instruction or edge reads it.
+(defun ea-shifted-reg ((fn node) (uses node) (prev node) (s node) (x node)) unit
+  (let* ((ty (ea-slot-type fn (eu-num (at s 1)))) (op (get x 1))
+         (right (= (get prev 1) (get x 4))) (src (at x (if right 3 4))))
+    (when (and (or (= ty "i32") (= ty "i64")) (= (eu-text (at x 2)) "")
+               (or (= op "and") (= op "or") (= op "xor") (= op "add") (and right (= op "sub")))
+               (integer? (tag src)) (= (pos (at (at uses (eu-num (at prev 1))) 1)) 1)
+               (let ((value (at x (if right 4 3))))
+                 (or (ea-shift-input prev value "shl" (ea-width ty))
+                     (ea-shift-input prev value "lshr" (ea-width ty)))))
+      (let ((shift (at prev 2)))
+        (when (integer? (get shift 3))
+          (let ((expr (two "(" (node "shifted-reg") (at x 1))))
+            (push! expr (at shift 1)) (push! expr src)
+            (push! expr (at shift 3)) (push! expr (at shift 4))
+            (set-at! s 2 expr)
+            (ea-elide prev)))))))
+(defun ea-offsets ((mod node) (fn node)) unit
+  (let* ((uses (ea-intervals fn)) (causes (ea-list (size uses) "")))
+    (fold (b 5 (size fn)) (k 0)
+      (let ((block (at fn b)))
+        (fold (j 3 (- (size block) 1)) (z 0)
+          (let* ((s (at block j)) (bind (= (head s) "bind")) (x (if bind (at s 2) (share s))))
+            (cond
+              ((and bind (> j 3) (= (head x) "binary") (= (head (at block (- j 1))) "bind")
+                    (= (head (at (at block (- j 1)) 2)) "binary"))
+               (ea-shifted-reg fn uses (at block (- j 1)) s x))
+              ((and bind (= (head x) "compare") (= (get x 1) "icmp") (= (eu-ty (at x 3)) "<16 x i8>")
+                    (= (ea-slot-type fn (eu-num (at s 1))) "<16 x i1>"))
+               (set-at! causes (eu-num (at s 1)) (two "mask" (iv-num b) s)))
+              ((and bind (or (and (= (head x) "choose") (= (eu-ty (at x 1)) "<16 x i1>"))
+                             (and (= (head x) "cast") (= (get x 1) "sext") (= (eu-ty (at x 3)) "<16 x i1>"))))
+               (ea-fold-byte-mask causes uses fn b s x))
+              ((and bind (= (head x) "offset") (= (size x) 6)
+                    (= (get x 3) "ptr") (integer? (get x 4))
+                    (= (get (at x 5) 0) "i64") (ir-immediate (at (at x 5) 1))
+                    (= (ea-slot-type fn (eu-num (at s 1))) "ptr"))
+               (let* ((stride (eu-stride (at mod 1) (eu-text (at x 2))))
+                      (off (* stride (integer (eu-text (at (at x 5) 1))))))
+                 (when (and (> stride 0) (> off 0) (< off 32768))
+                   (set-at! causes (eu-num (at s 1)) (one (decimal off) s)))))
+              ((and bind (= (head x) "read") (= (size x) 4) (= (eu-text (at x 1)) ""))
+               (let ((ty (ea-slot-type fn (eu-num (at s 1)))))
+                 (ea-offset-use causes uses x 2
+                   (if (ea-full-q ty) 128 (if (= ty "i128") 0 (ea-width ty))))))
+              ((and (= (head x) "write") (= (size x) 6) (= (eu-text (at x 1)) ""))
+               (let ((bits (ea-width (eu-ty (at x 2)))))
+                 (ea-offset-use causes uses x 4 (if (= bits 128) 0 bits))))
+              (else (progn0)))) 0)) 0)
+    (progn0)))
+(defun ea-memory-base ((f node) (v node)) i64
+  (if (= (head v) "base+offset")
+    (progn
+      (require (= (pos (at f 20)) 0) "ARM64: overlapping address folds")
+      (move (at f 20) (integer (eu-text (at v 2))))
+      (ea-source f 9 "ptr" (at v 1)))
+    (ea-source f 9 "ptr" v)))
 (defun ea-read ((f node) (id i64) (x node)) unit
   (let* ((o (ea-obj f)) (n (ea-size (ea-records f) (ea-ty f id))))
-    (if (or (= n 1) (= n 2) (= n 4) (= n 8))
+    (cond
+      ((and (= n 16) (ea-full-q (ea-ty f id)) (= (size x) 4) (= (eu-text (at x 1)) ""))
+       (let ((base (ea-memory-base f (at x 2))) (off (ea-take-offset f)))
+         (ea-qword o true (ea-q-dest f id) base off)
+         (ea-byte-store f id true)))
+      ((>= (ea-q-reg f id) 0)
+       ; The 8-byte form has the same natural index scale as an i64.
+       ; Never widen a table entry to Q, including at a page boundary.
+       (let ((base (ea-memory-base f (at x 2))) (off (ea-take-offset f)))
+         (require (and (= n 8) (<= off 0)) "ARM64: vector load address")
+         (arm-word o (+ (if (= off 0) 4248829952 (+ 4234180608 (shl (- -1 off) 16)))
+                        (shl base 5) (ea-q-reg f id)))))
+      ((or (= n 1) (= n 2) (= n 4) (= n 8))
       (progn
         ; Unsigned scalar LDR has no writeback. It may replace its own
         ; scratch base or write the final register without a MOV.
         (let* ((off (ea-fixed-address f (at x 2) n))
                (dst (if (>= (ea-reg f id) 0) (ea-reg f id) 9)))
           (if (>= off 0) (ea-mem o true dst 19 off n)
-            (let ((base (ea-source f 9 "ptr" (at x 2))) (delta (ea-take-offset f)))
+            (let ((base (ea-memory-base f (at x 2))) (delta (ea-take-offset f)))
               (if (>= delta 0) (ea-mem o true dst base delta n)
                 (let ((scale (cond ((= n 8) 3) ((= n 4) 2) ((= n 2) 1) (else 0))))
                   (arm-word o (+ 945846272 (shl scale 30) (shl (- -1 delta) 16) (shl base 5) dst))))))
           (if (= (ea-width (ea-ty f id)) (* 8 n))
-            (ea-save f id dst) (ea-home f id dst))))
-      (if (and (> (ea-width (ea-ty f id)) 0) (< n 8))
+            (ea-save f id dst) (ea-home f id dst)))))
+      ((and (> (ea-width (ea-ty f id)) 0) (< n 8))
         ; Odd-width scalars must never take the aggregate spill path.
         ; Assemble exactly n bytes, even at the end of an allocation.
         (let* ((base (ea-source f 9 "ptr" (at x 2))) (off (ea-take-offset f))
@@ -1419,13 +1696,47 @@
               (ea-mem o true 14 base (+ off (pos p)) width)
               (arm-word o (+ 2853044554 (shl (pos p) 13))) ; orr x10,x10,x14,lsl #8*p
               (mo-step p width)))
-          (ea-home f id 10))
-        (ea-copy-access o (ea-source f 9 "ptr" (at x 2)) 0 19 (ea-off f id) n (= (eu-text (at x 1)) ""))))))
+          (ea-home f id 10)))
+      (else (ea-copy-access o (ea-source f 9 "ptr" (at x 2)) 0 19 (ea-off f id) n (= (eu-text (at x 1)) ""))))))
+; Keep the address of a single nonvolatile store in base+index form.
+; Rebuild live intervals after moving the two SSA uses to the store.
+; All intervening loads and stores retain their original positions.
+(defun ea-index-stores ((fn node) (h i64) (latch i64)) unit
+  (let* ((uses (ea-intervals fn)) (sites (ea-list (size uses) "")))
+    (fold (i (+ 5 h) (+ 5 latch)) (k 0)
+      (let ((b (at fn i)))
+        (fold (j 3 (- (size b) 1)) (z 0)
+          (let ((s (at b j)))
+            (cond
+              ((and (= (head s) "bind") (= (head (at s 2)) "offset")
+                    (= (pos (at (at uses (pos (at s 1))) 1)) 1))
+               (set-at! sites (pos (at s 1)) (one (decimal i) s)))
+              ((and (= (head s) "write") (= (size s) 6) (= (eu-text (at s 1)) "")
+                    (integer? (get s 4)) (integer? (get s 3)))
+               (let ((site (at sites (pos (at s 4)))) (ty (eu-ty (at s 2))))
+                 (when (and (= (tag site) (decimal i)) (or (= ty "i64") (= ty "i32")))
+                   (let ((x (at (at site 0) 2)))
+                     (when (and (= (size x) 6) (= (eu-text (at x 1)) "") (= (eu-text (at x 2)) ty)
+                                (= (get x 3) "ptr") (integer? (get x 4))
+                                (= (get (at x 5) 0) "i64") (integer? (get (at x 5) 1)))
+                       (set-at! s 4 (two "(" (node "base+index") (at x 4)))
+                       (push! (at s 4) (at (at x 5) 1))
+                       (ea-elide (at site 0)))))))
+              (else (progn0)))) 0)) 0)
+    (progn0)))
+(defun ea-index-write ((f node) (s node)) unit
+  (let* ((addr (at s 4)) (ty (eu-ty (at s 2)))
+         (base (ea-source f 9 "ptr" (at addr 1))) (index (ea-source f 10 "i64" (at addr 2)))
+         (value (ea-source f 11 ty (at s 3))))
+    (require (and (= (size s) 6) (= (eu-text (at s 1)) "") (or (= ty "i64") (= ty "i32"))
+                  (= (pos (at f 20)) 0)) "E_TRANSLATION: indexed store")
+    (arm-word (ea-obj f) (+ (if (= ty "i64") 4162877440 3089135616)
+                            (shl index 16) (shl base 5) value))))
 (defun ea-write ((f node) (s node)) unit
   (let* ((o (ea-obj f)) (ty (eu-ty (at s 2))) (n (ea-size (ea-records f) ty)) (val (at s 3)))
     (let* ((offset (if (and (> n 0) (> (ea-width ty) 0) (<= (ea-width ty) 64))
                      (ea-fixed-address f (at s 4) n) -1))
-           (base (if (>= offset 0) 19 (ea-source f 9 "ptr" (at s 4)))))
+           (base (if (>= offset 0) 19 (ea-memory-base f (at s 4)))))
     (cond
       ((and (= (size s) 7) (or (= (get s 6) "release") (= (get s 6) "seq_cst")))
        (let* ((src (ea-source f 10 ty val)) (off (if (>= offset 0) offset (ea-take-offset f)))
@@ -1446,6 +1757,12 @@
        (ea-mem o false (if (and (= (tag val) "\"") (not (ea-float-type ty))
                                  (or (= (eu-text val) "0") (= (eu-text val) "null"))) 31
                            (ea-source f 10 ty val)) base (if (>= offset 0) offset (ea-take-offset f)) n))
+      ((and (integer? (tag val)) (>= (ea-q-reg f (eu-num val)) 0))
+       (require (and (or (= n 8) (= n 16)) (= (pos (at f 20)) 0)
+                     (= (size s) 6) (= (eu-text (at s 1)) "")) "ARM64: vector store")
+       (let ((r (ea-q-reg f (eu-num val))))
+         (if (= n 16) (ea-qword o false r base 0)
+           (arm-word o (+ 4244635648 (shl base 5) r)))))
       ((= (tag val) "\"")
        (let ((off (pos (at f 6))))
          (ea-aggregate-literal f ty (eu-text val) off)
@@ -1494,48 +1811,47 @@
   (arm-word o (+ (if (= ty "float") 505806848 2657484800) (shl fp 5) reg)))
 (defun ea-float-type ((t str)) bool (or (= t "double") (= t "float")))
 (defun ea-float-bit ((t str)) i64 (if (= t "double") 4194304 0))
-; i65 is stored in two words. Only bit zero of the high word
-; participates in equality and in the carry out of the low word.
-(defun ea-high65 ((f node) (reg i64) (value node)) unit
-  (let ((o (ea-obj f)))
-    (if (= (tag value) "\"")
-      (let ((s (eu-text value)))
-        (require (integer? s) "ARM64: i65 literal outside signed 64-bit range")
-        (arm-imm o reg (if (< (integer s) 0) 1 0)))
+; Compare a pair of words. XOR combines every bit for equality. Ordered
+; comparisons propagate the low borrow into the (possibly signed) high
+; subtraction. Reverse > and <= so no predicate depends on the high
+; subtraction's Z flag, which says nothing about the low word.
+(defun ea-wide-compare ((f node) (ty str) (pred str) (a node) (b node)) unit
+  (let* ((o (ea-obj f)) (bits (- (ea-width ty) 64))
+         (reverse (or (= pred "ugt") (= pred "ule") (= pred "sgt") (= pred "sle")))
+         (signed (begins pred "s")))
+    (ea-abi-word f 9 ty a 0) (ea-abi-word f 10 ty b 0)
+    (ea-abi-word f 11 ty a 1) (ea-abi-word f 12 ty b 1)
+    (if (or (= pred "eq") (= pred "ne"))
       (progn
-        (ea-mem o true reg 19 (+ 8 (ea-off f (eu-num value))) 1)
-        (ea-range o reg 1 false)))))
+        (arm-word o 3389653289) (arm-word o 3389784427) (arm-word o 2852847913)
+        (arm-word o 4043309375) (ea-cset o 9 (ea-int-condition pred)))
+      (progn
+        (when signed (ea-range o 11 bits true) (ea-range o 12 bits true))
+        (arm-word o (if reverse 3943235935 3943301439))
+        (arm-word o (if reverse 4195025311 4195090815))
+        (ea-cset o 9 (ea-int-condition
+          (cond ((= pred "ugt") "ult") ((= pred "ule") "uge")
+                ((= pred "sgt") "slt") ((= pred "sle") "sge") (else pred))))))))
 (defun ea-compare ((f node) (id i64) (x node)) unit
   (let* ((o (ea-obj f)) (raw (eu-text (at x 2)))
-         (pred (if (begins raw "samesign ") (slice raw 9 (bytes raw)) raw))
+         (kind (if (begins raw "samesign ") (slice raw 9 (bytes raw)) raw))
          (ty (eu-ty (at x 3))) (a (at x 4)) (b (at x 5)) (elem (ea-element ty))
+         (sign (and (= (get x 1) "icmp") (= ty "i8") (= (tag b) "\"")
+                    (or (and (= (eu-text b) "-1") (or (= kind "sgt") (= kind "sle")))
+                        (and (= (eu-text b) "0") (or (= kind "sge") (= kind "slt"))))))
+         (pred (if sign (if (or (= kind "sgt") (= kind "sge")) "eq" "ne") kind))
          ; CSET can write the final home directly. The wide and floating
          ; sequences below still combine their flags through x9.
          (dest (if (and (= (get x 1) "icmp") (= ty elem) (> (ea-width ty) 0)
                         (<= (ea-width ty) 64)) (ea-dest f id) 9)))
     (fold (i 0 (ea-lanes ty)) (k 0)
       (cond
-        ((and (= ty "i128") (or (= pred "eq") (= pred "ne")))
-         (let ((lo (ea-off f (eu-num a))) (hi (ea-off f (eu-num b))))
-           (ea-mem o true 9 19 lo 8) (ea-mem o true 10 19 hi 8)
-           (arm-word o 3389653291)
-           (ea-mem o true 9 19 (+ lo 8) 8) (ea-mem o true 10 19 (+ hi 8) 8)
-           (arm-word o 3389653289) (arm-word o 2852847913)
-           (arm-word o 4043309375) (ea-cset o dest (ea-int-condition pred))))
-        ((= ty "i128")
-         (require (and (= pred "ule") (= (eu-text b) "18446744073709551615"))
-                  "ARM64: wide comparison")
-         (ea-mem o true 9 19 (+ (ea-off f (eu-num a)) 8) 8)
-         (arm-word o 4043309375) (ea-cset o 9 0))
-        ((and (= ty "i65") (or (= pred "eq") (= pred "ne")))
-         (ea-arg f 9 ty a) (ea-arg f 10 ty b)
-         (arm-word o 3389653291) ; eor x11,x9,x10
-         (ea-high65 f 9 a) (ea-high65 f 10 b)
-         (arm-word o 3389653289) (arm-word o 2852847913)
-         (arm-word o 4043309375) (ea-cset o dest (ea-int-condition pred)))
-        ((= ty "i65")
-         (require (and (= pred "slt") (= (eu-text b) "0")) "ARM64: sign bit comparison")
-         (ea-high65 f 9 a))
+        (sign
+         (arm-word o (+ 4068016159 (shl (ea-source f 9 ty a) 5))) ; TST Xn, #128
+         (when (< (pos (at f 18)) 0) (ea-cset o dest (ea-int-condition pred))))
+        ((> (ea-width ty) 64)
+         (require (= (get x 1) "icmp") "ARM64: wide integer predicate")
+         (ea-wide-compare f ty pred a b))
         ((= (get x 1) "fcmp")
          (ea-load-lane f 9 ty a i) (ea-load-lane f 10 ty b i)
          (ea-fp-in o 0 9 elem) (ea-fp-in o 1 10 elem)
@@ -1601,6 +1917,374 @@
       (arm-word o (if (= op "srem") 2596932907 2596931883))
       (arm-word o 2601166185))
     (else (error (cat "ARM64: binary " op)))))
+; V20..V27 hold live 16-byte SSA values. V16..V19 remain scratch
+; (including short memcpy) and V28..V31 cache repeated byte tables.
+; Only suppress a spill if *every* use is explicitly handled by a
+; register consumer before any possible call. Uses on edges, indirect
+; calls, spills and unusual lane patterns keep their memory homes.
+(defun ea-q-reg ((f node) (id i64)) i64
+  (let ((slot (at (ea-at f id) 0)))
+    (if (= (size slot) 4) (pos (at slot 3)) -1)))
+(defun ea-q-preserved ((s node)) bool
+  (let* ((bind (= (head s) "bind")) (x (if bind (at s 2) (share s))) (op (head x)))
+    (cond
+      ((= op "invoke")
+       (let ((name (eu-callee x)))
+         (or (= name "@llvm.usub.sat.i64") (begins name "@llvm.aarch64.neon.") (begins name "@llvm.vector.reduce.")
+             (begins name "@llvm.ctpop.") (begins name "@llvm.ctlz.") (begins name "@llvm.cttz.")
+             (begins name "@llvm.bswap.") (begins name "@llvm.fshl."))))
+      ((and bind (ea-stack-fixed x)) true)
+      ((= op "binary") (/= (get x 1) "frem"))
+      ((= op "shifted-reg") true)
+      ((or (= op "write") (= op "inline-span") (= op "elided")) true)
+      (else (and bind (or (= op "byte-mask") (= op "read") (= op "offset") (= op "compare")
+                         (= op "cast") (= op "shufflevector") (= op "extractelement")
+                         (= op "bitfield") (= op "rbit") (= op "choose") (= op "ao-plan")))))))
+(defun ea-q-use ((f node) (v node) (start i64)) unit
+  (when (integer? (tag v))
+    (let ((slot (at (ea-at f (eu-num v)) 0)))
+      (when (and (= (size slot) 4) (or (>= (eu-num v) start) (= (get (at slot 2) 0) "fixed")))
+        (tick (at (at slot 3) 0))))))
+(defun ea-q-words ((ty str)) bool (or (= ty "<4 x i32>") (= ty "<2 x i64>")))
+(defun ea-byte-vector ((ty str)) bool (or (= ty "<8 x i8>") (= ty "<16 x i8>")))
+(defun ea-full-q ((ty str)) bool (or (= ty "<16 x i8>") (ea-q-words ty)))
+(defun ea-vector-home ((ty str)) bool (or (ea-full-q ty) (= ty "<8 x i8>")))
+(defun ea-q-operation ((f node) (id i64) (x node) (start i64)) bool
+  (let* ((ty (ea-ty f id)) (vec (= ty "<16 x i8>")) (op (head x)))
+    (cond
+      ((= op "invoke")
+       (let ((fn (eu-callee x)))
+         (cond
+           ((begins fn "@llvm.aarch64.neon.uaddlp.")
+            (require (= (size x) 7) "ARM64: expected one UADDLP source")
+            (ea-q-use f (ea-param x 0) start)
+            (ea-full-q ty))
+           ((begins fn "@llvm.aarch64.neon.")
+            (require (= (size x) 8) "ARM64: expected two NEON sources")
+            (ea-q-use f (ea-param x 0) start)
+            (ea-q-use f (ea-param x 1) start) (ea-byte-vector ty))
+           ((or (= fn "@llvm.ctpop.v8i8") (= fn "@llvm.ctpop.v16i8") (= fn "@llvm.vector.reduce.add.v8i8"))
+            (ea-q-use f (ea-param x 0) start) (ea-byte-vector ty))
+           ((and (= fn "@llvm.vector.reduce.add.v2i64") (= ty "i64")
+                 (= (ea-param-ty x 0) "<2 x i64>") (integer? (tag (ea-param x 0))))
+            (ea-q-use f (ea-param x 0) start) false)
+           ((and (= fn "@llvm.vector.reduce.umax.v16i8") (= ty "i8")
+                 (= (ea-param-ty x 0) "<16 x i8>"))
+            (ea-q-use f (ea-param x 0) start) false)
+           (else false))))
+      ((and (= op "read") (ea-vector-home ty) (= (size x) 4) (= (eu-text (at x 1)) "")) true)
+      ((and (= op "cast") (= (get x 1) "bitcast") (= (eu-ty (at x 3)) "i64") (= ty "<8 x i8>")) true)
+      ((and (= op "cast") (= (get x 1) "bitcast") (= (eu-ty (at x 3)) "<8 x i8>") (= ty "i64"))
+       (ea-q-use f (at x 4) start) false)
+      ((and (= op "binary") (= ty "<8 x i8>") (= (get x 1) "add"))
+       (ea-q-use f (at x 3) start) (ea-q-use f (at x 4) start) true)
+      ((and (= op "byte-mask") vec)
+       (ea-q-use f (at (at x 1) 4) start) (ea-q-use f (at (at x 1) 5) start)
+       (when (= (size x) 4) (ea-q-use f (at x 2) start) (ea-q-use f (at x 3) start)) true)
+      ((and (= op "binary") (ea-q-words ty) (> (ea-packed-op ty (get x 1)) 0)
+            (integer? (get x 3)) (integer? (get x 4)))
+       (ea-q-use f (at x 3) start) (ea-q-use f (at x 4) start) true)
+      ((and (= op "binary") vec
+            (or (> (ea-packed-op ty (get x 1)) 0)
+                (and (= (get x 1) "lshr") (= (get x 4) "\"") (begins (eu-text (at x 4)) "splat ("))))
+       (ea-q-use f (at x 3) start) (ea-q-use f (at x 4) start) true)
+      ((and (= op "shufflevector") vec (= (eu-ty (at x 1)) ty) (>= (ea-byte-start x) 0))
+       (ea-q-use f (at x 2) start) (ea-q-use f (at (at x 3) 1) start) true)
+      ((and (= op "cast") (= (get x 1) "bitcast") (= (eu-ty (at x 3)) "<16 x i8>")
+            (ea-q-words ty) (integer? (get x 4)))
+       (ea-q-use f (at x 4) start) true)
+      ((and (= op "extractelement") (ea-q-words (eu-ty (at x 1))) (integer? (get x 2)))
+       (ea-q-use f (at x 2) start) false)
+      (else false))))
+; Color the call-free portions of the CFG first. Treat definitions on
+; an edge as belonging to the successor and uses to the predecessor.
+; This accounts for values carried around a loop without appearing in
+; its body. Reject scalar FP scratch and call traffic independently of
+; the set of instructions capable of producing a byte vector.
+(defun ea-q-block-ok ((b node)) bool
+  (let ((op (head (ea-end b))))
+    (and (or (= op "branch") (= op "jump") (= op "return") (= op "case"))
+         (fold (j 3 (- (size b) 1)) (ok true)
+           (and ok (ea-q-preserved (at b j)))))))
+(defun ea-q-eligible ((slot node)) bool
+  (and (= (size slot) 4) (found (at (at slot 3) 1))
+       (> (pos (at slot 0)) 0) (= (pos (at (at slot 3) 0)) (pos (at slot 0)))))
+(defun ea-q-paths ((f node) (fun node) (framed bool)) unit
+  (let* ((n (- (size fun) 5)) (preds (ea-list n "")) (taken (ea-list n "0"))
+         (seen (ea-list n "-1")) (locals (ea-list n "")) (added (node "")))
+    (each (at f 2) (lambda ((loc node)) unit
+      (let ((slot (at loc 0)))
+        (when (ea-vector-home (tag slot))
+          (push! slot (two "-1" (iv-num 0) (node "")))))))
+    (fold (i 0 n) (z 0)
+      (let* ((b (ea-active-block (ea-block fun i))) (start (iv-num 0)) (next (iv-num 0)))
+        (unless (ea-q-block-ok b) (move (at taken i) -1))
+        (each (at b 2) (lambda ((v node)) unit
+          (let ((slot (at (ea-at f (eu-num v)) 0)))
+            (when (ea-full-q (tag slot)) (set-tag! (at (at slot 3) 1) "phi")))))
+        (av-edges (ea-end b) true (lambda ((edge node)) unit
+          (push! (at preds (eu-num (at edge 0))) (iv-num i))
+          (fold (q 1 (size edge)) (k 0)
+            (let ((v (at edge q)))
+              (when (and (integer? (tag v)) (ea-full-q (ea-ty f (eu-num v))))
+                (ea-q-use f v (if (< (pos (at taken i)) 0) (size (at f 2)) 0)))) 0)
+          (progn0)))
+        (fold (j 3 (- (size b) 1)) (k 0)
+          (let ((s (at b j)))
+            (when (= (head s) "bind") (move next (+ 1 (eu-num (at s 1)))))
+            (when (and (= (head s) "write") (= (size s) 6) (= (eu-text (at s 1)) "")
+                       (ea-vector-home (eu-ty (at s 2))))
+              (ea-q-use f (at s 3) (pos start)))
+            (if (not (ea-q-preserved s)) (move start (pos next))
+              (when (= (head s) "bind")
+                (let* ((id (eu-num (at s 1))) (slot (at (ea-at f id) 0)))
+                  (when (ea-q-operation f id (at s 2) (pos start))
+                    (set-tag! (at (at slot 3) 1) "definition")
+                    (unless (found (at (at slot 2) 0)) (push! (at locals i) (at s 1)))))))) 0)) 0)
+    (when (> n 1)
+      (fold (id (eu-num (at fun 3)) (size (at f 2))) (k 0)
+        (let* ((slot (at (ea-at f id) 0)) (ref (at slot 2)))
+          (when (and (= (get ref 0) "fixed") (= (size (at ref 0)) 1) (ea-q-eligible slot))
+            (let* ((path (ea-coverage ref preds seen id))
+                   (mask (fold (j 0 (size path)) (m 0)
+                           (logior m (pos (at taken (pos (at path j)))))))
+                   (q (fold (r 20 28) (reg -1)
+                        (if (and (< reg 0) (= (logand mask (shl 1 r)) 0)) r reg))))
+              (when (>= q 0)
+                (ea-occupy taken path q) (move (at slot 3) q) (push! added (iv-num id)))))) 0)
+      (av-vector-paths f preds added))
+    ; V3..V7 are never scratch for integer, memory or lane operations.
+    ; V20..V27 can also be reused outside global live ranges. Only
+    ; after exhausting that bank, try V8..V15 in a call-free block.
+    ; A full vector in those registers cannot survive even an ABI-
+    ; conforming call. Save pairs up to the highest register used.
+    (fold (i 0 n) (z 0)
+      (when (> (size (at locals i)) 0)
+        (let* ((mask (pos (at taken i))) (count (if (and framed (>= mask 0)) 21 13))
+               (ends (ea-list count "-1")))
+          (each (at locals i) (lambda ((v node)) unit
+            (let* ((id (eu-num v)) (slot (at (ea-at f id) 0)) (q (at slot 3)))
+              (when (ea-q-eligible slot)
+                (fold (j 0 count) (k 0)
+                  (let ((r (cond ((< j 5) (+ j 3)) ((< j 13) (+ j 15)) (else (- j 5)))))
+                    (when (and (< (pos q) 0) (< (pos (at ends j)) id)
+                               (or (< j 5) (= mask -1) (= (logand mask (shl 1 r)) 0)))
+                      (when (and (>= r 8) (<= r 15))
+                        (move (at (at f 19) 0) (dt-max (ea-d-pairs f) (+ 1 (shr (- r 8) 1)))))
+                      (move q r) (move (at ends j) (pos (at slot 2))))) 0)
+                (progn0))))))) 0)
+    (progn0)))
+; Q28..Q31 normally cache constant byte tables within a single block.
+; Pin the most frequently used loop operands from function entry only
+; on paths where no instruction can clobber them. Propagate barriers
+; forward, including backedges: a call on ANY incoming path invalidates
+; the entire block. A later block can still use its local cache.
+(defun ea-q-literal-use ((uses node) (v node)) unit
+  (when (= (tag v) "\"")
+    (let* ((s (eu-text v)) (table (begins s "<i8 ")) (cost (if table 3 1)))
+      (when (or table (begins s "splat (i8 "))
+        (let ((prior (lookup uses s)))
+          (if (found prior) (mo-step (at prior 0) cost)
+            (push! uses (two s (iv-num cost) v))))))))
+(defun ea-q-literals ((f node) (uses node) (s node)) unit
+  (when (= (head s) "bind")
+    (let* ((x (at s 2)) (op (head x)) (ty (ea-ty f (eu-num (at s 1)))))
+      (cond
+        ((and (= op "invoke") (begins (eu-callee x) "@llvm.aarch64.neon."))
+         (fold (i 6 (size x)) (z 0)
+           (when (= (ea-param-ty x (- i 6)) "<16 x i8>") (ea-q-literal-use uses (ea-param x (- i 6)))) 0)
+         (progn0))
+        ((and (= op "binary") (= ty "<16 x i8>") (> (ea-packed-op ty (get x 1)) 0))
+         (ea-q-literal-use uses (at x 3)) (ea-q-literal-use uses (at x 4)))
+        ((and (= op "byte-mask") (= ty "<16 x i8>"))
+         (ea-q-literal-use uses (at (at x 1) 4)) (ea-q-literal-use uses (at (at x 1) 5))
+         (when (= (size x) 4) (ea-q-literal-use uses (at x 2)) (ea-q-literal-use uses (at x 3))))
+        (else (progn0))))))
+; Once parameters have been homed, v0..v2 can hold extra loop
+; constants on exclusively integer paths. Exclude scalar FP traffic,
+; popcount scratch and any intrinsic outside the direct byte subset.
+(defun ea-q-extra-safe ((fun node) (bad node)) bool
+  (and (fold (i 0 (size (at fun 4))) (ok true)
+         (let ((ty (ea-slot-type fun i)))
+           (and ok (not (repl-contains ty "float")) (not (repl-contains ty "double")))))
+       (fold (i 0 (size bad)) (ok true)
+         (let ((b (ea-block fun i)))
+           (and ok (or (found (at bad i))
+             (fold (j 3 (- (size b) 1)) (safe true)
+               (let* ((s (at b j)) (x (if (= (head s) "bind") (at s 2) (share s))) (op (head x)))
+                 (and safe
+                   (cond
+                     ((= op "invoke")
+                      (let ((call (eu-callee x)))
+                        (or (= call "@llvm.ctlz.i64") (= call "@llvm.ctlz.i32") (= call "@llvm.cttz.i64")
+                            (= call "@llvm.usub.sat.i64") (begins call "@llvm.aarch64.neon.") (= call "@llvm.ctpop.v8i8")
+                            (= call "@llvm.ctpop.v16i8") (= call "@llvm.vector.reduce.umax.v16i8")
+                            (= call "@llvm.vector.reduce.add.v8i8") (= call "@llvm.vector.reduce.add.v2i64"))))
+                     ((= op "compare") (= (get x 1) "icmp"))
+                     ((= op "binary") (not (begins (get x 1) "f")))
+                     ((= op "cast")
+                      (and (not (repl-contains (eu-ty (at x 3)) "float"))
+                           (not (repl-contains (eu-ty (at x 3)) "double"))))
+                     (else true)))))))))))
+(defun ea-q-hoist ((f node) (fun node)) node
+  (let* ((n (- (size fun) 5)) (bad (ea-list n "")) (queue (node "")) (loop0 (ea-list n ""))
+         (i (iv-num 0)) (uses (node "")) (cache (node "")))
+    (fold (j 0 n) (z 0)
+      (let ((b (ea-active-block (ea-block fun j))))
+        (unless (ea-q-block-ok b) (set-tag! (at bad j) "invalid") (push! queue (iv-num j)))
+        (av-edges (ea-end b) true (lambda ((edge node)) unit
+          (let ((dst (eu-num (at edge 0))))
+            (when (and (<= dst j) (< (- j dst) 64))
+              (fold (k dst (+ j 1)) (q 0) (set-tag! (at loop0 k) "loop") 0) (progn0)))))) 0)
+    (while (< (pos i) (size queue))
+      (let ((b (ea-block fun (pos (at queue (pos i))))))
+        (tick i)
+        (av-edges (ea-end b) true (lambda ((edge node)) unit
+          (let ((target (at bad (eu-num (at edge 0)))))
+            (unless (found target)
+              (set-tag! target "clobbered") (push! queue (at edge 0))))))))
+    (fold (j 0 n) (z 0)
+      (when (and (found (at loop0 j)) (not (found (at bad j))))
+        (let ((b (ea-active-block (ea-block fun j))))
+          (fold (k 3 (- (size b) 1)) (q 0) (ea-q-literals f uses (at b k)) 0) (progn0))) 0)
+    (fold (r 28 (if (and (> (size uses) 4) (ea-q-extra-safe fun bad)) 35 32)) (z 0)
+      (let ((k (logand r 31))
+            (choice (fold (j 0 (size uses)) (best (one "" (iv-num 2)))
+                      (let ((x (at uses j))) (if (> (pos (at x 0)) (pos (at best 0))) x best)))))
+        (when (found choice)
+          (ea-byte-load f k (at choice 1) true)
+          (push! cache (one (tag choice) (iv-num k)))
+          (move (at choice 0) 0))) 0)
+    (two "hoist" bad cache)))
+; Byte vectors are little-endian. TBL's index and result can be just
+; eight bytes even though its table is always sixteen. Never alias the
+; adjacent SSA home with the upper half of a Q load or store.
+(defun ea-eight-bytes ((s str) (start i64)) i64
+  (fold (i 0 8) (val 0)
+    (let ((v (ea-integer (ea-element-literal s (+ start i)))))
+      (logior val (shl (logand v 255) (* 8 i))))))
+(defun ea-q-table ((f node) (s str) (lo i64) (hi i64)) str
+  (let* ((pool (at f 24)) (entry (lookup pool s)))
+    (if (found entry) (get entry 0)
+      (let* ((o (ea-obj f)) (sec (ow-section o "__TEXT" "__const" 0 4))
+             (name (cat "l.lp.byte." (decimal (size (at o 1))))))
+        (ow-align sec 16) (ow-define o name sec (ow-offset sec) true false)
+        (ow-data sec (mo-q lo)) (ow-data sec (mo-q hi))
+        (push! pool (one s (node name))) name))))
+(defun ea-byte-load ((f node) (q i64) (v node) (wide bool)) unit
+  (let ((o (ea-obj f)))
+    (if (= (tag v) "\"")
+      (let ((s (eu-text v)))
+        (if (or (ea-zero-literal s) (begins s "splat ("))
+          (let ((n (logand 255 (ea-integer (ea-element-literal s 0)))))
+            ; MOVI Vd.16B, #n
+            (arm-word o (+ 1325458432 (shl (shr n 5) 16) (shl (logand n 31) 5) q)))
+          (let ((lo (ea-eight-bytes s 0)) (hi (if wide (ea-eight-bytes s 8) 0)))
+            (if (and wide (> (size f) 24))
+              (progn
+                (ow-address o 9 (ea-q-table f s lo hi) true)
+                (ea-qword o true q 9 0))
+              (progn (arm-imm o 9 lo) (ea-fp-in o q 9 "double")
+                     (when wide (arm-imm o 9 hi) (arm-word o (+ 1310203168 q))))))))
+      (let ((off (ea-off f (eu-num v))))
+        (if wide (ea-qword o true q 19 off)
+          (progn (ea-mem o true 9 19 off 8) (ea-fp-in o q 9 "double")))))))
+(defun ea-q-src ((f node) (scratch i64) (v node)) i64
+  (let ((reg (if (integer? (tag v)) (ea-q-reg f (eu-num v)) -1)))
+    (cond
+      ((>= reg 0) reg)
+      ((and (= (tag v) "\"") (> (size f) 23))
+       (let* ((cache (at f 23)) (s (eu-text v)) (hit (lookup cache s)))
+         (cond
+           ((found hit) (pos (at hit 0)))
+           ((and (< (size cache) 4) (begins s "<"))
+            (let ((q (+ 28 (size cache))))
+              (ea-byte-load f q v true) (push! cache (one s (iv-num q))) q))
+           (else (ea-byte-load f scratch v true) scratch))))
+      (else (ea-byte-load f scratch v true) scratch))))
+(defun ea-q-dest ((f node) (id i64)) i64
+  (let ((q (ea-q-reg f id))) (if (>= q 0) q 16)))
+(defun ea-d-src ((f node) (scratch i64) (v node)) i64
+  (let ((reg (if (integer? (tag v)) (ea-q-reg f (eu-num v)) -1)))
+    (if (>= reg 0) reg (progn (ea-byte-load f scratch v false) scratch))))
+(defun ea-q-instruction ((o node) (code i64) (dst i64) (a i64) (b i64)) unit
+  ; Three-register templates use V16,V16,V17. Replace only Rd,Rn,Rm.
+  (arm-word o (+ code (- dst 16) (* 32 (- a 16)) (* 65536 (- b 17)))))
+(defun ea-byte-store ((f node) (id i64) (wide bool)) unit
+  (let ((o (ea-obj f)) (off (ea-off f id)))
+    (when (< (ea-q-reg f id) 0)
+      (if wide (ea-qword o false 16 19 off)
+        (progn (ea-fp-out o 9 16 "double") (ea-mem o false 9 19 off 8))))))
+(defun ea-byte-zero ((v node)) bool
+  (and (= (tag v) "\"") (= (eu-text v) "zeroinitializer")))
+(defun ea-byte-mask ((f node) (id i64) (x node)) unit
+  (let* ((o (ea-obj f)) (cmp (at x 1)) (raw (eu-text (at cmp 2)))
+         (pred (if (begins raw "samesign ") (slice raw 9 (bytes raw)) raw))
+         (reverse (or (= pred "ult") (= pred "ule") (= pred "slt") (= pred "sle")))
+         (lhs (at cmp (if reverse 5 4))) (rhs (at cmp (if reverse 4 5)))
+         (eq (or (= pred "eq") (= pred "ne"))) (dst (ea-q-dest f id))
+         (a (ea-q-src f 16 lhs)))
+    (if (and eq (ea-byte-zero rhs)) (arm-word o (+ 1310758912 (shl a 5) dst))
+      (let ((code (cond (eq 1848741392)
+                        ((or (= pred "ugt") (= pred "ult")) 1848718864)
+                        ((or (= pred "uge") (= pred "ule")) 1848720912)
+                        ((or (= pred "sgt") (= pred "slt")) 1311847952)
+                        ((or (= pred "sge") (= pred "sle")) 1311850000)
+                        (else (error "ARM64: invalid byte comparison") 0))))
+        (ea-q-instruction o code dst a (ea-q-src f 17 rhs))))
+    (when (= pred "ne") (arm-word o (+ 1847613440 (* 33 dst))))
+    (when (= (size x) 4)
+      (let ((yes (at x 2)) (no (at x 3)))
+        (cond
+          ((ea-byte-zero no)
+           (ea-q-instruction o 1311841808 dst dst (ea-q-src f 17 yes))) ; AND
+          ((ea-byte-zero yes)
+           (arm-word o (+ 1314921472 (shl dst 16) (shl (ea-q-src f 17 no) 5) dst))) ; BIC
+          (else
+            (let ((r (ea-q-src f 17 yes)) (t0 (ea-q-src f 18 no)))
+              (arm-word o (+ 1851792384 (shl t0 16) (shl r 5) dst))))))) ; BSL
+    (ea-byte-store f id true)))
+(defun ea-byte-start ((x node)) i64
+  (let* ((mask (eu-text (at (at x 4) 1))) (first (ea-integer (ea-element-literal mask 0))))
+    (if (and (= (eu-ty (at (at x 3) 0)) "<16 x i8>")
+             (= (eu-ty (at (at x 4) 0)) "<16 x i32>") (>= first 0) (< first 16)
+             (fold (i 1 16) (ok true) (and ok (= (+ first i) (ea-integer (ea-element-literal mask i))))))
+      first -1)))
+(defun ea-byte-extract ((f node) (id i64) (x node)) bool
+  (let ((first (ea-byte-start x)))
+    (and (>= first 0)
+         (let ((a (ea-q-src f 16 (at x 2))) (b (ea-q-src f 17 (at (at x 3) 1))))
+           (ea-q-instruction (ea-obj f) (+ 1846608400 (shl first 11)) (ea-q-dest f id) a b) ; EXT
+           (ea-byte-store f id true) true))))
+; Pairwise widening adds have one 128-bit source. V8I16 uses its
+; ordinary home. The other two result shapes may have a Q register.
+(defun ea-uaddlp ((f node) (id i64) (x node) (op str)) unit
+  (let* ((mode (cond ((= op "aarch64.neon.uaddlp.v8i16.v16i8") 0)
+                     ((= op "aarch64.neon.uaddlp.v4i32.v8i16") 1)
+                     ((= op "aarch64.neon.uaddlp.v2i64.v4i32") 2)
+                     (else (error "ARM64: unsupported UADDLP lanes") -1)))
+         (src (cond ((= mode 0) "<16 x i8>") ((= mode 1) "<8 x i16>") (else "<4 x i32>")))
+         (dst (cond ((= mode 0) "<8 x i16>") ((= mode 1) "<4 x i32>") (else "<2 x i64>"))))
+    (require (and (>= id 0) (= (size x) 7) (= (ea-ty f id) dst) (= (ea-param-ty x 0) src)
+                  (or (integer? (tag (ea-param x 0))) (= mode 0)
+                      (ea-zero-literal (eu-text (ea-param x 0))))) "ARM64: UADDLP signature")
+    (let ((a (ea-q-src f 16 (ea-param x 0))))
+      (arm-word (ea-obj f) (+ 1847601152 (shl mode 22) (shl a 5) (ea-q-dest f id))))
+    (ea-byte-store f id true)))
+(defun ea-byte-neon ((f node) (id i64) (x node) (op str)) unit
+  (let* ((wide (/= op "aarch64.neon.tbl1.v8i8")) (ty (if wide "<16 x i8>" "<8 x i8>"))
+         (code (cond ((= op "aarch64.neon.addp.v16i8") 1311882768)
+                     ((= op "aarch64.neon.uabd.v16i8") 1848735248)
+                     ((= op "aarch64.neon.uqsub.v16i8") 1848716816)
+                     ((= op "aarch64.neon.tbl1.v16i8") 1309737488)
+                     ((not wide) 235995664)
+                     (else (error (cat "ARM64: unsupported NEON operation " op)) 0))))
+    (require (and (= (size x) 8) (= (ea-param-ty x 0) "<16 x i8>")
+                  (= (ea-param-ty x 1) ty) (= (ea-ty f id) ty)) "ARM64: NEON byte vector signature")
+    (let ((a (ea-q-src f 16 (ea-param x 0)))
+          (b (if wide (ea-q-src f 17 (ea-param x 1)) (ea-d-src f 17 (ea-param x 1)))))
+      (ea-q-instruction (ea-obj f) code (ea-q-dest f id) a b))
+    (ea-byte-store f id wide)))
 ; Vector integer operations preserve the low bits of each lane.
 ; Do not widen i1, floating point or partial vectors to a Q access.
 (defun ea-packed-op ((ty str) (op str)) i64
@@ -1619,7 +2303,31 @@
         (else 0)))))
 (defun ea-binary ((f node) (id i64) (x node)) unit
   (let* ((ty (ea-ty f id)) (code (ea-packed-op ty (get x 1))) (o (ea-obj f)))
-    (if (and (> code 0) (integer? (get x 3))
+    (cond
+      ((and (= ty "i128") (= (get x 1) "lshr") (integer? (get x 3))
+            (= (get x 4) "\"") (= (eu-text (at x 4)) "64"))
+       (ea-mem o true 9 19 (+ 8 (ea-off f (eu-num (at x 3)))) 8)
+       (ea-mem o false 9 19 (ea-off f id) 8)
+       (ea-mem o false 31 19 (+ 8 (ea-off f id)) 8))
+      ((> (ea-width ty) 64) (ea-wide-binary f id x))
+      ((and (= ty "<16 x i8>") (= (get x 1) "lshr")
+            (= (get x 4) "\"") (begins (eu-text (at x 4)) "splat ("))
+       (let ((n (ea-integer (ea-element-literal (eu-text (at x 4)) 0))))
+         (require (and (>= n 0) (< n 8)) "ARM64: invalid byte shift")
+         (let ((a (ea-q-src f 16 (at x 3))) (dst (ea-q-dest f id)))
+           (if (= n 0) (arm-word o (+ 1319115776 (shl a 16) (shl a 5) dst))
+             (arm-word o (+ (- 1863320576 (shl n 16)) (shl a 5) dst)))) ; USHR
+         (ea-byte-store f id true)))
+      ((or (and (= ty "<16 x i8>") (> code 0)) (and (= ty "<8 x i8>") (= (get x 1) "add"))
+           (and (ea-q-words ty) (> code 0) (integer? (get x 3)) (integer? (get x 4))))
+       (let ((wide (ea-full-q ty)))
+         (if wide
+           (let ((a (ea-q-src f 16 (at x 3))) (b (ea-q-src f 17 (at x 4))))
+             (ea-q-instruction o code (ea-q-dest f id) a b))
+           (let ((a (ea-d-src f 16 (at x 3))) (b (ea-d-src f 17 (at x 4))))
+             (ea-q-instruction o 238126608 (ea-q-dest f id) a b)))
+         (ea-byte-store f id wide)))
+      ((and (> code 0) (integer? (get x 3))
              (or (integer? (get x 4))
                  (and (= (get x 4) "\"") (begins (eu-text (at x 4)) "splat ("))))
       (let ((n (ea-size (ea-records f) ty)) (splat (= (get x 4) "\"")))
@@ -1633,8 +2341,57 @@
           (unless splat (ea-qword o true 17 19 (+ (ea-off f (eu-num (at x 4))) (* j 16))))
           (arm-word o code)
           (ea-qword o false 16 19 (+ (ea-off f id) (* j 16))) 0)
-        (progn0))
-      (ea-binary-lanes f id x))))
+        (progn0)))
+      (else (ea-binary-lanes f id x)))))
+; The full product of the low limbs and both cross terms give
+; the low 128 bits of the product, for every supported width.
+(defun ea-wide-product ((o node)) unit
+  (arm-word o 2613738797) ; umulh x13,x9,x10
+  (arm-word o 2601137517) ; madd x13,x11,x10,x13
+  (arm-word o 2601072013) ; madd x13,x12,x9,x13
+  (ea-binary-words o "mul"))
+; The high word is stored in x11 on entry. Form the new high word
+; in x13. EXTR handles the transfer between halves only for 1..63.
+(defun ea-wide-shift ((o node) (bits i64) (op str) (v node)) unit
+  (require (ir-immediate v) "ARM64: dynamic wide shift")
+  (let* ((n (integer (eu-text v))) (left (= op "shl")) (sign (= op "ashr"))
+         (right (if sign "asr" "lsr")))
+    (require (and (>= n 0) (< n bits)) "ARM64: wide shift amount")
+    (when sign (ea-range o 11 (- bits 64) true))
+    (cond
+      ((= n 0) (ea-mov o 13 11))
+      ((and left (< n 64))
+       (arm-word o (+ 2479423853 (shl (- 64 n) 10)))
+       (arm-word o (+ (va64-shift "lsl" "x" n) 297)))
+      (left
+       (arm-word o (+ (va64-shift "lsl" "x" (- n 64)) 301))
+       (ea-mov o 9 31))
+      ((< n 64)
+       (arm-word o (+ 2479423849 (shl n 10)))
+       (arm-word o (+ (va64-shift right "x" n) 365)))
+      (else
+       (arm-word o (+ (va64-shift right "x" (- n 64)) 361))
+       (if sign (arm-word o 2474638701) (ea-mov o 13 31))))))
+(defun ea-wide-binary ((f node) (id i64) (x node)) unit
+  (let* ((ty (ea-ty f id)) (bits (ea-width ty)) (o (ea-obj f))
+         (op (get x 1)) (a (at x 3)) (b (at x 4)))
+    (ea-abi-word f 9 ty a 0) (ea-abi-word f 11 ty a 1)
+    (if (or (= op "shl") (= op "lshr") (= op "ashr"))
+      (ea-wide-shift o bits op b)
+      (progn
+        (ea-abi-word f 10 ty b 0) (ea-abi-word f 12 ty b 1)
+        (cond
+          ((= op "mul") (ea-wide-product o))
+          ((= op "add") (arm-word o 2869559593) (arm-word o 2584478061)) ; ADDS, ADC
+          ((= op "sub") (arm-word o 3943301417) (arm-word o 3658219885)) ; SUBS, SBC
+          ((or (= op "xor") (= op "or") (= op "and"))
+           (let ((base (ea-fast-op op)))
+             (arm-word o (+ base (shl 10 16) (shl 9 5) 9))
+             (arm-word o (+ base (shl 12 16) (shl 11 5) 13))))
+          (else (error (cat "ARM64: unsupported wide operation " op))))))
+    (ea-range o 13 (- bits 64) false)
+    (ea-mem o false 13 19 (+ (ea-off f id) 8) 8)
+    (ea-save f id 9)))
 (defun ea-binary-lanes ((f node) (id i64) (x node)) unit
   (let* ((o (ea-obj f)) (op (get x 1)) (ty (ea-ty f id)) (elem (ea-element ty))
          (a (at x 3)) (b (at x 4)) (sign (or (= op "sdiv") (= op "srem"))))
@@ -1642,21 +2399,6 @@
       (if (or sign (= op "ashr")) (ea-signed-lane f 9 ty a i) (ea-load-lane f 9 ty a i))
       (if sign (ea-signed-lane f 10 ty b i) (ea-load-lane f 10 ty b i))
       (cond
-        ((= ty "i65")
-         (require (= op "add") "ARM64: unsupported i65 operation")
-         (ea-high65 f 11 a) (ea-high65 f 12 b)
-         (arm-word o 2869559593) (arm-word o 2584478061) ; adds / adc
-         (ea-range o 13 1 false)
-         (ea-mem o false 13 19 (+ (ea-off f id) 8) 8))
-        ((= ty "i128")
-         (require (= op "mul") "ARM64: wide operation")
-         (ea-mem o true 11 19 (+ (ea-off f (eu-num a)) 8) 8)
-         (ea-mem o true 12 19 (+ (ea-off f (eu-num b)) 8) 8)
-         (arm-word o 2613738797) ; umulh x13,x9,x10
-         (arm-word o 2601137517) ; madd x13,x11,x10,x13
-         (arm-word o 2601072013) ; madd x13,x12,x9,x13
-         (ea-mem o false 13 19 (+ (ea-off f id) 8) 8)
-         (ea-binary-words o op))
         ((ea-float-type elem)
          (ea-fp-in o 0 9 elem) (ea-fp-in o 1 10 elem)
          (if (= op "frem") (ow-call o (if (= elem "float") "_fmodf" "_fmod") true)
@@ -1674,6 +2416,13 @@
   (let* ((o (ea-obj f)) (op (get x 1)) (ty (ea-ty f id))
          (from (eu-ty (at x 3))) (source (at x 4)))
     (cond
+      ((and (> (ea-width ty) 64) (> (ea-width from) 64) (/= op "bitcast"))
+       (require (or (= op "sext") (= op "zext") (= op "trunc")) "ARM64: wide integer cast")
+       (ea-abi-word f 9 from source 0) (ea-abi-word f 10 from source 1)
+       (when (= op "sext") (ea-range o 10 (- (ea-width from) 64) true))
+       (ea-range o 10 (- (ea-width ty) 64) false)
+       (ea-mem o false 10 19 (+ 8 (ea-off f id)) 8)
+       (ea-save f id 9))
       ; Canonical integer values and equal-width address conversions
       ; need no temporary when the next operation can use the source.
       ((and (> (ea-width from) 0) (<= (ea-width from) (ea-width ty)) (<= (ea-width ty) 64)
@@ -1692,6 +2441,16 @@
                         (shl (- bits 1) 10) (shl src 5) dst))
          (if (and sign (/= ty "i32") (/= ty "i64"))
            (ea-home f id dst) (ea-save f id dst))))
+      ((and (= op "bitcast") (= from "i64") (= ty "<8 x i8>"))
+       (ea-fp-in o (ea-q-dest f id) (ea-source f 9 "i64" source) "double")
+       (ea-byte-store f id false))
+      ((and (= op "bitcast") (= from "<8 x i8>") (= ty "i64"))
+       (ea-fp-out o 9 (ea-d-src f 16 source) "double")
+       (ea-save f id 9))
+      ((and (= op "bitcast") (= from "<16 x i8>") (ea-q-words ty) (integer? (tag source)))
+       (let ((r (ea-q-src f 16 source)) (dst (ea-q-dest f id)))
+         (unless (= dst r) (arm-word o (+ 1319115776 (shl r 16) (shl r 5) dst)))
+         (ea-byte-store f id true)))
       ((= op "bitcast")
        (let ((n (ea-size (ea-records f) from)))
          (require (= (ea-size (ea-records f) ty) n) "ARM64: bitcast changes width")
@@ -1699,6 +2458,8 @@
            (progn (ea-arg f 9 from source) (ea-home f id 9))
            (ea-transfer f from source (ea-off f id)))))
       (else
+        (require (not (and (or (> (ea-width from) 64) (> (ea-width ty) 64))
+                           (or (ea-float-type ty) (ea-float-type from)))) "ARM64: wide FP conversion")
         (require (= (ea-lanes from) (ea-lanes ty)) "ARM64: mismatched cast lanes")
         (fold (i 0 (ea-lanes from)) (k 0)
           (if (or (= op "sext") (= op "sitofp"))
@@ -1768,8 +2529,14 @@
              (= ty "{ %struct.CGPoint, %struct.CGSize }")) 4)
         (else 0)))
 (defun ea-abi () node (two "0" (iv-num 0) (iv-num 0)))
+; A 65..128-bit integer takes two consecutive GPRs, even when the
+; first is odd. A lone remaining register cannot split the argument.
+; Its stack slot is always 16 bytes, including in a variadic suffix.
+; This does not change the number of bytes read by an ordinary load.
+(defun ea-abi-size ((r node) (ty str)) i64
+  (let ((n (ea-size r ty))) (if (> (ea-width ty) 64) 16 n)))
 (defun ea-place ((r node) (state node) (ty str) (attrs str) (extra bool)) node
-  (let* ((n (ea-size r ty)) (fp (ea-hfa ty)) (bank (at state (if (> fp 0) 1 0)))
+  (let* ((n (ea-abi-size r ty)) (fp (ea-hfa ty)) (bank (at state (if (> fp 0) 1 0)))
          (count (if (> fp 0) fp (shr (+ n 7) 3))) (first (pos bank)))
     (require (and (> n 0) (or (> fp 0) (<= n 16))) (cat "ARM64: unsupported ABI type " ty))
     (cond
@@ -1780,7 +2547,7 @@
        (two (if (> fp 0) "fp" "gp") (iv-num first) (iv-num count)))
       (else
         (unless extra (move bank 8))
-        (let* ((align (if extra 8 (pos (at (eu-layout r ty 0) 0))))
+        (let* ((align (cond ((> (ea-width ty) 64) 16) (extra 8) (else (pos (at (eu-layout r ty 0) 0)))))
                (start (mo-align (pos state) align)))
           (move state (+ start (if extra (mo-align n 8) n)))
           (two "stack" (iv-num start) (iv-num n)))))))
@@ -1840,6 +2607,14 @@
     (move (at f 7) (mo-align (pos state) 8))))
 (defun ea-abi-word ((f node) (reg i64) (ty str) (x node) (j i64)) unit
   (cond
+    ((> (ea-width ty) 64)
+     (require (or (= j 0) (= j 1)) "ARM64: wide argument word")
+     (let ((bits (ea-width ty)) (o (ea-obj f)))
+       (if (= (tag x) "\"")
+         (arm-imm o reg (pos (at (ea-wide-literal bits (eu-text x)) j)))
+         (progn
+           (ea-mem o true reg 19 (+ (ea-off f (eu-num x)) (* j 8)) 8)
+           (when (and (= j 1) (< bits 128)) (ea-range o reg (- bits 64) false))))))
     ((> (ea-width ty) 0) (ea-arg f reg ty x))
     ((= (tag x) "\"")
      (let* ((s (eu-text x)) (elem (if (> (ea-hfa ty) 0) "double" "i64")))
@@ -1864,7 +2639,7 @@
   ; Preserve the complete call and ABI handshake. Only the unused
   ; returned register no longer needs a private spill slot write.
   (when (and (>= id 0) (> (pos (at (at (ea-at f id) 0) 0)) 0))
-    (let* ((o (ea-obj f)) (ty (ea-ty f id)) (n (ea-size (ea-records f) ty))
+    (let* ((o (ea-obj f)) (ty (ea-ty f id)) (n (ea-abi-size (ea-records f) ty))
            (fp (ea-hfa ty)) (off (ea-off f id)))
       (cond
         ((> fp 0)
@@ -1879,7 +2654,7 @@
         (else (error (cat "ARM64: call result " ty)))))))
 (defun ea-return ((f node) (term node)) unit
   (let* ((o (ea-obj f)) (ty (eu-ty (at (at f 1) 2))) (fp (ea-hfa ty))
-         (n (ea-size (ea-records f) ty)))
+         (n (ea-abi-size (ea-records f) ty)))
     (when (> n 0)
       (let ((v (at term 1)))
         (cond
@@ -1898,14 +2673,30 @@
   (when (> n 0) (arm-word o (+ (if entering 3506439167 2432697343) (shl n 10)))))
 (defun ea-ordinary-call ((f node) (id i64) (x node) (name str)) unit
   (let* ((o (ea-obj f)) (state (ea-abi)) (places (node ""))
+         (context (node ""))
          (variadic (li-trim (eu-text (at x 3))))
          (limit (if (= variadic "") (size x)
                   (+ 5 (size (li-split (li-inner variadic) 44))))))
     (fold (i 6 (size x)) (k 0)
-      (let ((a (at x i)))
-        (push! places (ea-place (ea-records f) state (eu-ty (at a 0)) (eu-text (at a 1)) (>= i limit))) 0))
-    (let ((size (mo-align (pos state) 16)))
+      (let* ((a (at x i)) (attrs (eu-text (at a 1))) (ty (eu-ty (at a 0))))
+        (if (repl-contains attrs "swiftself")
+          (progn
+            ; Synchronous thin Swift callers can invoke an initializer.
+            ; X20 receives its last context argument after the ordinary
+            ; arguments have read the caller's X20. Save it independently
+            ; of the outgoing argument area and restore it before X0 is
+            ; assigned to a possibly overlapping SSA home.
+            (require (and (found (lookup (li-split (li-trim attrs) 32) "swiftself"))
+                          (not (repl-contains attrs "sret(")) (not (repl-contains attrs "byval("))
+                          (= ty "ptr") (= (+ i 1) (size x))
+                          (= (li-trim (eu-text (at x 2))) "swiftcc") (= variadic "") (/= name ""))
+                     "ARM64: unsupported Swift context")
+            (set-tag! context "x20")
+            (push! places (two "gp" (iv-num 20) (iv-num 1))))
+          (push! places (ea-place (ea-records f) state ty attrs (>= i limit)))) 0))
+    (let* ((args (mo-align (pos state) 16)) (size (+ args (if (found context) 16 0))))
       (ea-call-frame o size true)
+      (when (found context) (ea-mem o false 20 31 args 8))
       (fold (i 0 (size places)) (k 0)
         (let ((a (at x (+ 6 i))))
           (ea-send f (eu-ty (at a 0)) (eu-text (at a 1)) (at a 2) (at places i)) 0))
@@ -1922,6 +2713,7 @@
           (arm-word o 2854028285) ; mov x29,x29
           (ow-call o (if (repl-contains suffix "unsafeClaimAutoreleasedReturnValue")
                        "_objc_unsafeClaimAutoreleasedReturnValue" "_objc_retainAutoreleasedReturnValue") true)))
+      (when (found context) (ea-mem o true 20 31 args 8))
       (ea-call-frame o size false)
       (ea-outputs f id))))
 (defun ea-next-arg ((f node) (id i64) (ptr node)) unit
@@ -2038,36 +2830,120 @@
   (let* ((o (ea-obj f)) (ty (ea-param-ty x 0)) (v (ea-param x 0))
          (kind (get (li-split op 46) 2)) (bits (ea-width (ea-element ty)))
          (size (ea-size (ea-records f) ty)) (sum (= kind "add"))
+         (min (or (= kind "smin") (= kind "umin")))
+         (unsigned (if (or (= kind "umax") (= kind "umin")) 536870912 0))
          (shift (cond ((= bits 8) 0) ((= bits 16) 1) ((= bits 32) 2) (else 3))))
     (if (and (integer? (tag v)) (eu-vector-type ty) (begins (ea-element ty) "i")
-             (or sum (and (= kind "umax") (< bits 64)))
+             (or sum (and (or min (= kind "smax") (= kind "umax")) (< bits 64)))
              (= bits (shl 8 shift)) (> size 0) (= (rem size 16) 0))
       (let ((off (ea-off f (eu-num v))))
         (ea-qword o true 16 19 off)
         (fold (j 1 (/ size 16)) (k 0)
           (ea-qword o true 17 19 (+ off (* j 16)))
-          (arm-word o (+ (if sum 1311868432 1848731152) (shl shift 22))) 0)
+          ; ADD or {S,U}{MAX,MIN} v16,v16,v17.
+          (arm-word o (+ (if sum 1311868432 (+ 1311860240 unsigned (if min 2048 0))) (shl shift 22))) 0)
         (if (= bits 64)
           (progn (arm-word o 1592900112) (arm-word o 2657485321))
-          (progn (arm-word o (+ (if sum 1311881744 1848683024) (shl shift 22)))
+          (progn (arm-word o (+ (if sum 1311881744 (+ 1311812112 unsigned (if min 65536 0))) (shl shift 22)))
                  (arm-word o 505807369)))
         (ea-home f id 9))
       (ea-scalar-reduce f id x op))))
 (defun ea-scalar-reduce ((f node) (id i64) (x node) (op str)) unit
   (let* ((o (ea-obj f)) (ty (ea-param-ty x 0)) (vec (ea-param x 0))
-         (kind (get (li-split op 46) 2)))
-    (ea-load-lane f 9 ty vec 0)
+         (kind (get (li-split op 46) 2))
+         (cc (cond ((= kind "smax") 10) ((= kind "smin") 11)
+                   ((= kind "umax") 2) ((= kind "umin") 3) (else -1))))
+    (if (>= cc 10) (ea-signed-lane f 9 ty vec 0) (ea-load-lane f 9 ty vec 0))
     (fold (i 1 (ea-lanes ty)) (k 0)
-      (ea-load-lane f 10 ty vec i)
-      (if (= kind "umax") (ea-select-num o 2) (ea-binary-words o kind)) 0)
+      (if (>= cc 10) (ea-signed-lane f 10 ty vec i) (ea-load-lane f 10 ty vec i))
+      (if (>= cc 0) (ea-select-num o cc) (ea-binary-words o kind)) 0)
     (ea-home f id 9)))
+; Fixed nonvolatile byte fills can use MOVI followed by independent
+; pairs of stores. For a partial vector use the last 16 bytes of the
+; very same span. The overlap is idempotent and never crosses its end.
+(defun ea-fixed-fill ((o node) (byte i64) (n i64)) unit
+  (let ((p (iv-num 0)))
+    (if (and (>= n 16) (or (/= byte 0) (>= n 48)))
+      (progn
+        (arm-word o (+ 1325458448 (shl (shr byte 5) 16) (shl (logand byte 31) 5)))
+        (while (<= (+ (pos p) 32) n)
+          (arm-word o (+ 2902475056 (shl (pos p) 11))) ; stp q16,q16,[x9,#p]
+          (mo-step p 32))
+        (when (<= (+ (pos p) 16) n) (ea-qword o false 16 9 (pos p)) (mo-step p 16))
+        (when (< (pos p) n) (ea-qword o false 16 9 (- n 16))))
+      (progn
+        (while (<= (+ (pos p) 16) n)
+          (arm-word o (+ 2835381567 (shl (pos p) 12))) ; stp xzr,xzr,[x9,#p]
+          (mo-step p 16))
+        (when (and (/= byte 0) (> n 0)) (ao-literal o 10 (* byte 72340172838076673)))
+        (while (< (pos p) n)
+          (let ((w (ea-chunk (- n (pos p)))))
+            (ea-mem o false (if (= byte 0) 31 10) 9 (pos p) w) (mo-step p w)))))))
+; Leave the checked spans in place. A small constant transfer needs no
+; libc call. For memmove, load the complete source before any write.
+(defun ea-short-memory ((f node) (x node) (op str)) bool
+  (and (= (size x) 10) (= (ea-param-ty x 0) "ptr")
+       (= (ea-param-ty x 3) "i1") (= (tag (ea-param x 3)) "\"")
+       (= (eu-text (ea-param x 3)) "false") (ir-immediate (ea-param x 2))
+       (let* ((n (integer (eu-text (ea-param x 2)))) (o (ea-obj f))
+              (zero (begins op "memset.")) (move0 (begins op "memmove.")))
+         (and (>= n 0) (<= n (if zero 128 64))
+              (if zero (and (= (ea-param-ty x 1) "i8") (ir-immediate (ea-param x 1)))
+                (and (= (ea-param-ty x 1) "ptr")
+                     (or (not move0) (= n 1) (= n 2) (= n 4) (= n 8) (= (rem n 16) 0))))
+              (progn
+                (ea-call-arg f x 0 9)
+                (if zero
+                  (ea-fixed-fill o (logand 255 (integer (eu-text (ea-param x 1)))) n)
+                  (progn
+                    (ea-call-arg f x 1 10)
+                    (if (and move0 (> n 16))
+                      (progn
+                        (fold (i 0 (/ n 16)) (k 0) (ea-qword o true (+ 16 i) 10 (* i 16)) 0)
+                        (fold (i 0 (/ n 16)) (k 0) (ea-qword o false (+ 16 i) 9 (* i 16)) 0)
+                        (progn0))
+                      (ea-copy o 10 0 9 0 n))))
+                true)))))
 (defun ea-intrinsic ((f node) (id i64) (x node) (op str)) unit
   (let ((o (ea-obj f)))
     (cond
+      ((begins op "aarch64.neon.uaddlp.") (ea-uaddlp f id x op))
+      ((begins op "aarch64.neon.") (ea-byte-neon f id x op))
+      ((= op "invariant.start.p0")
+       ; A lifetime annotation with an unused descriptor has no code.
+       (require (and (= (size x) 8) (= (ea-param-ty x 0) "i64") (= (ea-param-ty x 1) "ptr")
+                     (= (ea-ty f id) "ptr") (= (pos (at (at (ea-at f id) 0) 0)) 0))
+                "ARM64: unsupported invariant descriptor"))
+      ((or (= op "ctpop.v8i8") (= op "ctpop.v16i8"))
+       (let ((wide (= op "ctpop.v16i8")))
+         (require (and (= (size x) 7) (= (ea-param-ty x 0) (if wide "<16 x i8>" "<8 x i8>"))
+                       (= (ea-ty f id) (ea-param-ty x 0))) "ARM64: byte popcount signature")
+         (let ((src (if wide (ea-q-src f 16 (ea-param x 0)) (ea-d-src f 16 (ea-param x 0)))))
+           (arm-word o (+ (if wide 1310742528 237000704) (shl src 5) (ea-q-dest f id))))
+         (ea-byte-store f id wide)))
+      ((= op "vector.reduce.add.v8i8")
+       (require (and (= (size x) 7) (= (ea-param-ty x 0) "<8 x i8>") (= (ea-ty f id) "i8"))
+                "ARM64: byte sum signature")
+       (arm-word o (+ 238139408 (shl (ea-d-src f 16 (ea-param x 0)) 5)))
+       (ea-fp-out o 9 16 "double") (ea-save f id 9))
       ((= op "objc.clang.arc.noop.use") (progn0))
+      ((and (= op "objc.initWeak") (= (size x) 8) (= (ea-param-ty x 0) "ptr")
+            (= (ea-param-ty x 1) "ptr") (= (ea-ty f id) "ptr")
+            (= (tag (ea-param x 1)) "\"") (= (eu-text (ea-param x 1)) "null"))
+       ; objc4 initializes an empty slot with a single pointer store,
+       ; returning nil. The checked eight-byte write and the lifetime
+       ; ending destroyWeak are both still required.
+       (ea-mem o false 31 (ea-source f 9 "ptr" (ea-param x 0)) 0 8)
+       (when (> (pos (at (at (ea-at f id) 0) 0)) 0)
+         (arm-imm o 9 0) (ea-save f id 9)))
+      ((= op "objc.retainBlock")
+       ; This may copy a stack block and return a different address.
+       (require (and (= (size x) 7) (= (ea-param-ty x 0) "ptr") (= (ea-ty f id) "ptr"))
+                "ARM64: invalid block retain")
+       (ea-ordinary-call f id x "_objc_retainBlock"))
       ((begins op "objc.")
        (let ((method (slice op 5 (bytes op))))
-         (require (found (lookup (li-split "retain release autorelease retainAutorelease autoreleasePoolPush autoreleasePoolPop retainAutoreleasedReturnValue unsafeClaimAutoreleasedReturnValue autoreleaseReturnValue retainAutoreleaseReturnValue storeStrong" 32) method))
+         (require (found (lookup (li-split "retain release autorelease retainAutorelease autoreleasePoolPush autoreleasePoolPop retainAutoreleasedReturnValue unsafeClaimAutoreleasedReturnValue autoreleaseReturnValue retainAutoreleaseReturnValue storeStrong initWeak loadWeak loadWeakRetained storeWeak moveWeak copyWeak destroyWeak" 32) method))
                   (cat "ARM64: unsupported ARC operation " method))
          (ea-ordinary-call f id x (cat "_objc_" method))))
       ((or (begins op "lifetime.") (= op "assume") (= op "experimental.noalias.scope.decl")
@@ -2108,8 +2984,9 @@
        (ea-call-arg f x 0 9) (ea-call-arg f x 1 10)
        (ea-mem o true 10 10 0 8) (ea-mem o false 10 9 0 8))
       ((or (begins op "memcpy.") (begins op "memmove.") (begins op "memset."))
-       (ea-call-arg f x 0 0) (ea-call-arg f x 1 1) (ea-call-arg f x 2 2)
-       (ow-call o (cat "_" (get (li-split op 46) 0)) true))
+       (unless (ea-short-memory f x op)
+         (ea-call-arg f x 0 0) (ea-call-arg f x 1 1) (ea-call-arg f x 2 2)
+         (ow-call o (cat "_" (get (li-split op 46) 0)) true)))
       ((or (= op "experimental.memset.pattern.p0.i16.i64") (= op "experimental.memset.pattern.p0.i64.i64"))
        (ea-call-arg f x 0 9) (ea-call-arg f x 1 10) (ea-call-arg f x 2 11)
        (arm-word o 3019899019) ; cbz x11,done
@@ -2134,6 +3011,13 @@
       ((repl-contains op ".with.overflow.") (ea-overflow f id x op))
       ((or (begins op "smin.") (begins op "smax.") (begins op "umin.") (begins op "umax.")
            (begins op "ucmp.") (begins op "scmp.")) (ea-extreme f id x op))
+      ((and (= op "vector.reduce.add.v2i64") (= (ea-ty f id) "i64")
+            (= (ea-param-ty x 0) "<2 x i64>") (integer? (tag (ea-param x 0))))
+       (arm-word o (+ 1592899600 (shl (ea-q-src f 16 (ea-param x 0)) 5))) ; ADDP D16, Vn.2D
+       (ea-fp-out o 9 16 "double") (ea-save f id 9))
+      ((and (= op "vector.reduce.umax.v16i8") (= (ea-ty f id) "i8") (= (ea-param-ty x 0) "<16 x i8>"))
+       (arm-word o (+ 1848682496 (shl (ea-q-src f 16 (ea-param x 0)) 5) 16))
+       (arm-word o 505807369) (ea-save f id 9))
       ((begins op "vector.reduce.") (ea-reduce f id x op))
       ((or (begins op "maxnum.") (begins op "minnum.") (begins op "sqrt."))
        (let* ((ty (ea-param-ty x 0)) (elem (ea-element ty)) (root (begins op "sqrt.")))
@@ -2147,11 +3031,17 @@
                           (cond (root 505528320) ((begins op "maxnum.") 505505792) (else 505509888))))
            (ea-fp-out o 9 0 elem) (ea-store-lane f id 9 i) 0)
          (progn0)))
-      ((begins op "fmuladd.")
-       (let ((ty (ea-param-ty x 0)))
-         (fold (i 0 3) (k 0) (ea-call-arg f x i 9) (ea-fp-in o i 9 ty) 0)
-         (arm-word o (+ 520161280 (ea-float-bit ty)))
-         (ea-fp-out o 9 0 ty) (ea-home f id 9)))
+      ((or (begins op "fmuladd.") (begins op "fma."))
+       (let* ((ty (ea-param-ty x 0)) (elem (ea-element ty)))
+         (require (and (= (size x) 9) (ea-float-type elem) (= (ea-ty f id) ty)
+                       (= (ea-param-ty x 1) ty) (= (ea-param-ty x 2) ty))
+                  "ARM64: invalid multiply-add intrinsic")
+         (fold (lane 0 (ea-lanes ty)) (k 0)
+           (fold (i 0 3) (j 0)
+             (ea-load-lane f 9 ty (ea-param x i) lane) (ea-fp-in o i 9 elem) 0)
+           (arm-word o (+ 520161280 (ea-float-bit elem)))
+           (ea-fp-out o 9 0 elem) (ea-store-lane f id 9 lane) 0)
+         (progn0)))
       ((or (= op "exp10.f64") (= op "exp10.f32"))
        (ea-ordinary-call f id x (if (= op "exp10.f64") "___exp10" "___exp10f")))
       ((or (dialect-suffix op ".f64") (dialect-suffix op ".f32"))
@@ -2181,9 +3071,8 @@
          (and (= (size x) (+ 6 n)) (= (ea-ty f id) (eu-ty (at fn 2)))
               (fold (i 0 n) (ok true)
                 (and ok (= (ea-param-ty x i) (eu-ty (at (at (at fn 4) i) 0)))))))))
-; AO scratch starts at x4. A frameless body may use that bank only
-; when the entire expression fits a single schedule and all live inputs
-; are in x0..x3. Keep the module's inline template immutable.
+; Give a small frameless leaf its own schedule when the entire expression
+; fits and all live inputs are in x0..x3. Keep the inline template immutable.
 (defun ea-leaf-block ((fn node)) node
   (let ((b (at fn 5)))
     (if (and (= (size fn) 6) (<= (eu-num (at fn 3)) 4) (> (size b) 5)
@@ -2274,6 +3163,50 @@
        (= (eu-text (ea-param x 3)) "1")
        (> (integer (eu-text (ea-param x 4))) 0)
        (>= (integer (eu-text (ea-param x 2))) (integer (eu-text (ea-param x 4))))))
+; Repeated fixed-size access checks need no ABI transfers. Retain the
+; full unsigned address-order, non-null and extent tests. In modules
+; with relative symbols, require a separately defined strong data
+; object so a failing check cannot require lp_check_symbol.
+(defun ea-local-span ((mod node) (x node)) bool
+  (and (= (eu-callee x) "@__lispect_span") (found (at mod 5))
+       (not (found (named-lookup (at mod 2) "@__lispect_span")))
+       (ea-static-span x) (integer? (tag (ea-param x 1)))
+       (or (/= (tag (at mod 5)) "symbols")
+           (let ((base (ea-param x 0)))
+             (and (= (tag base) "\"") (begins (eu-text base) "@")
+                  (/= (eu-text base) "@lispsym")
+                  (let* ((name (eu-text base)) (decl (named-lookup (at mod 2) name))
+                         (sym (ow-symbol (at mod 0) (ea-name name))))
+                    (and (found decl) (eu-static-kind (get decl 1)) (> (pos (at decl 0)) 0)
+                         (/= (get sym 0) "2") (= (get sym 3) "0"))))))))
+(defun ea-inline-span ((f node) (x node)) unit
+  (let* ((o (ea-obj f)) (base (ea-source f 9 "ptr" (ea-param x 0)))
+         (p (ea-source f 10 "ptr" (ea-param x 1))))
+    (ao-literal o 12 (- (integer (eu-text (ea-param x 2))) (integer (eu-text (ea-param x 4)))))
+    (ao-rr o 3942645760 11 p base) ; subs x11,p,base
+    (arm-word o (+ 4198574080 (shl base 5))) ; ccmp base,#1,#0,hs
+    (arm-word o 4199227776) ; ccmp x12,x11,#0,hs
+    (arm-word o 1409286210) ; b.hs success
+    (arm-word o 3559563840)))
+; A natural backedge is a cost hint only. A jump to an earlier block
+; that does not dominate the jump can just be a forward-path join.
+(defun ea-loop-spans ((mod node) (fn node) (cfg node)) unit
+  (when (found (at mod 5))
+    (let* ((n (- (size fn) 5)) (g (at cfg 0)) (ends (ea-list n "-1")))
+      (fold (i 0 n) (k 0)
+        (av-edges (ea-end (ea-block fn i)) false (lambda ((e node)) unit
+          (let ((to (eu-num (at e 0))))
+            (when (and (<= to i) (ea-dominates g to i)) (move (at ends to) i))))) 0)
+      (fold (i 0 n) (limit -1)
+        (let ((end (dt-max limit (pos (at ends i)))) (b (ea-block fn i)))
+          (when (<= i end)
+            (fold (j 3 (- (size b) 1)) (k 0)
+              (let ((s (at b j)))
+                (when (and (= (head s) "do") (ea-local-span mod (at s 1)))
+                  (set-at! s 0 (node "inline-span")))) 0)
+            (progn0))
+          end))
+      (progn0))))
 (defun ea-call ((f node) (id i64) (x node)) unit
   (let* ((target (eu-callee x)) (entry (named-lookup (at (at f 0) 4) target)))
     (cond
@@ -2288,21 +3221,13 @@
       ((and (not (repl-contains (eu-text (at x 5)) "clang.arc.attachedcall")) (ea-can-inline f id x entry)) (ea-inline f id x entry))
       (else (ea-ordinary-call f id x (if (= target "") "" (ea-name target)))))))
 
-; Encode a contiguous run of ones in a 64-bit logical immediate.
-; Reject zero, all ones, disjoint runs and masks outside the IR width.
-(defun ea-run ((mask i64) (start i64) (length i64)) i64
-  (ao-mask-run mask start length))
+; These scalar logical operations use X registers even for narrow
+; inputs. Require an exact zero-extended mask in that case.
 (defun ea-logical ((x node) (bits i64)) i64
   (if (and (> bits 0) (<= bits 64) (= (get x 4) "\"") (integer? (eu-text (at x 4)))
            (or (= (get x 1) "and") (= (get x 1) "or") (= (get x 1) "xor")))
     (let ((n (integer (eu-text (at x 4)))))
-      (if (and (= bits 64) (< n 0))
-        ; Complement a single circular run, including masks such as -8.
-        (let ((inv (ea-run (logxor n -1) 0 0)))
-          (if (< inv 0) -1
-            (let ((length (+ 1 (logand 63 (shr inv 10)))))
-              (+ (shl (logand 63 (- (shr inv 16) length)) 16) (shl (- 63 length) 10)))))
-        (if (and (> n 0) (= (logand n (ea-mask bits)) n)) (ea-run n 0 0) -1)))
+      (if (= (logand n (ea-mask bits)) n) (ao-logical-lane n 64) -1))
     -1))
 ; AArch64 three-address arithmetic. Use physical sources and the
 ; selected destination directly, including W-register wraparound.
@@ -2359,7 +3284,7 @@
   (let ((op (head x)))
     (cond
       ((= op "ao-plan")
-       ; Precolor incoming values outside the scheduler's x4..x15
+       ; Precolor incoming values outside the scheduler's x8..x15
        ; pool. In a frameless plan only the return value may reuse x0.
        (let* ((seq (at x 2)) (root (at seq (- (size seq) 1)))
               (leaf (< (pos (at f 19)) 0)))
@@ -2367,18 +3292,47 @@
            (when (= (tag v) "ssa")
              (let ((r (ea-reg f (eu-num (at v 0)))))
                (when (and (< (pos (at f 14)) 0)
-                          (or (>= r 20) (and leaf (>= r 0) (< r 4))))
+                          (or (>= r 20) (and (>= r 0) (< r 8))))
                  (move (at v 2) r))))))
          (when (and (/= (tag root) "ssa") (>= (ea-reg f id) 0))
            (move (at root 2) (ea-reg f id)))
+         (av-scalar-plan f id x)
          (let ((reg (ir-ao-emit (ea-obj f) x (ea-ty f id) (lambda ((r i64) (v node)) unit
                       (ea-arg f r (ea-ty f id) v)))))
            (if leaf (ea-save f id reg) (ea-home f id reg)))))
-      ((and (ea-scalar-clz x) (= (ea-ty f id) (ea-param-ty x 0)))
-       (let* ((ty (ea-ty f id)) (src (ea-source f 9 ty (ea-param x 0))) (dst (ea-dest f id)))
-         (arm-word (ea-obj f) (+ (if (= ty "i32") 1522536448 3670020096) (shl src 5) dst))
+      ((and (ea-crc-byte x) (= (ea-ty f id) "i32"))
+       (let ((a (ea-source f 9 "i32" (ea-param x 0))) (b (ea-source f 10 "i32" (ea-param x 1)))
+             (dst (ea-dest f id)))
+         (arm-word (ea-obj f) (+ 448806912 (shl b 16) (shl a 5) dst))
+         (ea-save f id dst)))
+      ((and (ea-scalar-bitop x) (= (ea-ty f id) (ea-param-ty x 0)))
+       (let* ((ty (ea-ty f id)) (src (ea-source f 9 ty (ea-param x 0)))
+              (dst (ea-dest f id)) (o (ea-obj f)) (name (eu-callee x)))
+         (cond
+           ((= name "@llvm.ctpop.i64")
+            (ea-fp-in o 0 src "double")
+            (arm-word o 237000704) (arm-word o 238139392) (arm-word o (+ 234961920 dst)))
+           ((or (= name "@llvm.bitreverse.i64") (= name "@llvm.cttz.i64"))
+            (arm-word o (+ 3670016000 (shl src 5) dst))
+            (when (= name "@llvm.cttz.i64") (arm-word o (+ 3670020096 (shl dst 5) dst))))
+           (else (arm-word o (+ (if (= ty "i32") 1522536448 3670020096) (shl src 5) dst))))
          (ea-save f id dst)))
       ((= op "invoke") (ea-call f id x))
+      ((and (= op "binary") (= (get x 1) "urem")
+            (or (= (ea-ty f id) "i32") (= (ea-ty f id) "i64")))
+       (let* ((ty (ea-ty f id)) (dst (ea-dest f id)) (o (ea-obj f))
+              (a (ea-source f 9 ty (at x 3))) (b (ea-source f 10 ty (at x 4)))
+              (sub (if (= ty "i32") 2147483648 0)))
+         (arm-word o (+ (- 2596276224 sub) (shl b 16) (shl a 5) 11))
+         (arm-word o (+ (- 2600501248 sub) (shl b 16) (shl a 10) (shl 11 5) dst))
+         (ea-save f id dst)))
+      ((= op "half-product")
+       (let* ((a (ea-source f 9 "i64" (at x 1))) (b (ea-source f 10 "i64" (at x 2)))
+              (regs (+ (shl b 16) (shl a 5))) (dst (ea-dest f id)) (o (ea-obj f)))
+         (arm-word o (+ 2600500236 regs)) ; mul x12,a,b
+         (arm-word o (+ 2613083147 regs)) ; umulh x11,a,b
+         (arm-word o (+ 2479621472 dst)) ; extr dst,x11,x12,#1
+         (ea-save f id dst)))
       ((= op "bitfield")
        (let* ((src (ea-source f 9 (ea-ty f id) (at x 3))) (dst (ea-dest f id)))
          (arm-word (ea-obj f) (+ 3544186880 dst (shl src 5)
@@ -2410,6 +3364,15 @@
       ((= op "read") (ea-read f id x))
       ((= op "offset") (ea-gep f id x))
       ((= op "cast") (ea-cast f id x))
+      ((= op "shifted-reg")
+       (let* ((ty (ea-ty f id)) (n (integer (eu-text (at x 5))))
+              (a (ea-source f 9 ty (at x 3))) (b (ea-source f 10 ty (at x 4))) (dst (ea-dest f id)))
+         (require (and (or (= ty "i32") (= ty "i64")) (>= n 0) (< n (ea-width ty)))
+                  "E_TRANSLATION: invalid shifted integer operand")
+         (arm-word (ea-obj f) (+ (- (ea-fast-op (get x 1)) (if (= ty "i32") 2147483648 0))
+                                  (if (= (get x 2) "lshr") 4194304 0)
+                                  (shl b 16) (shl n 10) (shl a 5) dst))
+         (ea-save f id dst)))
       ((and (= op "binary") (or (= (get x 1) "add") (= (get x 1) "sub"))
             (or (= (ea-ty f id) "i64") (= (ea-ty f id) "i32"))
             (= (get x 4) "\"") (integer? (eu-text (at x 4)))
@@ -2444,7 +3407,7 @@
          (ea-save f id dst)))
       ((and (= op "binary") (>= (ea-logical x (ea-width (ea-ty f id))) 0))
        (let ((ty (ea-ty f id)) (o (ea-obj f)) (kind (get x 1)) (dest (ea-dest f id)))
-         (arm-word o (+ 2453667840 dest (shl (ea-source f 9 ty (at x 3)) 5) (ea-logical x (ea-width ty))
+         (arm-word o (+ 2449473536 dest (shl (ea-source f 9 ty (at x 3)) 5) (ea-logical x (ea-width ty))
                         (cond ((= kind "and") 0) ((= kind "or") 536870912) (else 1073741824))))
          (ea-save f id dest)))
       ((and (= op "binary") (= (get x 1) "mul")
@@ -2466,13 +3429,23 @@
          (if (and (= ty "i1") (or (= kind "add") (= kind "sub"))) (ea-home f id d)
            (ea-save f id d))))
       ((= op "binary") (ea-binary f id x))
+      ((= op "byte-mask") (ea-byte-mask f id x))
       ((= op "compare") (ea-compare f id x))
       ((= op "choose") (ea-choose f id x))
       ((= op "stack") (ea-stack f id x))
       ((or (= op "insertelement") (= op "extractelement") (= op "shufflevector")
            (= op "insertvalue") (= op "extractvalue")) (ea-aggregate f id x))
       ((= op "promoted") (ea-transfer f (ea-ty f id) (at x 1) (ea-off f id)))
+      ((= op "forward-word")
+       (require (and (= id (pos (at f 17))) (integer? (get x 1))
+                     (= (ea-ty f id) (ea-ty f (pos (at x 1)))))
+                "E_TRANSLATION: expected an adjacent same-width consumer")
+       (ea-save f id (ea-source f 14 (ea-ty f id) (at x 1))))
       ((or (= op "freeze") (= op "ptr-promoted")) (ea-transfer f (ea-ty f id) (at x 1) (ea-off f id)))
+      ((= op "rbit")
+       (let ((src (ea-source f 9 "i64" (at x 1))) (dst (ea-dest f id)))
+         (arm-word (ea-obj f) (+ 3670016000 (shl src 5) dst))
+         (ea-save f id dst)))
       ((= op "fneg")
        (let ((ty (ea-ty f id)))
          (ea-arg f 9 ty (at x 1))
@@ -2488,8 +3461,10 @@
     ((or (= (head s) "elided") (and (= (head s) "bind") (= (head (at s 2)) "elided"))) (progn0))
     ((or (= (head s) "bind") (= (head s) "lift")) (ea-bind f (eu-num (at s 1)) (at s 2)))
     ((= (head s) "assume-align") (progn0))
-    ((= (head s) "arc-marker") (arm-word (ea-obj f) 2854028285))
+    ((= (head s) "arc-marker") (error "ARM64: detached Swift ARC return marker"))
+    ((and (= (head s) "write") (= (head (at s 4)) "base+index")) (ea-index-write f s))
     ((= (head s) "write") (ea-write f s))
+    ((= (head s) "inline-span") (ea-inline-span f (at s 1)))
     ((= (head s) "do") (ea-call f -1 (at s 1)))
     (else (error (cat "ARM64: statement " (head s))))))
 (defun ea-scalar-edge ((f node) (params node)) bool
@@ -2497,27 +3472,72 @@
        (fold (i 0 (size params)) (ok true)
          (let ((bits (ea-width (ea-ty f (eu-num (at params i))))))
            (and ok (> bits 0) (<= bits 64))))))
+(defun ea-mixed-edge ((f node) (params node)) bool
+  (and (<= (size params) 15)
+       (fold (i 0 (size params)) (hit false)
+         (or hit (ea-full-q (ea-ty f (eu-num (at params i))))))
+       (fold (i 0 (size params)) (ok true)
+         (let ((ty (ea-ty f (eu-num (at params i)))))
+           (and ok (or (ea-full-q ty) (and (> (ea-width ty) 0) (<= (ea-width ty) 64))))))))
 (defun ea-moves ((f node) (edge node)) unit
   (unless (and (> (size f) 22) (same-node? (at f 22) edge))
     (ea-parallel-moves f edge)))
+; Mixed scalar/vector edges can avoid a parallel scratch copy when
+; each destination is disjoint from every input still to be consumed.
+; Stack homes of block parameters are unique and never recycled. Test
+; physical aliases in each register bank, including loop permutations.
+(defun ea-edge-reg ((f node) (id i64)) i64
+  (let ((r (ea-reg f id))) (if (>= r 0) (+ 32 r) (ea-q-reg f id))))
+(defun ea-q-edge-free ((f node) (edge node) (params node)) bool
+  (and (> (size f) 23) (ea-mixed-edge f params)
+       (fold (i 0 (size params)) (ok true)
+         (let* ((id (eu-num (at params i))) (reg (ea-edge-reg f id)))
+           (and ok
+                (or (= (get edge (+ i 1)) (get params i))
+                    (and (>= reg 0) (integer? (get edge (+ i 1)))
+                         (= reg (ea-edge-reg f (eu-num (at edge (+ i 1))))))
+                    (fold (j (+ i 2) (size edge)) (safe true)
+                      (let ((v (at edge j)))
+                        (and safe (or (not (integer? (tag v)))
+                                      (and (/= id (eu-num v))
+                                           (or (< reg 0) (/= reg (ea-edge-reg f (eu-num v)))))))))))))))
+(defun ea-q-edge ((f node) (edge node) (params node)) unit
+  (fold (i 0 (size params)) (k 0)
+    (let* ((id (eu-num (at params i))) (ty (ea-ty f id)) (q (ea-q-reg f id)) (v (at edge (+ i 1))))
+      (unless (= (tag v) (get params i))
+        (cond
+          ((>= (ea-reg f id) 0) (ea-arg f (ea-reg f id) ty v))
+          ((< q 0) (ea-transfer f ty v (ea-off f id)))
+          (else
+            (let ((src (if (integer? (tag v)) (ea-q-reg f (eu-num v)) -1)))
+              (when (/= q src)
+                (if (>= src 0) (arm-word (ea-obj f) (+ 1319115776 (shl src 16) (shl src 5) q))
+                  (if (and (ea-q-words ty) (= (tag v) "\"") (not (ea-zero-literal (eu-text v))))
+                    (progn
+                      (ea-aggregate-literal f ty (eu-text v) (ea-off f id))
+                      (ea-qword (ea-obj f) true q 19 (ea-off f id)))
+                    (ea-byte-load f q v true))))))))) 0)
+  (progn0))
 (defun ea-parallel-moves ((f node) (edge node)) unit
   (let* ((o (ea-obj f)) (r (ea-records f)) (dest (eu-num (at edge 0)))
          (params (at (at (at f 1) (+ 5 dest)) 2)) (n (size params)) (scratch (pos (at f 6))))
     (require (= (+ n 1) (size edge)) "ARM64: invalid edge arity")
-    ; In framed code x0..x14 are free on the edge. In register-only
-    ; code x0..x7 may still be live, so stage up to six sources in
-    ; x9..x14. Keep x15..x17 for address materialization in both cases.
-    (if (and (ea-scalar-edge f params)
+    ; Keep x0..x7 live for narrow tuples, even in framed code.
+    ; Only larger edges require the whole x0..x14 temporary bank.
+    ; x15..x17 remain reserved for address materialization.
+    (cond
+      ((ea-q-edge-free f edge params) (ea-q-edge f edge params))
+      ((and (ea-scalar-edge f params)
              (or (> n 1) (and (= n 1) (>= (ea-reg f (eu-num (at params 0))) 0))))
       (if (= n 1)
         (let ((id (eu-num (at params 0))))
           (ea-arg f (ea-reg f id) (ea-ty f id) (at edge 1)))
         (let* ((leaf (< (pos (at f 19)) 0)) (sources (node ""))
-               (bank (if leaf 0 20)) (temp (if leaf 9 0))
+               (bank (if (<= n 7) 0 20)) (temp (if (<= n 7) 8 0))
                (inputs (fold (i 1 (size edge)) (mask 0)
                          (let* ((v (at edge i)) (src (if (integer? (tag v)) (ea-reg f (pos v)) -1)))
                            (if (>= src bank) (logior mask (shl 1 src)) mask)))))
-          (require (or (not leaf) (<= n 6)) "ARM64: parallel register transfers")
+          (require (or (not leaf) (<= n 7)) "ARM64: parallel register transfers")
           ; Preserve simultaneous copies even on a cyclic backedge.
           ; Only snapshot a register if the tuple overwrites it.
           (fold (i 0 n) (k 0)
@@ -2536,16 +3556,18 @@
           (fold (i 0 n) (k 0)
             (when (>= (pos (at sources i)) 0)
               (ea-save f (eu-num (at params i)) (pos (at sources i)))) 0)
-          (progn0)))
-      (progn
+          (progn0))))
+      (else
         (fold (i 0 n) (off scratch)
           (let* ((id (eu-num (at params i))) (ty (ea-ty f id)))
             (ea-transfer f ty (at edge (+ i 1)) (if (= n 1) (ea-off f id) off))
             (+ off (ea-region r ty))))
         (when (> n 1)
           (fold (i 0 n) (off scratch)
-            (let* ((id (eu-num (at params i))) (len (ea-region r (ea-ty f id))))
-              (ea-copy o 19 off 19 (ea-off f id) len)
+            (let* ((id (eu-num (at params i))) (len (ea-region r (ea-ty f id))) (q (ea-q-reg f id)))
+              (cond ((>= q 0) (ea-qword o true q 19 off))
+                    ((>= (ea-reg f id) 0) (ea-mem o true (ea-reg f id) 19 off 8))
+                    (else (ea-copy o 19 off 19 (ea-off f id) len)))
               (+ off len))) (progn0))))
     (progn0)))
 (defun ea-edge ((f node) (edge node)) unit
@@ -2632,6 +3654,13 @@
            ((and (= (size yes) 1) (< (size (at f 2)) 4096))
             (ea-short f yes take)
             (ea-last-edge f no next))
+           ((and (= (size no) 1) (< (size (at f 2)) 4096))
+            ; Branch around the true-edge copies directly to false.
+            ; Record the fixups in source order for av-edge-targets.
+            (let ((pc (arm-pc o)))
+              (arm-word o skip)
+              (ea-last-edge f yes next)
+              (push! (at f 4) (two (decimal pc) (at no 0) (iv-num skip)))))
            ((and (= (size yes) 1) (= (size no) 1) (= (eu-num (at yes 0)) next))
             (arm-word o (+ take 64))
             (ea-fall f next (+ 1 (arm-pc o)))
@@ -2849,7 +3878,8 @@
       ((= op "atomic-add") (ea-subst aliases x 2))
       ((= op "invoke")
        (fold (i 6 (size x)) (k 0) (when (= (size (at x i)) 3) (ea-subst aliases (at x i) 2)) 0) (progn0))
-      ((or (= op "branch") (= op "promoted") (= op "ptr-promoted") (= op "freeze") (and (= op "return") (= (size x) 2)))
+      ((or (= op "branch") (= op "promoted") (= op "ptr-promoted") (= op "freeze") (= op "rbit")
+           (and (= op "return") (= (size x) 2)))
        (ea-subst aliases x 1))
       (else (progn0)))))
 (defun ea-pure-int ((ty str) (x node)) bool
@@ -3356,6 +4386,8 @@
     (if (and (= (size fun) 6) (= (size b) 5) (= (size (ea-end b)) 2)
              (= (get (ea-end b) 1) (get (at b 3) 1))
              (or (= (head (at (at b 3) 2)) "ao-plan")
+                 (and (ea-scalar-bitop (at (at b 3) 2))
+                      (= (eu-ty (at fun 2)) (ea-param-ty (at (at b 3) 2) 0)))
                  (ir-ao-eligible (at fun 4) (at b 3))))
       (move (ea-place-reg f (eu-num (at (at b 3) 1))) 0)
       (ea-params f))
@@ -4880,19 +5912,52 @@
     (ea-unwind f)))
 ; Exact unsigned byte absolute difference. Sign-extended difference is
 ; nonnegative in either branch, and both original byte reads are mandatory.
+; Prove a byte reduction's operands by their typed SSA origins, not by the
+; number or order of source reads. Every active prefix instruction must be
+; an exact offset, nonvolatile byte read, or unsigned extension at this index.
+; The map is local to a block; seeds are values dominating both branches.
+(defun ea-byte-origin ((facts node) (id str) (kind str)) str
+  (let ((v (lookup facts id)))
+    (if (and (found v) (= (get v 0) kind)) (get v 1) "")))
+(defun ea-byte-prefix ((fn node) (b node) (end i64) (index str) (target str) (seed node)) node
+  (let ((facts (copy seed)))
+    (fold (j 3 end) (k 0)
+      (let* ((s (at b j)) (x (at s 2)) (id (get s 1)))
+        (when (found facts)
+          (cond
+            ((ea-arr-offset-width fn s "0" index "i8") (push! facts (two id (node "address") (node "0"))))
+            ((and (= (eu-num (at fn 3)) 3) (ea-arr-offset-width fn s "1" index "i8"))
+             (push! facts (two id (node "address") (node "1"))))
+            ((and (= (head x) "read") (ea-arr-read-width fn s (get x 2) "i8" 1)
+                  (/= (ea-byte-origin facts (get x 2) "address") ""))
+             (push! facts (two id (node "byte") (node (ea-byte-origin facts (get x 2) "address")))))
+            ((and (= (head x) "cast") (ea-arr-zext fn s "i8" target (get x 4))
+                  (/= (ea-byte-origin facts (get x 4) "byte") ""))
+             (push! facts (two id (node "value") (node (ea-byte-origin facts (get x 4) "byte")))))
+            (else (set-tag! facts ""))))) 0)
+    facts))
+(defun ea-byte-sub-branch ((fn node) (b node) (index str) (seed node) (first str) (second str)) bool
+  (if (>= (size b) 5)
+    (let* ((last (- (size b) 2)) (sub0 (at b last)) (x (at sub0 2))
+           (facts (ea-byte-prefix fn b last index "i32" seed)))
+      (and (found facts) (ea-arr-bind fn sub0 "i32") (= (head x) "binary")
+           (= (get x 1) "sub") (= (eu-text (at x 2)) "")
+           (= (ea-byte-origin facts (get x 3) "value") first)
+           (= (ea-byte-origin facts (get x 4) "value") second)
+           (ea-arr-jump1 (ea-end b) "5" (get sub0 1)))) false))
 (defun ea-absdiff8-plan ((fn node)) bool
   (if (and (= (size fn) 13) (ea-arr-abi fn 3)
-           (= (size (ea-active-block (at fn 7))) 11)
-           (fold (i 8 10) (ok true)
-             (let ((b (ea-active-block (at fn i))))
-               (and ok (= (size b) 5) (= (head (at b 3)) "bind"))))
+           (>= (size (ea-active-block (at fn 7))) 11)
            (= (ea-slot-type fn 0) "ptr") (= (ea-slot-type fn 1) "ptr") (= (ea-slot-type fn 2) "i64") (= (eu-ty (at fn 2)) "i64"))
     (let* ((entry (ea-active-block (at fn 5))) (header (ea-active-block (at fn 6))) (body (ea-active-block (at fn 7)))
            (yes (ea-active-block (at fn 8))) (no (ea-active-block (at fn 9))) (merge (ea-active-block (at fn 10)))
            (latch (ea-active-block (at fn 11))) (exit (ea-active-block (at fn 12)))
-           (p (at header 2)) (q (at merge 2)) (e (ea-end entry)) (cmp (at body 9)) (cv (at cmp 2))
-           (a (get (at body 5) 1)) (b (get (at body 8) 1)) (ya (at (at yes 3) 2)) (na (at (at no 3) 2)))
-      (and (= (size entry) 4) (= (size header) 5) (= (size body) 11) (= (size yes) 5) (= (size no) 5)
+           (p (at header 2)) (q (at merge 2)) (e (ea-end entry))
+           (last (- (size body) 2)) (cmp (at body last)) (cv (at cmp 2))
+           (facts (ea-byte-prefix fn body last (get p 1) "i32" (node "valid")))
+           (a (get cv 4)) (b (get cv 5)) (left (ea-byte-origin facts a "value")) (right (ea-byte-origin facts b "value"))
+           (pred (eu-text (at cv 2))) (less (or (= pred "slt") (= pred "sle") (= pred "ult") (= pred "ule"))))
+      (and (= (size entry) 4) (= (size header) 5)
            (= (size merge) 6) (= (size latch) 5) (= (size p) 2) (= (size q) 1)
            (= (ea-slot-type fn (eu-num (at p 0))) "i64") (= (ea-slot-type fn (eu-num (at p 1))) "i64")
            (= (ea-slot-type fn (eu-num (at q 0))) "i32")
@@ -4902,18 +5967,12 @@
            (ir-immediate (at (at e 1) 2)) (= (eu-text (at (at e 1) 2)) "0")
            (ea-arr-compare fn (at header 3) "ult" (get p 1) "2")
            (ea-arr-branch (ea-end header) (get (at header 3) 1) "2" "7")
-           (ea-arr-offset-width fn (at body 3) "0" (get p 1) "i8") (ea-arr-read-width fn (at body 4) (get (at body 3) 1) "i8" 1)
-           (ea-arr-zext fn (at body 5) "i8" "i32" (get (at body 4) 1))
-           (ea-arr-offset-width fn (at body 6) "1" (get p 1) "i8") (ea-arr-read-width fn (at body 7) (get (at body 6) 1) "i8" 1)
-           (ea-arr-zext fn (at body 8) "i8" "i32" (get (at body 7) 1))
+           (found facts) (/= left "") (/= right "") (/= left right)
            (ea-arr-bind fn cmp "i1") (= (head cv) "compare") (= (get cv 1) "icmp")
-           (or (= (eu-text (at cv 2)) "sgt") (= (eu-text (at cv 2)) "ugt"))
-           (= (get cv 3) "i32") (= (get cv 4) a) (= (get cv 5) b)
+           (or less (= pred "sgt") (= pred "sge") (= pred "ugt") (= pred "uge")) (= (get cv 3) "i32")
            (ea-arr-branch (ea-end body) (get cmp 1) "3" "4")
-           (ea-arr-bind fn (at yes 3) "i32") (= (head ya) "binary") (= (get ya 1) "sub") (= (eu-text (at ya 2)) "") (= (get ya 3) a) (= (get ya 4) b)
-           (ea-arr-jump1 (ea-end yes) "5" (get (at yes 3) 1))
-           (ea-arr-bind fn (at no 3) "i32") (= (head na) "binary") (= (get na 1) "sub") (= (eu-text (at na 2)) "") (= (get na 3) b) (= (get na 4) a)
-           (ea-arr-jump1 (ea-end no) "5" (get (at no 3) 1))
+           (ea-byte-sub-branch fn yes (get p 1) facts (if less right left) (if less left right))
+           (ea-byte-sub-branch fn no (get p 1) facts (if less left right) (if less right left))
            (ea-arr-sext fn (at merge 3) "i32" "i64" (get q 0))
            (ea-arr-bin fn (at merge 4) "add" (get p 0) (get (at merge 3) 1))
            (= (head (ea-end merge)) "jump") (= (size (at (ea-end merge) 1)) 1) (= (get (at (ea-end merge) 1) 0) "6")
@@ -4925,6 +5984,9 @@
     (ea-function-label o (get f 8) fn) (move (at f 19) -1)
     (ea-array-words o "3019900546 3531603971 2453672004 3544579141 3019899589 3531608070 3943039167 2592485542 3406168229 1325433856 1325433857 2898334724 2898347056 1848669316 1848734885 1847617664 1847617697 4043310278 1426063137 1852848132 1852848165 505806983 505807016 2334605411 2334670947 3053452677 908067076 1019282436 1019282480 1848669316 1848653956 235027591 2334605411 3506454660 907542788 4232086532 4232086576 774927492 774912132 235027591 2334605411 3506446468 3019899140 943723525 943723558 1795555493 1518687397 2334474339 4043310212 1426063169 2852324320 3596551104 3531603968 3596551104")
     (ea-unwind f)))
+; A zero-extended unsigned byte is in [0,255]; the product is in
+; [0,65025]. The C i32 multiplication and sign extension to i64 are
+; therefore equivalent to a wide unsigned product. Check the entire loop.
 (defun ea-square8-plan ((fn node)) bool
   (if (and (= (size fn) 10) (ea-arr-abi fn 2)
            (>= (size (ea-active-block (at fn 7))) 9)
@@ -4932,20 +5994,17 @@
            (= (ea-slot-type fn 0) "ptr") (= (ea-slot-type fn 1) "i64") (= (eu-ty (at fn 2)) "i64"))
     (let* ((entry (ea-active-block (at fn 5))) (header (ea-active-block (at fn 6))) (body (ea-active-block (at fn 7)))
            (latch (ea-active-block (at fn 8))) (exit (ea-active-block (at fn 9))) (p (at header 2))
-           (off (at body 3)) (load (at body 4)) (z (at body 5)))
-      (and (or (= (size body) 12) (= (size body) 9))
-           (ea-arr-offset-width fn off "0" (get p 1) "i8") (ea-arr-read-width fn load (get off 1) "i8" 1)
-           (ea-arr-zext fn z "i8" "i64" (get load 1))
-           (if (= (size body) 9)
-             (and (ea-arr-forward-shape fn entry header body latch exit "1" (get (at body 7) 1))
-                  (ea-arr-bin fn (at body 6) "mul" (get z 1) (get z 1))
-                  (ea-arr-bin fn (at body 7) "add" (get p 0) (get (at body 6) 1)))
-             (and (ea-arr-forward-shape fn entry header body latch exit "1" (get (at body 10) 1))
-                  (ea-arr-offset-width fn (at body 6) "0" (get p 1) "i8")
-                  (ea-arr-read-width fn (at body 7) (get (at body 6) 1) "i8" 1)
-                  (ea-arr-zext fn (at body 8) "i8" "i64" (get (at body 7) 1))
-                  (ea-arr-bin fn (at body 9) "mul" (get z 1) (get (at body 8) 1))
-                  (ea-arr-bin fn (at body 10) "add" (get p 0) (get (at body 9) 1)))))) false))
+           (add0 (at body (- (size body) 2))) (prior (at body (- (size body) 3)))
+           (narrow (and (= (head (at prior 2)) "cast")
+                        (or (= (get (at prior 2) 1) "sext") (= (get (at prior 2) 1) "zext"))))
+           (last (- (size body) (if narrow 4 3))) (mul0 (at body last)) (x (at mul0 2))
+           (ty (if narrow "i32" "i64")) (facts (ea-byte-prefix fn body last (get p 1) ty (node "valid"))))
+      (and (ea-arr-forward-shape fn entry header body latch exit "1" (get add0 1))
+           (found facts) (ea-arr-bind fn mul0 ty) (= (head x) "binary") (= (get x 1) "mul") (= (eu-text (at x 2)) "")
+           (= (ea-byte-origin facts (get x 3) "value") "0") (= (ea-byte-origin facts (get x 4) "value") "0")
+           (or (not narrow) (ea-arr-sext fn prior "i32" "i64" (get mul0 1))
+               (ea-arr-zext fn prior "i32" "i64" (get mul0 1)))
+           (ea-arr-bin fn add0 "add" (get p 0) (get prior 1)))) false))
 (defun ea-square8-chunk-emit ((mod node) (fn node)) unit
   (let* ((f (ea-frame mod fn)) (o (ea-obj f)))
     (ea-function-label o (get f 8) fn) (move (at f 19) -1)
@@ -5554,12 +6613,17 @@
                           (and valid
                                (or (= kind "elided")
                                    (and bind
-                                     (or (and (= kind "invoke") (progn (set-tag! calls "yes")
+                                     (or (and (or (ea-scalar-bitop x) (ea-crc-byte x))
+                                              (= (ea-slot-type fn (eu-num (at s 1))) (ea-param-ty x 0)))
+                                         (and (= kind "invoke") (progn (set-tag! calls "yes")
                                                (or (ea-last-inline mod fn i s) (ea-tail-exit mod fn b))))
                                          (= kind "offset") (= kind "read") (= kind "cast") (= kind "bitfield")
+                                         (= kind "half-product")
                                          (and (= kind "compare") (= (get x 1) "icmp"))
                                          (and (= kind "binary") (/= (get x 1) "frem"))
                                          (and (= kind "choose") (= (get x 1) "i1"))))
+                                   (and (= kind "do") (= op "unreachable")
+                                        (= (eu-callee (at s 1)) "@llvm.trap") (= (size (at s 1)) 6))
                                    (and (= (head s) "write")
                                         (let ((t0 (eu-ty (at s 2))))
                                           (and (> (ea-width t0) 0) (<= (ea-width t0) 64))))))))))))
@@ -5569,17 +6633,435 @@
         (else (missing)))
       (missing))))
 
+; In a widened integer multiply followed by a one-bit logical shift
+; and truncation, only product bits 1..64 can reach the user. Compute
+; both halves from the unsigned operands, without materializing i65.
+; Use counts include phi inputs. Every removed definition must be in
+; this block, used exactly once, and have the verified 65-bit type.
+(defun ea-wide-def ((sites node) (v node) (block i64) (op str) (kind str)) node
+  (if (integer? (tag v))
+    (let ((site (at sites (eu-num v))))
+      (if (and (found site) (= (pos site) block)
+               (= (head (at (at site 0) 2)) op) (= (get (at (at site 0) 2) 1) kind))
+        (at site 0) (missing)))
+    (missing)))
+(defun ea-half-consumer ((fn node) (sites node) (block i64) (s node)) unit
+  (let* ((x (at s 2)) (shift (ea-wide-def sites (at x 4) block "binary" "lshr"))
+         (mul (if (and (found shift) (= (get (at shift 2) 4) "\"")
+                       (= (eu-text (at (at shift 2) 4)) "1"))
+                (ea-wide-def sites (at (at shift 2) 3) block "binary" "mul") (missing))))
+    (when (found mul)
+      (let ((a (ea-wide-def sites (at (at mul 2) 3) block "cast" "zext"))
+            (b (ea-wide-def sites (at (at mul 2) 4) block "cast" "zext")))
+        (when (and (found a) (found b) (= (get (at a 2) 3) "i64") (= (get (at b 2) 3) "i64"))
+          (set-at! s 2 (add (two "(" (node "half-product") (at (at a 2) 4)) (at (at b 2) 4)))
+          (each (add (add (two "" a b) mul) shift) (lambda ((old node)) unit
+            (ea-elide old)
+            (set-at! (at (at fn 4) (eu-num (at old 1))) 0 (node "i64")))))))))
+(defun ea-half-products ((fn node)) unit
+  (let* ((live (ea-intervals fn)) (sites (ea-list (size live) "")))
+    (fold (i 5 (size fn)) (z 0)
+      (let ((b (at fn i)))
+        (fold (j 3 (- (size b) 1)) (k 0)
+          (let ((s (at b j)))
+            (when (= (head s) "bind")
+              (let* ((id (eu-num (at s 1))) (ty (ea-slot-type fn id)) (x (at s 2)))
+                (when (and (= ty "i65") (= (pos (at (at live id) 1)) 1))
+                  (set-at! sites id (one (decimal i) s)))
+                (when (and (= ty "i64") (= (head x) "cast") (= (get x 1) "trunc") (= (get x 3) "i65"))
+                  (ea-half-consumer fn sites i s))))) 0)) 0)
+    (progn0)))
+; An empty backedge block can precede its header. Preserve all block
+; objects and every edge tuple. There are no definitions in the moved
+; block, so SSA numbers and the order of effects stay unchanged.
+(defun ea-before-header ((fn node) (h i64) (latch i64)) unit
+  (let ((saved (ea-block fn latch)) (todo (node "")))
+    (fold (i 5 (size fn)) (k 0)
+      (av-edges (ea-end (at fn i)) true (lambda ((e node)) unit
+        (let ((to (pos (at e 0))))
+          (when (and (<= h to) (<= to latch))
+            (push! todo (two (decimal (if (= to latch) h (+ to 1))) e (ea-block fn to))))))) 0)
+    (fold (j 0 (- latch h)) (k 0)
+      (let ((i (- latch j)))
+        (set-at! fn (+ i 5) (ea-block fn (- i 1)))) 0)
+    (set-at! fn (+ h 5) saved)
+    (each todo (lambda ((edit node)) unit
+      (set-at! (at edit 0) 0 (iv-num (pos edit)))
+      (require (same-node? (ea-block fn (pos (at (at edit 0) 0))) (at edit 1))
+               "E_TRANSLATION: rotated loop successor")))))
+(defun ea-step-at ((s node) (id str) (from str)) bool
+  (and (= (head s) "bind") (= (get s 1) id)
+       (let ((x (at s 2)))
+         (and (= (head x) "binary") (= (get x 1) "add") (= (eu-text (at x 2)) "")
+              (= (get x 3) from) (ir-immediate (at x 4))
+              (> (integer (eu-text (at x 4))) 0) (< (integer (eu-text (at x 4))) 4096)))))
+; If one edge passes v=i+a and the adjacent edge passes v+b, form
+; the latter directly from i. Only unflagged, same-width adds enter
+; this rule. Leave v intact for every intervening access or guard.
+(defun ea-latch-add ((fn node) (h i64) (i i64) (v node)) node
+  (let* ((p (at (ea-block fn h) 2)) (b (ea-active-block (ea-block fn (- i 1))))
+         (last (at b (- (size b) 2))) (end (ea-end b)))
+    (if (and (= (size p) 1) (= (head end) "jump") (= (size (at end 1)) 2)
+             (= (get (at end 1) 0) (decimal h)) (integer? (tag v))
+             (or (= (ea-slot-type fn (pos v)) "i64") (= (ea-slot-type fn (pos v)) "i32"))
+             (ea-step-at last (get (at end 1) 1) (tag v)))
+      (let* ((g (at (ea-dom fn) 0)) (tail (at last 2)) (step (integer (eu-text (at tail 4)))))
+        (fold (j h (- i 1)) (plan (missing))
+          (let ((from (ea-block fn j)))
+            (fold (k 3 (- (size from) 1)) (out plan)
+              (let ((s (at from k)))
+                (if (and (ea-step-at s (tag v) (get p 0))
+                         (ea-dominates g h j) (ea-dominates g j (- i 1)) (ea-dominates g j i))
+                  (let ((sum (+ step (integer (eu-text (at (at s 2) 4))))))
+                    (if (< sum 4096) (two (decimal sum) last (at s 2)) out))
+                  out))))))
+      (missing))))
+(defun ea-simple-transfers ((fn node)) bool
+  (fold (i 5 (size fn)) (ok true)
+    (let ((op (head (ea-end (at fn i)))))
+      (and ok (or (= op "jump") (= op "branch") (= op "return") (= op "unreachable") (= op "case"))))))
+(defun ea-rotate-latch ((mod node) (fn node)) unit
+  (when (and (> (size fn) 9) (< (size fn) 134) (< (size (at fn 4)) 1024) (ea-simple-transfers fn))
+    (fold (i 3 (- (size fn) 5)) (done false)
+      (let* ((b (ea-block fn i)) (edge (ea-end b)))
+        (or done
+          (and (= (size b) 4) (= (size (at b 2)) 0) (= (head edge) "jump") (= (size (at edge 1)) 2)
+               (let* ((h (pos (at (at edge 1) 0))) (v (at (at edge 1) 1)))
+                 (and (> h 0) (< h (- i 1))
+                      (let ((pre (ea-end (ea-block fn (- h 1)))))
+                        (and (= (head pre) "jump") (= (get (at pre 1) 0) (decimal h))))
+                      (let ((plan (ea-latch-add fn h i v)))
+                        (and (found plan)
+                             (let* ((last (at plan 0)) (sum (pos plan)) (update (copy (at last 2))))
+                               (set-at! update 3 (at (at plan 1) 3))
+                               (set-at! update 4 (ir-immediate-node sum))
+                               (av-latch-increment (at plan 1) (at last 2) update)
+                               (set-at! last 2 update)
+                               (set-at! (at mod 8) 2 last)
+                               (ea-index-stores fn h i)
+                               (ea-before-header fn h i)
+                               (ea-target-note mod fn "arm64.loop-latch" h "fallthrough")
+                               true)))))))))
+    (progn0)))
+; A checked FREEZE remains one materialization of a single register
+; operand. Hand that result to the sole adjacent consumer at the same
+; PC. Never substitute through FREEZE in an algebraic expression.
+(defun ea-forward-words ((mod node) (fn node)) unit
+  (let ((live (ea-intervals fn)))
+    (fold (i 5 (size fn)) (k 0)
+      (let ((b (ea-active-block (at fn i))))
+        (fold (j 3 (- (size b) 1)) (z 0)
+          (let* ((s (at b j)) (next (at b (+ j 1))))
+            (when (and (= (head s) "bind") (= (head (at s 2)) "freeze") (integer? (get (at s 2) 1))
+                       (= (pos (at (at live (pos (at s 1))) 1)) 1)
+                       (let ((ty (ea-slot-type fn (pos (at s 1)))))
+                         (or (= ty "i64") (= ty "i32") (= ty "i16") (= ty "i8") (= ty "i1") (= ty "ptr")))
+                       (= (head next) "bind")
+                       (let ((op (head (at next 2))))
+                         (or (= op "binary") (= op "compare") (= op "cast") (= op "offset")))
+                       (= (get s 1) (ea-first-use next)))
+              (set-at! (at s 2) 0 (node "forward-word"))
+              (ea-target-note mod fn "arm64.register-forward" (pos (at s 1)) "register"))) 0)) 0)
+    (progn0)))
 (defun ea-framed ((mod node) (fun node)) unit
+  (when (and (<= (size (at fun 4)) 64)
+             (fold (i 0 (size (at fun 4))) (hit false) (or hit (= (ea-slot-type fun i) "i65"))))
+    (ea-half-products fun))
   (when (fold (i 6 (size fun)) (hit false)
           (let ((b (at fun i)))
             (or hit (and (= (size b) 4) (> (size (at b 2)) 0) (= (head (ea-end b)) "jump")))))
     (ea-thread fun))
   (let ((regs (ea-register-cfg mod fun)))
     (unless (or (found regs) (ea-tiny fun)) (ir-ao-optimize fun))
+    (unless (found regs) (ea-offsets mod fun))
+    (when (and (not (found regs)) (ea-target-enabled mod "arm64.loop-latch"))
+      (ea-rotate-latch mod fun))
+    (when (and (not (found regs)) (ea-target-enabled mod "arm64.register-forward"))
+      (ea-forward-words mod fun))
     (ea-emit-blocks mod fun regs)))
+; Module-local opt-ins are attached only while emitting checked source
+; functions. Helpers, bootstrap objects and the C worker have no policy.
+(defun ea-target-rule ((name str)) bool
+  (or (= name "arm64.conditional-update") (= name "arm64.loop-latch")
+      (= name "arm64.register-forward")))
+(defun ea-target-enabled ((mod node) (name str)) bool
+  (and (> (size mod) 8) (found (at mod 8)) (opt-enabled (at (at mod 8) 0) name)))
+(defun ea-target-report ((ctx node) (rule str) (region str) (shape str)) unit
+  (let ((policy (at ctx 0)) (ok (/= shape "")))
+    (when (found policy)
+      (let ((row (node "")))
+        (put row (cat "{\"rule\":" (va-quote rule)))
+        (put row (cat ",\"rule_version\":1,\"path\":\"ssa/object\",\"region\":" (va-quote region)))
+        (put row (cat ",\"decision\":" (va-quote (if ok "accepted" "fallback"))))
+        (put row (cat ",\"reason\":" (va-quote (cond (ok "checked") ((opt-enabled policy rule) "unsupported")
+                                                    (else "disabled")))))
+        (put row (cat4 ",\"matched\":" (va-bool ok) ",\"authorized\":" (va-bool ok)))
+        (put row (cat4 ",\"emitted\":" (va-bool ok) ",\"selected\":" (va-quote (if ok shape "original"))))
+        (put row ",\"executed\":\"unknown\",\"numerics\":\"bitexact\",\"checks\":[")
+        (when ok (put row "{\"scope\":\"application\",\"method\":\"structural\",\"status\":\"pass\"}"))
+        (put row "]}")
+        (put (at policy 2) (join row ""))))))
+(defun ea-target-note ((mod node) (fn node) (rule str) (site i64) (shape str)) unit
+  (let ((ctx (at mod 8)))
+    (when (found (at ctx 0))
+      (unless (found (lookup (at ctx 1) rule)) (put (at ctx 1) rule))
+      (ea-target-report ctx rule (cat3 (eu-text (at (at fn 1) 0)) "/" (decimal site)) shape))))
+(defun ea-target-finish ((mod node)) unit
+  (let* ((ctx (at mod 8)) (policy (at ctx 0)))
+    (when (found policy)
+      (fold (i 0 2) (k 0)
+        (each (at policy i) (lambda ((r node)) unit
+          (when (and (ea-target-rule (tag r)) (not (found (lookup (at ctx 1) (tag r)))))
+            (ea-target-report ctx (tag r) "module" "")))) 0)
+      (progn0))
+    (set-at! mod 8 (missing))))
+; Branch before a suffix of pure computations when their values cannot
+; reach one successor. Retain the original schedule on the other edge.
+; Use reverse liveness, not textual order: a use can be on a backedge.
+(defun ea-skippable ((f node) (stmt node)) bool
+  (and (= (head stmt) "bind")
+       (let* ((x (at stmt 2)) (op (head x)) (ty (ea-ty f (eu-num (at stmt 1)))))
+         (or (ea-pure-int ty x) (= op "bitfield") (= op "ao-plan")
+             (and (= ty "ptr") (= op "offset") (= (get x 3) "ptr"))
+             (and (= op "cast") (or (= (get x 1) "inttoptr") (= (get x 1) "ptrtoint")))
+             (and (= op "choose") (= (get x 1) "i1") (or (= ty "ptr") (begins ty "i"))
+                  (<= (ea-width ty) 64))))))
+(defun ea-early-edge ((f node) (b node) (preds node)) node
+  (let* ((end (- (size b) 1)) (term (at b end)) (cut (one "-1" (iv-num -1))))
+    (when (and (>= end 6) (= (head term) "branch") (integer? (get term 1))
+               (or (= (size (at term 2)) 1) (= (size (at term 3)) 1))
+               (= (head (at b (- end 1))) "bind") (/= (get (at b (- end 1)) 1) (get term 1)))
+      (let* ((seen (ea-list (size preds) "-1"))
+             (yes (at term 2)) (no (at term 3))
+             (choice (iv-num (+ (if (= (size yes) 1) 1 0) (if (= (size no) 1) 2 0))))
+             (cursor (iv-num (- end 1))))
+        (while (and (> (pos choice) 0) (>= (pos cursor) 3))
+          (let ((s (at b (pos cursor))))
+            (if (and (ea-skippable f s) (/= (get s 1) (get term 1)))
+              (let* ((id (eu-num (at s 1))) (ref (at (at (ea-at f id) 0) 2))
+                     (path (ea-coverage ref preds seen id)))
+                (when (found (lookup path (get yes 0))) (move choice (logand (pos choice) 2)))
+                (when (found (lookup path (get no 0))) (move choice (logand (pos choice) 1)))
+                (when (and (> (pos choice) 0) (>= (- end (pos cursor)) 3))
+                  (move cut (pos cursor))
+                  (set-tag! (at cut 0) (if (= (pos choice) 2) "3" "2"))))
+              (move choice 0)))
+          (mo-step cursor -1))))
+    cut))
+(defun ea-early-start ((f node) (cut node) (term node)) unit
+  ; Do not interrupt an adjacent address, forwarded value or flags.
+  (when (and (< (pos (at f 14)) 0) (< (pos (at f 18)) 0) (= (pos (at f 20)) 0))
+    (let* ((o (ea-obj f)) (which (pos (at cut 0)))
+           (src (ea-source f 9 "i1" (at term 1)))
+           (word (+ (if (= which 2) 3036676096 3019898880) src)))
+      (push! cut (two (decimal (arm-pc o)) (at (at term which) 0) (iv-num word)))
+      (arm-word o word))))
+(defun ea-early-end ((f node) (term node) (cut node) (next i64)) unit
+  (let ((which (pos (at cut 0))))
+    (when (= which 2) (push! (at f 4) (at cut 1)))
+    (ea-last-edge f (at term (- 5 which)) next)
+    (when (= which 3) (push! (at f 4) (at cut 1)))))
+; Two adjacent integer selects may share a scalar comparison. Neither
+; the GP loads, CSEL, nor their stores modify NZCV. The two condition
+; operands must account for *every* use, including both phi edges.
+(defun ea-flag-consumer ((f node) (use node) (id str)) bool
+  (and (= (head use) "bind") (= (head (at use 2)) "choose")
+       (= (get (at use 2) 1) "i1") (= (get (at use 2) 2) id)
+       (let ((ty (ea-ty f (eu-num (at use 1)))))
+         (and (begins ty "i") (> (ea-width ty) 0) (<= (ea-width ty) 64)))))
+(defun ea-select-pair ((f node) (s node) (b node) (j i64)) bool
+  (and (= (head s) "bind") (= (head (at s 2)) "compare") (= (get (at s 2) 1) "icmp")
+       (or (= (get (at s 2) 3) "i64") (= (get (at s 2) 3) "i32"))
+       (< (+ j 2) (- (size b) 1))
+       (= (pos (at (at (ea-at f (eu-num (at s 1))) 0) 0)) 2)
+       (ea-flag-consumer f (at b (+ j 1)) (get s 1))
+       (ea-flag-consumer f (at b (+ j 2)) (get s 1))))
+; A sole pair of equality tests against a and a+2^k accepts x exactly
+; when x-a, at the same bit width, has no bits other than k. A small
+; unsigned base makes this SUB/TST without a materialized constant.
+(defun ea-pick-test ((f node) (b node)) node
+  (let ((t0 (ea-end b)))
+    (if (and (> (size b) 4) (= (head t0) "branch") (= (size (at t0 2)) 1) (= (size (at t0 3)) 1))
+      (let ((s (at b (- (size b) 2))))
+        (if (and (= (head s) "bind") (= (get s 1) (get t0 1))
+                 (= (pos (at (at (ea-at f (pos (at s 1))) 0) 0)) 1)
+                 (= (head (at s 2)) "compare") (= (get (at s 2) 1) "icmp")
+                 (or (= (get (at s 2) 3) "i32") (= (get (at s 2) 3) "i64"))
+                 (= (eu-text (at (at s 2) 2)) "eq"))
+          (at s 2) (missing)))
+      (missing))))
+(defun ea-pick-mask ((a node) (b node)) node
+  (if (and (found b) (= (get a 3) (get b 3)) (integer? (get a 4)) (= (get a 4) (get b 4))
+           (ir-immediate (at a 5)) (ir-immediate (at b 5)))
+    (let* ((bits (ea-width (get a 3))) (mask (ea-mask bits))
+           (p (logand mask (integer (eu-text (at a 5))))) (q (logand mask (integer (eu-text (at b 5))))))
+      (fold (i 0 2) (out (missing))
+        (let* ((base (if (= i 0) p q)) (d (logand mask (- (if (= i 0) q p) base))))
+          (if (and (>= base 0) (< base 4096) (/= d 0) (= (logand d (- d 1)) 0))
+            (add (two "pair" (iv-num base) (iv-num (ao-logical-lane (logxor mask d) bits))) b)
+            out))))
+    (missing)))
+(defun ea-pick-arm ((b node) (join i64)) bool
+  (and (= (size (at b 2)) 0) (= (head (ea-end b)) "jump") (= (size (at (ea-end b) 1)) 2)
+       (= (pos (at (at (ea-end b) 1) 0)) join)))
+; Lower x==a || (x|m)==b without speculating the conditional body.
+; The second block contains only this unflagged OR, its equality and
+; the branch. Nothing on its incoming edge can overwrite x.
+(defun ea-or-branch ((f node) (preds node) (b node) (i i64)) node
+  (let ((first (ea-pick-test f b)) (t0 (ea-end b)))
+    (if (and (found first) (< (+ i 2) (size preds)) (integer? (get first 4))
+             (= (get (at t0 2) 0) (decimal (+ i 2))) (= (get (at t0 3) 0) (decimal (+ i 1)))
+             (= (size (at preds (+ i 1))) 1))
+      (let* ((q (ea-active-block (ea-block (at f 1) (+ i 1)))) (test (ea-pick-test f q))
+             (s (at q 3)) (end (ea-end q)))
+        (if (and (= (size q) 6) (= (size (at q 2)) 0) (found test) (= (get test 3) (get first 3))
+                 (ir-immediate (at test 5)) (>= (integer (eu-text (at test 5))) 0)
+                 (< (integer (eu-text (at test 5))) 65536)
+                 (= (head s) "bind") (= (get test 4) (get s 1))
+                 (= (pos (at (at (ea-at f (pos (at s 1))) 0) 0)) 1)
+                 (= (get (at t0 2) 0) (get (at end 2) 0))
+                 (let ((x (at s 2)))
+                   (and (= (head x) "binary") (= (get x 1) "or") (= (eu-text (at x 2)) "")
+                        (= (get x 3) (get first 4)) (ir-immediate (at x 4))
+                        (>= (ao-logical-lane (logand (ea-mask (ea-width (get test 3))) (integer (eu-text (at x 4))))
+                                             (ea-width (get test 3))) 0))))
+          (add (add (two (decimal (+ i 2)) first (missing)) s) test) (missing)))
+      (missing))))
+; A pure header test can be repeated right after the long step.
+; Require two operands still in their assigned registers, no tuple
+; to copy on the taken arm, and a unique use of the comparison.
+(defun ea-latch-compare ((f node) (edge node)) i64
+  (let* ((h (pos (at edge 0))) (b (ea-active-block (ea-block (at f 1) h)))
+         (p (at b 2)) (s (at b 3)) (end (ea-end b)))
+    (if (and (= (size b) 5) (= (size p) 1) (= (head s) "bind") (= (head end) "branch")
+             (= (get end 1) (get s 1)) (= (size (at end 2)) 1) (= (size (at end 3)) 1)
+             (= (get (at end 2) 0) (decimal (+ h 1)))
+             (= (pos (at (at (ea-at f (pos (at s 1))) 0) 0)) 1)
+             (let ((x (at s 2)))
+               (and (= (head x) "compare") (= (get x 1) "icmp") (= (eu-text (at x 2)) "ult")
+                    (or (= (get x 3) "i64") (= (get x 3) "i32"))
+                    (= (get p 0) (get x 4)) (integer? (get x 5)))))
+      (let* ((x (at s 2)) (a (ea-reg f (pos (at x 4)))) (b0 (ea-reg f (pos (at x 5)))))
+        (if (and (>= a 0) (>= b0 0) (/= a b0))
+          (+ (if (= (get x 3) "i64") 3942645791 1795162143) (shl b0 16) (shl a 5))
+          -1))
+      -1)))
+(defun ea-fast-latch ((f node) (edge node)) unit
+  (let* ((o (ea-obj f)) (cmp (ea-latch-compare f edge)) (h (pos (at edge 0)))
+         (target (pos (at (at f 3) (+ h 1)))))
+    (ea-moves f edge)
+    (let ((delta (- target (+ (arm-pc o) 1))))
+      (when (and (>= cmp 0) (>= target 0) (< delta 0) (>= delta -262144))
+        (arm-word o cmp)
+        (arm-word o (+ 1409286147 (shl (logand delta 524287) 5)))
+        (av-latch-branch f h (- (arm-pc o) 2))))
+    (ea-goto f h)))
+; Only pin a small integer in a genuinely free volatile register.
+(defun ea-compare-literal ((f node) (fun node) (preds node)) node
+  (if (and (<= (eu-num (at fun 3)) 7) (> (size preds) 3)
+           (fold (i 0 (size (at f 2))) (ok true) (and ok (/= (ea-reg f i) 7)))
+           (fold (i 5 (size fun)) (ok true)
+             (and ok (= (ea-low-clobbers (ea-active-block (at fun i))) 0))))
+    (fold (i 0 (size preds)) (chosen (missing))
+      (if (found chosen) chosen
+        (let* ((b (ea-active-block (ea-block fun i))) (plan (ea-or-branch f preds b i)))
+          (if (found plan) (at (at plan 3) 5) chosen))))
+    (missing)))
+(defun ea-or-emit ((f node) (i i64) (plan node) (hold node)) unit
+  (require (and (= (pos (at f 18)) 0) (< (pos (at f 14)) 0)) "E_TRANSLATION: conditional branch flags")
+  (let* ((o (ea-obj f)) (test (at plan 3)) (ty (get test 3)) (x (at (at plan 2) 2))
+         (wide (= ty "i64")) (mask (ea-mask (ea-width ty))) (src (ea-source f 9 ty (at x 3)))
+         (imm (ao-logical-lane (logand mask (integer (eu-text (at x 4)))) (ea-width ty)))
+         (next (+ i 1)) (e (ea-end (ea-block (at f 1) next))) (pc (arm-pc o)))
+    (move (at f 18) -1)
+    (move (at (at f 3) next) pc)
+    (arm-word o (+ (if wide 2986344448 838860800) imm (shl src 5) 9))
+    (let ((held (same-node? hold (at test 5))))
+      (unless held (arm-word o (+ 3531603978 (shl (integer (eu-text (at test 5))) 5))))
+      (arm-word o (+ (if wide 4198498304 2051014656) (shl (if held 7 10) 16) 4096 (shl 9 5) 4))
+      (av-or-branch (at o 3) pc src (if held 7 10) test x))
+    (ea-fall f (+ i 2) (+ (arm-pc o) 1))
+    (ea-fall f next pc)
+    (ea-fall f (+ i 2) (+ (arm-pc o) 1))
+    (ea-short f (at e 3) 1409286145)
+    (ea-target-note (at f 0) (at f 1) "arm64.conditional-update" i "conditional-compare")))
+(defun ea-pick-plan ((f node) (preds node) (b node) (i i64)) node
+  (let* ((fn (at f 1)) (test (ea-pick-test f b)) (t0 (ea-end b)))
+    (if (and (found test) (< (+ i 3) (size preds)) (= (get (at t0 3) 0) (decimal (+ i 2)))
+             (= (get (at t0 2) 0) (decimal (+ i 1))))
+      (ea-pick-arms f preds i test (missing))
+      (if (and (found test) (< (+ i 4) (size preds))
+               (= (get (at t0 2) 0) (decimal (+ i 2))) (= (get (at t0 3) 0) (decimal (+ i 1)))
+               (= (size (at preds (+ i 1))) 1))
+        (let* ((q (ea-active-block (ea-block fn (+ i 1)))) (next (ea-end q))
+               (pair (ea-pick-mask test (ea-pick-test f q))))
+          (if (and (found pair) (= (size (at q 2)) 0) (= (size q) 5)
+                   (= (get (at next 2) 0) (decimal (+ i 2))) (= (get (at next 3) 0) (decimal (+ i 3))))
+            (ea-pick-arms f preds (+ i 1) test pair) (missing)))
+        (missing)))))
+(defun ea-pick-arms ((f node) (preds node) (i i64) (test node) (pair node)) node
+  (let* ((fn (at f 1)) (yes (ea-active-block (ea-block fn (+ i 1)))) (no (ea-active-block (ea-block fn (+ i 2))))
+         (join (+ i 3)) (p (at (ea-block fn join) 2)) (s (at yes 3)))
+    (if (and (= (size (at preds (+ i 1))) (if (found pair) 2 1)) (= (size (at preds (+ i 2))) 1)
+             (= (size p) 1) (= (size yes) 5) (= (size no) 4)
+             (ea-pick-arm yes join) (ea-pick-arm no join)
+             (= (head s) "bind") (= (head (at s 2)) "binary")
+             (= (get s 1) (get (at (ea-end yes) 1) 1))
+             (= (pos (at (at (ea-at f (pos (at s 1))) 0) 0)) 1)
+             (let* ((x (at s 2)) (op (get x 1)) (ty (ea-ty f (pos (at p 0)))))
+               (and (or (= ty "i32") (= ty "i64")) (= ty (ea-ty f (pos (at s 1))))
+                    (or (= op "add") (= op "sub") (= op "or") (= op "xor")) (= (eu-text (at x 2)) "")
+                    (integer? (get x 3)) (integer? (get x 4))
+                    (= (get x 3) (get (at (ea-end no) 1) 1)))))
+      (add (add (two (decimal join) test pair) (at s 2)) (at p 0)) (missing))))
+(defun ea-pick-flags ((f node) (plan node)) unit
+  (let* ((cmp (at plan 0)) (pair (at plan 1)) (ty (get cmp 3)) (wide (= ty "i64"))
+         (o (ea-obj f)) (r (ea-source f 9 ty (at cmp 4))) (n (pos (at pair 0))) (imm (pos (at pair 1)))
+         (start (arm-pc o)))
+    (require (>= imm 0) "E_TRANSLATION: bad two-point bit test")
+    (unless (= n 0)
+      (arm-word o (+ (if wide 3506438144 1358954496) (shl n 10) (shl r 5) 9)))
+    (arm-word o (+ (if wide 4060086272 1912602624) imm (shl (if (= n 0) r 9) 5) 31))
+    (av-point-test (at o 3) start r cmp (at pair 2) n)
+    (move (at f 18) 0)))
+; Both alternatives use already defined scalar operands. Selecting
+; zero in place of the delta leaves the base unchanged under ADD,
+; SUB, OR and XOR. Preserve the original edge order at the shared
+; continuation PC. av-branches still checks every successor and PC.
+(defun ea-pick-emit ((f node) (plan node) (i i64)) unit
+  (require (and (= (pos (at f 18)) 0) (< (pos (at f 14)) 0)) "E_TRANSLATION: conditional flags")
+  (let* ((o (ea-obj f)) (id (pos (at plan 3))) (ty (ea-ty f id)) (x (at plan 2))
+         (a (ea-source f 9 ty (at x 3))) (b (ea-source f 10 ty (at x 4))) (dst (ea-dest f id))
+         (start (arm-pc o)))
+    (arm-word o (+ 2592079872 (shl 31 16) (shl b 5) 11))
+    (arm-word o (+ (- (ea-fast-op (get x 1)) (if (= ty "i32") 2147483648 0))
+                   (shl 11 16) (shl a 5) dst))
+    (av-conditional-words (at o 3) start ty (get x 1) a b dst)
+    (move (at f 18) -1)
+    (ea-save f id dst)
+    (ea-target-note (at f 0) (at f 1) "arm64.conditional-update" i (if (found (at plan 1)) "test-csel" "csel"))
+    (fold (j i (pos plan)) (k 0)
+      (when (> j i) (move (at (at f 3) j) (arm-pc o)))
+      (av-edges (ea-end (ea-block (at f 1) j)) false (lambda ((edge node)) unit
+        (ea-fall f (pos (at edge 0)) (arm-pc o)))) 0)
+    (progn0)))
 (defun ea-emit-blocks ((mod node) (fun node) (regs node)) unit
   (let* ((f (ea-frame mod fun)) (o (ea-obj f)) (name (get f 8))
-         (spans (node "")) (prologue (iv-num 0)))
+         (vectors (fold (q 0 (size (at f 2))) (hit false) (or hit (ea-vector-home (ea-ty f q)))))
+         (spans (node "")) (prologue (iv-num 0)) (literals (node ""))
+         (early (and (not (found regs)) (> (size fun) 6) (< (size (at f 2)) 4096)))
+         (select (and (ea-target-enabled mod "arm64.conditional-update") (< (size (at f 2)) 4096)
+                      (ea-simple-transfers fun)))
+         (preds (ea-list (if (or early select) (- (size fun) 5) 0) "")))
+    (when (or early select)
+      (fold (bb 0 (size preds)) (k 0)
+        (av-edges (ea-end (ea-block fun bb)) true (lambda ((e node)) unit
+          (push! (at preds (eu-num (at e 0))) (iv-num bb)))) 0)
+      (progn0))
+    ; Register pressure determines the prologue and compact-unwind mask.
+    (when vectors
+      (ea-q-paths f fun (not (found regs)))
+      (av-saved-vectors f))
     (ea-function-label o name fun)
     (if (found regs)
       (progn
@@ -5588,12 +7070,35 @@
           (move (ea-place-reg f i) (eu-num (at regs i))) 0) (progn0))
       (ea-prologue f))
     (move prologue (arm-pc o)) (ea-params f)
-    (fold (i 5 (size fun)) (k 0)
+    (when select
+      (let ((v (if (and (not (found regs)) (not vectors)) (ea-compare-literal f fun preds) (missing))))
+        (when (found v)
+          (put literals (decimal (arm-pc o)))
+          (arm-word o (+ 3531603975 (shl (integer (eu-text v)) 5))))
+        (push! literals v)))
+    (when vectors
+      (put f "") (put f "")
+      (push! f (ea-q-hoist f fun)))
+    (fold (i 5 (size fun)) (resume 5)
+      (if (< i resume) resume
       (let* ((block (ea-active-block (at fun i))) (key (ea-label name (cat "%" (eu-text (at block 1)))))
-             (tail (and (found regs) (ea-tail-exit mod fun (at fun i)))))
+             (tail (and (found regs) (ea-tail-exit mod fun (at fun i))))
+             (pair-index (iv-num -1))
+             (sel (if select (ea-pick-plan f preds block (- i 5)) (missing)))
+             (combine (and select (not (found sel))))
+             (pick (if combine (ea-or-branch f preds block (- i 5)) sel))
+             (cut (if early (ea-early-edge f block preds) (iv-num -1))))
+        (when vectors
+          (let ((pool (at f 25)))
+            (set-at! f 23 (if (found (at (at pool 0) (- i 5))) (node "") (copy (at pool 1))))))
         (move (at (at f 3) (- i 5)) (arm-pc o))
+        (when (and (> (size (at block 2)) 0) (= (head (at block 3)) "bind")
+                   (= (head (at (at block 3) 2)) "landing"))
+          (ea-unwind-arguments f block (- i 5)))
         (fold (j 3 (if tail 3 (- (size block) 1))) (z 0)
+          (when (= j (pos cut)) (ea-early-start f cut (ea-end block)))
           (let ((start (arm-pc o)) (stmt (at block j)))
+            (when (and vectors (not (ea-q-preserved stmt))) (set-at! f 23 (node "")))
             (move (at f 13) (if (and (> j 3) (ea-forwardable (at block (- j 1)))
                                       (ea-forwardable stmt)) start -1))
             (move (at f 17) (ea-once f stmt (at block (+ j 1))))
@@ -5621,7 +7126,15 @@
                        (let ((bits (ea-width (eu-ty (at (at stmt 2) 3)))))
                          (and (> bits 0) (<= bits 64))))
               (move (at f 18) (if (= (head (at block (+ j 1))) "branch") 0 1)))
-            (ea-address-step f stmt (at block (+ j 1)))
+            (when (and (or (<= (pos cut) j) (> (pos cut) (+ j 2)))
+                       (ea-select-pair f stmt block j))
+              (move pair-index (+ j 1)) (move (at f 18) 1))
+            (let ((mode (pos (at f 18))))
+              (if (and (found pick) (= j (- (size block) 2)))
+                (if (found (at pick 1)) (ea-pick-flags f pick)
+                  (progn (move (at f 18) 1) (ea-address-step f stmt (at block (+ j 1)))))
+                (ea-address-step f stmt (at block (+ j 1))))
+              (when (= (pos pair-index) j) (move (at f 18) mode)))
             (when (= (pos (at f 18)) -2) (move (at f 18) -1))
             (move (at f 17) -1)
             (move (at f 13) -1)
@@ -5632,18 +7145,28 @@
           (when (and (= (head term) "branch") (> (size block) 4)
                      (ea-forwardable (at block (- (size block) 2))))
             (move (at f 13) (arm-pc o)))
-          (if tail (ea-tail-transfer f (at (at block 3) 2)) (ea-term f term (- i 4)))
+          (cond ((and (found pick) combine) (ea-or-emit f (- i 5) pick (at literals (- (size literals) 1))))
+                ((found pick) (ea-pick-emit f pick (- i 5)))
+                ((and (= (head term) "jump") (> (size block) 4) (ea-target-enabled mod "arm64.loop-latch")
+                      (same-node? (at block (- (size block) 2)) (at (at mod 8) 2)))
+                 (ea-fast-latch f (at term 1)))
+                (tail (ea-tail-transfer f (at (at block 3) 2)))
+                ((= (size cut) 2) (ea-early-end f term cut (- i 4)))
+                (else (ea-term f term (- i 4))))
           (require (and (= (pos (at f 14)) -1) (= (pos (at f 20)) 0)) "ARM64: scalar escapes block")
           (move (at f 13) -1)
           (when (and (= (head term) "return") (found regs))
             (av-expect (at o 3) (iv-num (- (arm-pc o) 1)) (if tail 335544320 3596551104)))
           (when (and (= (head term) "return") (not (found regs)))
-            (let ((pc (iv-num (- (- (arm-pc o) 4) (pos (at f 19))))) (code (at o 3)))
+            (let ((pc (iv-num (- (- (- (arm-pc o) 4) (pos (at f 19))) (ea-d-pairs f)))) (code (at o 3)))
+              (fold (i 0 (ea-d-pairs f)) (k 0)
+                (av-expect code pc (+ 1837040544 (* (+ (+ i 1) (pos (at f 19))) -65536)
+                                      (+ 9 (* 2 i)) (shl (+ 8 (* 2 i)) 10))) 0)
               (fold (r 1 (+ 1 (pos (at f 19)))) (k0 0)
-                (av-expect code pc (+ 2843694003 (* r -65536) (* r 2050))) 0)
-              (av-expect code pc 2843694003) (av-expect code pc 2432697279)
+                (av-expect code pc (+ 2843673504 (* r -65536) (+ 20 (* 2 r)) (shl (+ 19 (* 2 r)) 10))) 0)
+              (av-expect code pc (+ 2843673504 20 (shl 19 10))) (av-expect code pc 2432697279)
               (av-expect code pc 2831252477) (av-expect code pc 3596551104))))
-        0))
+        (if (found pick) (+ 5 (pos pick)) (+ i 1)))))
     (when (> (size spans) 0) (av-returns fun))
     (each (at f 4) (lambda ((jump node)) unit
       (let ((dest (pos (at (at f 3) (pos (at jump 0))))))
@@ -5657,6 +7180,8 @@
             (let ((delta (- dest (pos jump))))
               (require (and (>= delta -262144) (< delta 262144)) "ARM64: conditional range")
               (arm-patch o (pos jump) (+ (pos (at jump 1)) (shl (logand delta 524287) 5)))))))))
+    (when (= (size literals) 2)
+      (av-compare-register f (pos (at literals 0)) (integer (eu-text (at literals 1)))))
     ; Validate patched CFG edges for both frame layouts.
     (if (found regs)
       (progn (require (= (size spans) 0) "ARM64: stack in register-only function")
@@ -5667,11 +7192,34 @@
 ; Darwin compact unwind with a frame record and a saved x19/x20 pair.
 ; Record the exact call ranges. A cleanup-only edge is distinguished
 ; from the typed NSException catch, even inside the catch handler.
+; An exceptional edge never executes the ordinary post-call moves.
+; Snapshot the edge tuple in the existing parallel-copy scratch space.
+; Only the unwinder can enter this block. Leave x0/x1 intact for LANDING.
+(defun ea-unwind-arguments ((f node) (b node) (id i64)) unit
+  (let ((params (at b 2)) (fn (at f 1)))
+    (fold (i 5 (size fn)) (k 0)
+      (av-edges (ea-end (at fn i)) false (lambda ((e node)) unit
+        (require (/= (eu-num (at e 0)) id) "ARM64: normal edge to landing pad"))) 0)
+    (fold (i 0 (size params)) (off (pos (at f 6)))
+      (let* ((v (eu-num (at params i))) (len (ea-region (ea-records f) (ea-ty f v))))
+        (require (and (< (ea-reg f v) 0) (<= (+ off len) (pos (at f 5))))
+                 "ARM64: invalid landing pad storage")
+        (ea-copy (ea-obj f) 19 off 19 (ea-off f v) len)
+        (+ off len)))
+    (progn0)))
 (defun ea-try ((f node) (x node)) unit
-  (let* ((o (ea-obj f)) (start (arm-pc o)) (unwind (at x 3)))
-    (arity unwind 0)
-    (ea-statement f (at x 1))
-    (push! (at f 11) (two (decimal start) (iv-num (arm-pc o)) (at unwind 0)))
+  (let* ((o (ea-obj f)) (unwind (at x 3))
+         (params (at (ea-block (at f 1) (eu-num (at unwind 0))) 2)) (call (at x 1)))
+    (arity unwind (size params))
+    (fold (i 0 (size params)) (off (pos (at f 6)))
+      (let* ((ty (ea-ty f (eu-num (at params i)))) (v (at unwind (+ 1 i))))
+        (require (not (and (= (head call) "bind") (= (get call 1) (tag v))))
+                 "ARM64: call result on unwind edge")
+        (ea-transfer f ty v off)
+        (+ off (ea-region (ea-records f) ty))))
+    (let ((start (arm-pc o)))
+      (ea-statement f call)
+      (push! (at f 11) (two (decimal start) (iv-num (arm-pc o)) (at unwind 0))))
     (ea-edge f (at x 2))))
 ; C++ uses a function-local reverse table of typeinfo pointers. The
 ; selector returned by the personality and llvm.eh.typeid.for must
@@ -5760,7 +7308,8 @@
          (sec (ow-section o "__LD" "__compact_unwind" 33554432 3)))
     (ow-pointer o sec (get f 8) 0)
     (ow-data sec (mo-w2 length (if (< (pos (at f 19)) 0) 33554432
-                                (+ (if handler 1140850688 67108864) (ea-mask (+ 1 (pos (at f 19))))))))
+                                (+ (if handler 1140850688 67108864) (ea-mask (+ 1 (pos (at f 19))))
+                                   (shl (ea-mask (ea-d-pairs f)) 8)))))
     (if handler
       (progn (ow-pointer o sec (if (ea-cxx f) "___gxx_personality_v0" "___objc_personality_v0") 0) (ow-pointer o sec lsda 0))
       (ow-data sec (mo-zeros 16)))))
@@ -6111,7 +7660,8 @@
   (let* ((f (ea-frame mod fn)) (o (ea-obj f)) (name (get f 8)))
     (ea-function-label o name fn)
     (move (at f 19) 2)
-    (ea-callback-words o "2847898621 2432697341 2847888371 2847890421 2847892471 3942776895")
+    (ea-save-pairs o 2)
+    (ea-callback-words o "3942776895")
     (let ((empty (arm-pc o)))
       (arm-word o 0)
       (ea-callback-words o "2852389875 2852193268 2854159349 704840694 2852258807 2852127736")
@@ -6137,7 +7687,7 @@
                   (ea-loop-patch19 o stop done 872415232)
                   (ea-callback-words o "3019898963 4177527412 2853503968")
                   (let ((epilogue (arm-pc o)))
-                    (ea-callback-words o "2831246327 2831244277 2831242227 2831252477 3596551104")
+                    (ea-pop-pairs o 2)
                     (ea-loop-patch19 o empty (arm-pc o) 1409286146)
                     (ea-callback-words o "3019898948 4177526913 2854159328")
                     (let ((go (arm-pc o))) (arm-word o 0) (ea-fix-branch o go epilogue))))))))))
@@ -6600,7 +8150,7 @@
     (ea-function-label o (get f 8) fn)
     (move (at f 19) 0)
     ; frame record and exact x19/x20 save, but no dead stack workspace.
-    (arm-word o 2847898621) (arm-word o 2432697341) (arm-word o 2847888371)
+    (ea-save-pairs o 0)
     ; x0 still holds the original context after saving it in x20.
     (ea-mov o 20 0)
     (ea-call-arg f first 1 1) (ow-call o (ea-name (eu-callee first)) true)
@@ -6617,7 +8167,7 @@
     (arm-imm o 0 0)
     ; No workspace or outgoing stack arguments: SP is exactly at
     ; the saved pair. Two post-index restores replace the SP move.
-    (arm-word o 2831242227) (arm-word o 2831252477) (arm-word o 3596551104)
+    (ea-pop-pairs o 0)
     (ea-unwind f)))
 (defun ea-emit-case-arm ((mod node) (body node)) unit
   (let* ((o (at mod 0)) (split (if (< (size (at o 2)) 240) (ea-case-cold-split mod body) (missing))))
@@ -6907,8 +8457,246 @@
         (when (found coldplan)
           (let ((state (ea-open-text-atom o))) (ea-cold-log-emit mod cold coldplan) (ea-close-text-atom o state)))
         (name-insert (at mod 6) (add (two name (node raw) (node (if (found coldplan) coldname ""))) (iv-num reg))))))))
-(defun ea-emit ((mod node) (forms node) (runtime node) (checked bool)) unit
-  (let ((functions (node "")))
+; A checked Objective-C retain returns the same pointer. Cancel a +1
+; only against a matching imprecise -1 on the same straight-line path.
+; A witness may cross a verified local callee that performs only total
+; scalar operations or retains. In particular, a weak operation, load,
+; release of any other value, unknown call, ARC bundle or exceptional
+; edge ends the proof. Explicit ownership transfers stay in the ABI.
+(defun ea-arc-declaration ((mod node) (name str) (ty str)) bool
+  (let ((sig (named-lookup (at mod 2) name)))
+    (and (= (size sig) 3) (= (get sig 0) ty) (= (size (at sig 0)) 0)
+         (= (get sig 1) "fixed") (= (size (at sig 1)) 0) (= (get sig 2) "ptr"))))
+(defun ea-arc-call ((x node)) bool
+  (and (= (head x) "invoke") (/= (eu-callee x) "")
+       (= (eu-text (at x 3)) "") (not (= (eu-text (at x 1)) "musttail "))
+       (let ((tail (eu-text (at x 5))))
+         (or (= tail "") (and (begins tail " #") (> (bytes tail) 2)
+                              (dialect-digits? (slice tail 2 (bytes tail))))))))
+(defun ea-arc-operand ((s node) (kind str) (name str)) node
+  (if (= (head s) kind)
+    (let ((x (at s (- (size s) 1))))
+      (if (and (= (eu-callee x) name) (= (size x) 7) (ea-arc-call x)
+               (= (ea-param-ty x 0) "ptr") (integer? (tag (ea-param x 0))))
+        (ea-param x 0) (missing)))
+    (missing)))
+(defun ea-arc-neutral ((fn node) (s node) (known node)) bool
+  (let ((bind (= (head s) "bind")))
+    (or (= (head s) "elided")
+        (and (or bind (= (head s) "do"))
+             (let ((x (at s (- (size s) 1))))
+               (cond
+                 ((= (head x) "invoke")
+                  (and (ea-arc-call x)
+                       (or (= (eu-callee x) "@llvm.objc.retain")
+                           (found (named-lookup known (eu-callee x))))))
+                 ((not bind) false)
+                 ((or (= (head x) "freeze") (= (head x) "ptr-promoted")
+                      (and (= (head x) "cast") (= (get x 1) "ptrtoint"))
+                      (and (= (head x) "compare") (= (get x 1) "icmp"))) true)
+                 (else (ea-pure-int (ea-slot-type fn (eu-num (at s 1))) x))))))))
+(defun ea-arc-straight ((fn node)) bool
+  (and (= (size fn) 6) (= (size (at (at fn 5) 2)) 0)
+       (= (head (ea-end (at fn 5))) "return")))
+; Exact +1 wrappers expose one formal, and nothing else. A caller can
+; consume this extra ownership just as it would a direct retain. Do not
+; infer this from the returned attribute or from the function's name.
+(defun ea-arc-retained ((s node) (known node)) node
+  (let ((r (ea-arc-operand s "bind" "@llvm.objc.retain")))
+    (if (or (found r) (/= (head s) "bind")) r
+      (let* ((x (at s 2)) (name (eu-callee x)))
+        (if (and (/= name "") (= (size (named-lookup known name)) 1)
+                 (= (size x) 7) (= (ea-param-ty x 0) "ptr") (ea-arc-call x)
+                 (integer? (tag (ea-param x 0))))
+          (ea-param x 0) (missing))))))
+(defun ea-arc-forward ((fn node) (b node) (known node)) bool
+  (and (= (size b) 5) (= (get fn 3) "1") (= (ea-slot-type fn 0) "ptr")
+       (let ((attrs (eu-text (at (at (at fn 1) 1) 3))))
+         (or (= attrs "") (= attrs "returned") (= attrs "noundef") (= attrs "noundef returned")))
+       (= (eu-ty (at fn 2)) "ptr") (= (size (ea-end b)) 2)
+       (let* ((s (at b 3)) (origin (ea-arc-retained s known)) (out (at (ea-end b) 1)))
+         (and (= (tag origin) "0") (integer? (tag out))
+              (or (= (tag out) "0") (= (tag out) (get s 1)))))))
+(defun ea-arc-safe-leaves ((functions node)) node
+  (let ((known (name-table (size functions))) (pending (node "")))
+    (each functions (lambda ((fn node)) unit
+      (when (and (ea-arc-straight fn) (<= (size (at fn 5)) 36)
+                 (ea-local (eu-text (at (at (at fn 1) 1) 1))))
+        (push! pending fn))))
+    ; An unresolved dependency is a barrier, including recursive SCCs.
+    (fold (pass 0 6) (more true)
+      (and more
+        (fold (i 0 (size pending)) (changed false)
+          (let* ((fn (at pending i)) (name (eu-text (at (at fn 1) 0))) (b (at fn 5)))
+            (if (and (not (found (named-lookup known name)))
+                     (fold (j 3 (- (size b) 1)) (ok true)
+                       (and ok (ea-arc-neutral fn (at b j) known))))
+              (progn (name-insert known (if (ea-arc-forward fn b known)
+                                           (one name (node "retained")) (node name))) true)
+              changed)))))
+    known))
+(defun ea-arc-imprecise ((fn node) (j i64)) bool
+  ; There are no phi slots or preceding blocks on this path. The block
+  ; label is line zero of the checked body, the first operation line one.
+  (let ((note (tag (ea-arc-note (at fn 1) (- j 2)))) (prefix ", !clang.imprecise_release !"))
+    (and (begins note prefix) (> (bytes note) (bytes prefix))
+         (dialect-digits? (slice note (bytes prefix) (bytes note))))))
+(defun ea-arc-note ((notes node) (n i64)) node
+  (fold (i 2 (size notes)) (value (missing))
+    (let ((row (at notes i)))
+      (if (= (head row) (decimal n)) (node (eu-text (at row 1))) value))))
+(defun ea-arc-function ((fn node) (known node)) unit
+  (when (ea-arc-straight fn)
+    (let ((b (at fn 5)))
+      (fold (i 3 (- (size b) 1)) (k 0)
+        (let* ((s (at b i)) (original (ea-arc-retained s known)))
+          (when (and (found original) (< (eu-num original) (eu-num (at fn 3))))
+            (let ((j (iv-num (+ i 1))))
+              (while (and (< (pos j) (- (size b) 1)) (<= (pos j) (+ i 32))
+                          (ea-arc-neutral fn (at b (pos j)) known))
+                (tick j))
+              (when (and (< (pos j) (- (size b) 1)) (<= (pos j) (+ i 32)))
+                (let* ((drop (at b (pos j))) (p (ea-arc-operand drop "do" "@llvm.objc.release")))
+                  (when (and (found p) (or (= (tag p) (tag original)) (= (tag p) (get s 1)))
+                             (ea-arc-imprecise fn (pos j)))
+                    (set-at! s 2 (two "(" (node "ptr-promoted") original))
+                    (ea-elide drop))))))) 0)
+      (progn0))))
+; Swift's standalone marker is a contract on the return address of the
+; producer. Lower the three consecutive statements through the same
+; attached-call path as Clang, before a spill or stack adjustment can
+; separate the marker from BL. The extra +1 must remain observable.
+(defun ea-arc-marker-site ((mod node) (fn node) (b node) (j i64)) unit
+  (require (and (> j 3) (< (+ j 1) (- (size b) 1))) "ARM64: detached ARC marker")
+  (let* ((before (at b (- j 1))) (after (at b (+ j 1)))
+         (claim "@llvm.objc.retainAutoreleasedReturnValue")
+         (v (ea-arc-operand after "bind" claim)))
+    (require (and (= (head before) "bind") (found v) (= (get before 1) (tag v))
+                  (= (ea-slot-type fn (eu-num v)) "ptr")
+                  (= (ea-slot-type fn (eu-num (at after 1))) "ptr")
+                  (ea-arc-declaration mod claim "ptr") (ea-arc-call (at before 2))
+                  (not (begins (eu-callee (at before 2)) "@llvm."))
+                  (= (pos (at (at (ea-intervals fn) (eu-num v)) 1)) 1))
+             "ARM64: unsupported ARC claim sequence")
+    (let* ((call (at before 2)) (suffix (eu-text (at call 5))))
+      (set-at! call 5 (one "\"" (node (cat4 suffix " [ \"clang.arc.attachedcall\"(ptr " claim ") ]")))))
+    (ea-elide (at b j))
+    (set-at! after 2 (two "(" (node "ptr-promoted") v))))
+(defun ea-arc-pairs ((mod node) (functions node)) unit
+  (when (found (named-lookup (at mod 2) "@llvm.objc.retainAutoreleasedReturnValue"))
+    (each functions (lambda ((fn node)) unit
+      (fold (i 5 (size fn)) (k 0)
+        (let ((b (at fn i)))
+          (fold (j 3 (- (size b) 1)) (z 0)
+            (when (= (head (at b j)) "arc-marker") (ea-arc-marker-site mod fn b j)) 0)) 0)
+      (progn0))))
+  (when (and (ea-arc-declaration mod "@llvm.objc.retain" "ptr")
+             (ea-arc-declaration mod "@llvm.objc.release" "void"))
+    (let ((known (ea-arc-safe-leaves functions)))
+      (each functions (lambda ((fn node)) unit (ea-arc-function fn known))))))
+; One straight-line, last-use transfer between two independent fixed
+; allocas. All addresses must be the original typed slots. No derived
+; views, other stores, escapes, lifetime markers or other calls qualify.
+; Replace the intrinsic by a full-width store of the still-live scalar.
+; The ordinary checked stack promotion pass can then remove both cells.
+(defun ea-copy-intrinsic ((call node)) bool
+  (and (iv-arity call "invoke" 9) (= (eu-callee call) "@llvm.memcpy.p0.p0.i64")
+       (= (eu-text (at call 1)) "") (= (eu-text (at call 2)) "") (= (eu-text (at call 3)) "")
+       (= (eu-text (at call 5)) "")
+       (fold (i 6 10) (ok true)
+         (and ok (= (size (at call i)) 3) (= (eu-text (at (at call i) 1)) "")))
+       (= (head (at call 6)) "ptr") (= (head (at call 7)) "ptr")
+       (= (head (at call 8)) "i64") (= (head (at call 9)) "i1")
+       (integer? (get (at call 6) 2)) (integer? (get (at call 7) 2))
+       (ir-immediate (at (at call 8) 2)) (= (get (at call 9) 2) "\"")
+       (= (eu-text (at (at call 9) 2)) "false")))
+(defun ea-copy-cells ((fn node) (block node) (stores node) (cells node)) bool
+  (and (= (size fn) 6) (= (size (at block 2)) 0) (<= (size block) 128)
+       (or (= (get fn 2) "i64") (= (get fn 2) "i32")) (iv-arity (ea-end block) "return" 1)
+       (fold (i 3 (- (size block) 1)) (ok true)
+         (let* ((s (at block i)) (bind (iv-arity s "bind" 2)) (x (if bind (at s 2) (missing))))
+           (and ok
+             (cond
+               ((ea-stack-fixed x) (push! cells (one (get s 1) x)) true)
+               ((and (= (size stores) 0) (iv-arity s "write" 5) (= (eu-text (at s 1)) "")
+                     (or (= (get s 2) "i64") (= (get s 2) "i32"))
+                     (ir-ao-input (at s 3) (get s 2)) (found (lookup cells (get s 4))))
+                (push! stores s) true)
+               ((and (= (size stores) 1) (iv-arity s "do" 1) (ea-copy-intrinsic (at s 1)))
+                (push! stores (iv-num i)) true)
+               ((and (= (size stores) 2) (iv-arity x "read" 3) (= (eu-text (at x 1)) ""))
+                (push! stores s) true)
+               (else (and (ir-ao-eligible (at fn 4) s) (= (eu-text (at x 2)) "")))))))
+       (= (size stores) 3) (= (size cells) 2)))
+(defun ea-copy-plan ((fn node)) node
+  (let ((b (at fn 5)) (uses (node "")) (cells (node "")))
+    (if (ea-copy-cells fn b uses cells)
+      (let* ((store (at uses 0)) (site (pos (at uses 1))) (load0 (at uses 2))
+             (call (at (at b site) 1)) (src (at (at call 7) 2)) (dst (at (at call 6) 2))
+             (ty (get store 2)) (width (if (= ty "i64") "8" "4")) (live (ea-intervals fn)))
+        (if (and (/= (tag src) (tag dst)) (= (get store 4) (tag src)) (= (get (at load0 2) 2) (tag dst))
+                 (= (ea-slot-type fn (eu-num (at load0 1))) ty)
+                 (= (get store 5) width) (= (get (at load0 2) 3) width)
+                 (= (eu-text (at (at call 8) 2)) width)
+                 (fold (i 0 2) (ok true)
+                   (let* ((id (pos (if (= i 0) src dst))) (cell (lookup cells (decimal id))))
+                     (and ok (found cell) (= (eu-text (at (at cell 0) 1)) ty) (= (get (at cell 0) 2) width)
+                          (= (pos (at (at live id) 1)) 2)))))
+          (add (add (two width fn store) (at uses 1)) dst)
+          (missing)))
+      (missing))))
+(defun ea-copy-apply ((fn node) (plan node)) node
+  (let* ((out (copy fn)) (b (copy (at fn 5))) (site (pos (at plan 2)))
+         (call (at (at b site) 1)) (prior (at plan 1)) (replacement (copy prior)))
+    (set-at! replacement 4 (at plan 3))
+    (require (and (same-node? (at plan 0) fn) (ea-copy-intrinsic call)
+                  (same-node? (at replacement 3) (at prior 3))
+                  (same-node? (at replacement 4) (at (at call 6) 2))
+                  (= (get prior 4) (get (at call 7) 2)) (/= (get replacement 4) (get prior 4))
+                  (= (get replacement 2) (get prior 2)) (= (get replacement 5) (tag plan)))
+             "E_TRANSLATION: private transfer changed width, source or destination")
+    (set-at! b site replacement) (set-at! out 5 b) out))
+(defun ea-copy-decisions ((mod node) (forms node) (functions node) (policy node) (runtime node)) node
+  (let* ((out (node "")) (name "@llvm.memcpy.p0.p0.i64")
+         (declared (fold (i 0 (size forms)) (yes false)
+                     (let ((f (at forms i)))
+                       (or yes (and (= (head f) "extern") (= (eu-text (at f 1)) name) (= (get f 2) "void"))))))
+         (enabled (opt-enabled policy "copy.last-use"))
+         (disabled (found (lookup (at policy 1) "copy.last-use"))))
+    (fold (i 0 (size functions)) (k 0)
+      (let* ((fn (at functions i)) (plan (if declared (ea-copy-plan fn) (missing)))
+             (requested (and (or enabled disabled)
+                          (fold (j 5 (size fn)) (yes false)
+                            (let ((b (at fn j)))
+                              (or yes (fold (k 3 (size b)) (seen false)
+                                (let ((s (at b k)))
+                                  (or seen (and (= (head s) "do")
+                                    (begins (eu-callee (at s 1)) "@llvm.mem")))))))))))
+        (when (or (found plan) requested)
+          (let ((reason (cond (disabled "disabled") ((not (found plan)) "unsupported")
+                              (enabled "proved") (else "opt_in_required"))))
+            (when (= reason "proved")
+              ; Recheck type, memory, lifetime and all external call facts
+              ; on the actual replacement before scalar promotion.
+              (set-at! functions i (ea-checked mod (ea-copy-apply fn plan) i runtime)))
+            (push! out (two (decimal i) (node reason) (node (tag plan)))))) 0))
+    out))
+(defun ea-copy-report ((policy node) (item node)) unit
+  (when (found policy)
+    (let* ((data (node "")) (ok (= (get item 0) "proved")) (hit (/= (get item 1) "")))
+      (put data "{\"rule\":\"copy.last-use\",\"rule_version\":1,\"path\":\"ssa/object\"")
+      (put data (cat3 ",\"region\":\"function-" (tag item) "/cfg\""))
+      (put data (cat4 ",\"decision\":" (va-quote (if ok "accepted" "fallback"))
+                      ",\"reason\":" (va-quote (get item 0))))
+      (put data (cat4 ",\"matched\":" (va-bool hit) ",\"authorized\":" (va-bool ok)))
+      (put data (cat4 ",\"emitted\":" (va-bool ok) ",\"selected\":" (va-quote (if ok "forward-store" "original"))))
+      (when hit (put data (cat ",\"last_use\":true,\"disjoint\":true,\"bytes\":" (get item 1))))
+      (put data ",\"executed\":\"unknown\",\"numerics\":\"bitexact\",\"checks\":[")
+      (when ok (put data "{\"scope\":\"application\",\"method\":\"structural\",\"status\":\"pass\"},{\"scope\":\"lowering\",\"method\":\"structural\",\"status\":\"pass\"}"))
+      (put data "]}")
+      (put (at policy 2) (join data "")))))
+(defun ea-emit ((mod node) (forms node) (runtime node) (checked bool) (policy node)) unit
+  (let ((functions (node "")) (observed (node "")))
     (each forms (lambda ((form node)) unit
       (when (= (head form) "native")
         (let* ((name (eu-text (at (at form 1) 0)))
@@ -6916,7 +8704,10 @@
                      (if checked (ea-checked mod form (size functions) runtime) (share form)))))
           (when checked (ir-entry-simplify fn) (progn0))
           (push! functions fn)))))
-    (when checked (ea-inline-tail-cfg mod functions))
+    (when (and checked (ag-active policy))
+      (each (ea-copy-decisions mod forms functions policy runtime)
+        (lambda ((row node)) unit (push! observed row))))
+    (when checked (ea-arc-pairs mod functions) (ea-inline-tail-cfg mod functions))
     ; Only calls inserted by the checked importer can use the private ABI.
     (when (and checked (found runtime)
                (not (found (named-lookup (at mod 2) "@__lispect_span"))))
@@ -6935,7 +8726,10 @@
             (when (found summary) (name-insert leaves summary))))))
       (fold (i 0 (size functions)) (k 0)
         (let* ((fn (at functions i)) (name (eu-text (at (at fn 1) 0)))
-               (plan (progn (diagnostic-at name 1 true) (ir-series-plan fn))))
+               (transfer (lookup observed (decimal i)))
+               (plan (progn (diagnostic-at name 1 true)
+                       (if (found transfer) (progn (ea-copy-report policy transfer) (missing))
+                           (ir-series-select fn policy "ssa/object")))))
           (push! plans (share plan))
           (unless (found plan)
             (if (and checked (ea-pure-single-block fn))
@@ -6950,7 +8744,9 @@
                 (when (fold (b 5 (size fn)) (hit false) (or hit (begins (eu-text (at (at fn b) 1)) "tail-inlined-")))
                   (ea-tail-order-facts fn cfg))
                 (ea-dead fn (ea-intervals fn))
-                (when (= (size (at cfg 0)) (size (at cfg 1))) (ea-motion fn cfg))))
+                (when (= (size (at cfg 0)) (size (at cfg 1)))
+                  (ea-motion fn cfg)
+                  (ea-loop-spans mod fn cfg))))
             (let ((body (ea-diamond fn)))
               (when (or (ea-tiny body)
                         (and (ea-guarded-leaf body) (= (size (ea-end (at body 6))) 2)
@@ -6966,7 +8762,7 @@
             (let* ((f (ea-frame mod fn)) (o (ea-obj f)))
               (ea-function-label o (get f 8) fn)
               (move (at f 19) -1)
-              (ir-series-emit o plan)
+              (ir-series-emit o fn plan)
               (ea-unwind f))
             (let ((scan (if checked (ea-callback-scan-plan fn forms) (missing)))
                   (bit (if checked (ea-bits-plan fn) (missing)))
@@ -7032,6 +8828,8 @@
 (defun ea-object ((source str) (patch str) (checked bool) (metadata str)) node
   (ea-module (read-all source) patch checked metadata))
 (defun ea-module ((forms node) (patch str) (checked bool) (metadata str)) node
+  (ea-module-with forms patch checked metadata (missing)))
+(defun ea-module-with ((forms node) (patch str) (checked bool) (metadata str) (policy node)) node
   (let* ((mod (progn (unless (= metadata "") (ea-bind-arrays forms metadata)) (ea-prepare forms)))
          (runtime (node "")))
     (eu-notes forms (at mod 1))
@@ -7042,8 +8840,13 @@
             (require (not (found patched)) "ARM64: duplicate evaluator")
             (eu-closure-edge fn (read-all (read-file patch)))
             (set-tag! patched "yes"))))
-        (require (found patched) "ARM64: evaluator entry missing")))
-    (ea-emit mod forms runtime checked)
+        (require (found patched) "ARM64: evaluator entry missing")
+        (set-tag! mod "evaluator")))
+    (when (and checked (ag-active policy))
+      (require (= (size mod) 8) "E_TRANSLATION: ARM64 module context")
+      (push! mod (add (two "target" policy (node "")) (missing))))
+    (ea-emit mod forms runtime checked policy)
+    (when (> (size mod) 8) (ea-target-finish mod))
     (when (found runtime)
       (let ((helpers (read-all (li-module (eu-helper-text runtime) (node "")))) (rest (node "")))
         ; Keep all original successors, including relative-symbol
@@ -7057,7 +8860,7 @@
                        "ARM64: unexpected span ABI")
               (ea-span-leaf mod fn runtime))
             (push! rest fn))))
-        (ea-emit mod rest runtime false)))
+        (ea-emit mod rest runtime false (missing))))
     (at mod 0)))
 (defun ea-main () unit
   (require (and (>= (argc) 3) (<= (argc) 5)) "Expected --unit|--port|--asm INPUT OUTPUT [DISPATCH [ARRAYS]]")

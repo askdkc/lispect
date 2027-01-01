@@ -1,0 +1,17 @@
+// FILE EnumRead.swift
+public indirect enum Node {case value(Int);case child(Node)}
+public func value(_ node:Node)->Int{switch node{case .value(let n):return n;case .child: return -7}}
+public var saved:Node?
+public func escape(_ node:Node)->Int{saved=node;return value(node)}
+// FILE EnumUse.swift
+import EnumRead
+@inline(never) public func calc(_ n:Int,_ seed:Int)->Int{var total=0;for i in 0..<n{let node=Node.value(seed &+ i);total &+= value(node)};return total}
+@inline(never) public func escapeCheck(_ n:Int)->Int{escape(.value(n))}
+@inline(never) public func childCheck(_ n:Int)->Int{value(.child(.value(n)))}
+// FILE Driver.swift
+import EnumRead
+import EnumUse
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{for i in 0..<1000 {let n=i%97;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var expected=0;for j in 0..<n{expected &+= seed &+ j};precondition(calc(n,seed)==expected);precondition(escapeCheck(seed)==seed);if case .value(let v)?=saved{precondition(v==seed)}else{fatalError("missing escaped value")};saved=nil;precondition(childCheck(seed)==(-7))};print("1000 known/unknown/escaping indirect enum values match")}
+else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let v=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(v==n*7+n*(n-1)/2);print(v,elapsed)}

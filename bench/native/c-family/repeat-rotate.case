@@ -1,0 +1,30 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t rotstep(uint64_t x,uint64_t n){while(n--){x=(x<<1)|(x>>63);}return x;}
+uint64_t rotstep_ctl(uint64_t x,uint64_t n){while(n--){x=(x<<1)^(x>>62);}return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t rotstep(uint64_t,uint64_t),rotstep_ctl(uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t n){while(n--)x=(x<<1)|(x>>63);return x;}
+static uint64_t ctl(uint64_t x,uint64_t n){while(n--)x=(x<<1)^(x>>62);return x;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint64_t n[]={UINT64_MAX,UINT64_MAX-1,1ULL<<63,(1ULL<<63)+63};for(unsigned j=0;j<4;j++)for(unsigned k=0;k<64;k++)assert(rotstep(1ULL<<k,n[j])==ref(1ULL<<k,n[j]&63));puts("256 full-width count edges");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t n=i%257;assert(rotstep(s,n)==ref(s,n));assert(rotstep_ctl(s,n)==ctl(s,n));}for(unsigned i=0;i<64;i++)for(unsigned n=0;n<64;n++)assert(rotstep(1ULL<<i,n)==(1ULL<<((i+n)&63)));puts("65536 random, 4096 one-bit rotations, XOR control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=rotstep(s,256+(i&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

@@ -1,0 +1,34 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t root(uint64_t n){uint64_t k=0,odd=1;while(n>=odd){n-=odd;odd+=2;k++;}return k;}
+uint64_t root_ctl(uint64_t n){uint64_t k=0,odd=1;while(n>=odd){n-=odd;odd+=2;k++;}return k^n;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#ifdef __cplusplus
+extern "C" {
+#endif
+int marker(void){return 1;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t root(uint64_t),root_ctl(uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t n){uint64_t lo=0,hi=UINT64_C(1)<<32;while(hi-lo>1){uint64_t m=(hi+lo)/2;if(m*m<=n)lo=m;else hi=m;}return lo;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t n=s%1000000;uint64_t r=ref(n);assert(root(n)==r&&root_ctl(n)==(r^(n-r*r)));}for(uint64_t i=1;i<1024;i++){assert(root(i*i)==i);assert(root(i*i-1)==i-1);assert(root(i*i+1)==i);}puts("65536 bounded arbitrary and square edges");return 0;}if(argc==3){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(root(s)==ref(s));}assert(root(UINT64_MAX)==UINT32_MAX);puts("65536 full-width and max");return 0;}uint64_t n=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=root(1000000+(s%100000000));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

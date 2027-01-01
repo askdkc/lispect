@@ -1,0 +1,40 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" uint32_t satsum(const uint8_t (&p)[4096]){
+#else
+uint32_t satsum(const uint8_t p[static 4096]){
+#endif
+ uint32_t s=0;for(unsigned i=0;i<4096;i++){uint32_t t=s+p[i];s=t>65535u?65535u:t;}return s;
+}
+#ifdef __cplusplus
+extern "C" uint32_t satsum_ctl(const uint8_t (&p)[4096]){
+#else
+uint32_t satsum_ctl(const uint8_t p[static 4096]){
+#endif
+ uint32_t s=0;for(unsigned i=0;i<4096;i++){uint32_t t=s+p[i];s=t>65535u?65534u:t;}return s;
+}
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" uint32_t satsum(const uint8_t (&p)[4096]);
+extern "C" uint32_t satsum_ctl(const uint8_t (&p)[4096]);
+#define CALL(f,p) f(*(const uint8_t (*)[4096])(p))
+#else
+uint32_t satsum(const uint8_t p[static 4096]),satsum_ctl(const uint8_t p[static 4096]);
+#define CALL(f,p) f(p)
+#endif
+static uint32_t ref(const uint8_t *p,int ctl){uint32_t s=0;for(unsigned i=0;i<4096;i++){s+=p[i];if(s>65535)s=ctl?65534:65535;}return s;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;long ps=sysconf(_SC_PAGESIZE);assert(ps>=4096);uint8_t *base=(uint8_t*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(base!=MAP_FAILED);assert(!mprotect(base+ps,ps,PROT_NONE));uint8_t *p=base+ps-4096;
+if(argc==1){for(unsigned j=0;j<65536;j++){unsigned mask=(j&1)?15:255;for(unsigned i=0;i<4096;i++){s=s*6364136223846793005ULL+1;p[i]=(s>>32)&mask;}assert(CALL(satsum,p)==ref(p,0));assert(CALL(satsum_ctl,p)==ref(p,1));}memset(p,0,4096);assert(CALL(satsum,p)==0);memset(p,255,4096);assert(CALL(satsum,p)==65535);for(unsigned t=65534;t<=65536;t++){memset(p,0,4096);unsigned n=t/255;memset(p,255,n);p[n]=t%255;assert(CALL(satsum,p)==ref(p,0));}puts("65536 arrays, threshold 65534-65536, zero/allmax, guard page, reset control");return 0;}
+for(unsigned i=0;i<4096;i++)p[i]=(uint8_t)(i&15);uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){p[i&4095]^=1;z+=CALL(satsum,p);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

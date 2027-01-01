@@ -1,0 +1,37 @@
+// FILE Owner.swift
+public final class Box {
+ public let value:Int
+ public init(_ i:Int){value=i}
+ deinit { deaths += 1 }
+}
+public final class Holder {
+ public unowned let owner:Box
+ public init(_ x:Box){owner=x}
+ deinit { holderDeaths += 1 }
+}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var holderDeaths=0
+// FILE UseOwner.swift
+import Owner
+public func loop(_ x:Box,_ n:Int)->Int{let h=Holder(x);var s=0;for i in 0..<n{s &+= h.owner.value &+ i};return s}
+public func direct(_ x:Box)->Int{let h=Holder(x);return h.owner.value}
+public func unknown(_ h:Holder)->Int{h.owner.value}
+public func escape(_ x:Box)->Holder{Holder(x)}
+// FILE Driver.swift
+import Owner
+import UseOwner
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000{
+  let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var expected=0
+  for k in 0..<n{expected &+= x &+ k}
+  weak var w:Box?
+  do{let o=Box(x);w=o;precondition(loop(o,n)==expected && direct(o)==x);let h=escape(o);precondition(unknown(h)==x && w===o)}
+  precondition(w==nil && deaths==i+1 && holderDeaths==3*(i+1))
+ };print("1000 unowned fields, escape, weak/deinit and overflow pass")
+} else if arg=="dangling" {
+ var h:Holder?
+ do{let o=Box(3);h=escape(o);precondition(unknown(h!)==3)}
+ precondition(deaths==1);print(unknown(h!))
+} else {let n=Int(arg)!;let o=Box(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(o,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2 && holderDeaths==1);print(r,e)}

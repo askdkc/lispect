@@ -6,6 +6,8 @@
 #include "lispect.h"
 #undef main
 #include <mlx/mlx.h>
+#include <mlx/memory.h>
+#include "lispect-window.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <json-c/json.h>
 #include <turbojpeg.h>
@@ -436,6 +438,127 @@ static V sdpa(V q,V k,V v,V scale,std::optional<array> mask) {
 }
 static V p_mx_sdpa(V q,V k,V v,V scale) { return sdpa(q,k,v,scale,{}); }
 static V p_mx_masked_sdpa(V q,V k,V v,V scale,V mask) { return sdpa(q,k,v,scale,tensor(mask)); }
+static V p_mx_contiguous(V x) { return managed(mx::contiguous(tensor(x))); }
+// Construct a boolean mask only on explicit request. Existing SDPA
+// calls retain the provided mask, shape, scale and evaluation order.
+static array window_mask(V batch,V length,V width,V docs) {
+    size_t count=lispect_window::elements(batch.n,length.n,width.n);
+    if (p_length(docs).n!=batch.n*length.n) die("wrong document ID count");
+    const int b=integer(batch), n=integer(length);
+    vector<int64_t> ids(n);
+    vector<uint8_t> mask(count);
+    for (int k=0;k<b;++k) {
+        for (auto& id:ids) {
+            id=p_car(docs).n;
+            docs=p_cdr(docs);
+        }
+        lispect_window::fill(ids,width.n,mask.data()+size_t(k)*n*n);
+    }
+    return array(mask.begin(),{b,1,n,n},mx::bool_);
+}
+static V p_mx_window_mask(V batch,V length,V width,V docs) {
+    return managed(window_mask(batch,length,width,docs));
+}
+// Explicit float32 self-attention. Never substituted for the original
+// SDPA: row reduction order and intermediate precision are observable.
+// Packed rows contain a lower bound and an equality class, not a dense mask.
+static array window_metal(const array& q,const array& k,const array& v,const array& rows) {
+    static const auto kernel=mx::fast::metal_kernel(
+        "lispect_window32", {"query","keys","vals","rows"},
+        {"out"},R"(
+          uint lane=thread_position_in_grid.x;
+          uint i=thread_position_in_grid.y, plane=thread_position_in_grid.z;
+          uint N=rows[0], heads=rows[1], grouping=rows[2];
+          float scale=as_type<float>(rows[3]);
+          uint row=plane*N+i;
+          uint batchOffset=(plane/heads)*N, kvOffset=(plane/grouping)*N;
+          uint lo=rows[4+2*(batchOffset+i)], id=rows[5+2*(batchOffset+i)];
+          float qt[C], sum[C];
+          for (int c=0;c<C;c++) {
+              qt[c]=query[row*(32*C)+32*c+lane];
+              sum[c]=0.0f;
+          }
+          float high=-INFINITY, normal=0.0f;
+          for (uint j=lo;j<=i;++j) {
+              if (rows[5+2*(batchOffset+j)]!=id) continue;
+              uint col=kvOffset+j;
+              float dot=0.0f;
+              if (threads_per_simdgroup==32) {
+                  for (int c=0;c<C;c++)
+                      dot+=qt[c]*keys[col*(32*C)+32*c+lane];
+                  dot=simd_sum(dot);
+              } else {
+                  for (int c=0;c<32*C;c++)
+                      dot+=query[row*(32*C)+c]*keys[col*(32*C)+c];
+              }
+              float score=dot*scale;
+              float fresh=max(high,score);
+              // One rescaling factor is exp(0). Preserve inf-inf for
+              // a newly nonfinite maximum instead of turning it into 1.
+              float ratio=metal::precise::exp(-abs(score-high));
+              float old=score>high ? ratio : 1.0f;
+              float part=score>high ? (isfinite(score) ? 1.0f : score-fresh) : ratio;
+              for (int c=0;c<C;c++)
+                  sum[c]=sum[c]*old+part*vals[col*(32*C)+32*c+lane];
+              normal=normal*old+part;
+              high=fresh;
+          }
+          for (int c=0;c<C;c++)
+              out[row*(32*C)+c*32+lane]=sum[c]/normal;
+        )");
+    int b=q.shape(0), heads=q.shape(1), n=q.shape(2), d=q.shape(3);
+    return kernel({q,k,v,rows},
+                  {q.shape()},{mx::float32},{32,n,b*heads},{32,1,1},
+                  {{"C",d/32}},std::nullopt,false,mx::Device::gpu)[0];
+}
+static V p_mx_window_sdpa_f32(V query,V key,V value,V divisor,V width,V docs,V implementation) {
+    auto& q=tensor(query);
+    auto& k=tensor(key);
+    auto& v=tensor(value);
+    if (q.ndim()!=4 || k.ndim()!=4 || k.shape()!=v.shape() ||
+        q.dtype()!=mx::float32 || k.dtype()!=mx::float32 || v.dtype()!=mx::float32)
+        die("window attention requires rank-four f32 tensors");
+    const int b=q.shape(0), h=q.shape(1), n=q.shape(2), d=q.shape(3);
+    // All shader offsets are u32. All IDs have one entry per input
+    // position. There is always a visible key at j=i in each row.
+    size_t area=lispect_window::elements(b,n,width.n);
+    if (k.shape(0)!=b || k.shape(2)!=n || k.shape(3)!=d || h<=0 || k.shape(1)<=0 ||
+        h%k.shape(1) || (d!=32 && d!=64 && d!=128) || divisor.n!=d ||
+        size_t(h)>UINT32_MAX/size_t(b)/size_t(n)/size_t(d) ||
+        p_length(docs).n!=int64_t(b)*n)
+        die("incompatible self-attention domain");
+    const float scale=float(1.0/std::sqrt(divisor.n));
+    const string backend=str(implementation);
+    if (backend=="mlx") {
+        // Use explicit float32 products and reductions as the dense
+        // comparison. Cap the largest temporary before constructing it.
+        if (area>134217728u/size_t(h)/size_t(d)) die("dense attention temporary too large");
+        auto mask=window_mask(num(b),num(n),width,docs);
+        auto keys=h==k.shape(1) ? k : mx::repeat(k,h/k.shape(1),1);
+        auto vals=h==v.shape(1) ? v : mx::repeat(v,h/v.shape(1),1);
+        auto dots=mx::sum(mx::expand_dims(q,3)*mx::expand_dims(keys,2),-1);
+        auto weights=mx::softmax(mx::where(mask,dots*array(scale),array(-INFINITY)),-1,true);
+        // A masked key contributes nothing even if its value is nonfinite.
+        // Multiplying its original value by zero would let NaNs cross IDs.
+        auto visible=mx::where(mx::expand_dims(mask,4),mx::expand_dims(vals,2),array(0.f));
+        return managed(mx::sum(mx::expand_dims(weights,4)*visible,3));
+    }
+    if (backend!="metal") die("expected mlx or metal window attention");
+    // One upload for the shape, scale and packed axes. The validated
+    // q.size bound also bounds 4+2*b*n and the dispatch dimensions.
+    vector<uint32_t> rows(4+size_t(b)*n*2);
+    rows[0]=n; rows[1]=h; rows[2]=h/k.shape(1);
+    std::memcpy(&rows[3],&scale,sizeof(scale));
+    vector<int64_t> ids(n);
+    for (int batch=0;batch<b;++batch) {
+        for (auto& id:ids) {
+            id=p_car(docs).n;
+            docs=p_cdr(docs);
+        }
+        lispect_window::pack(ids,width.n,rows.data()+4+size_t(batch)*n*2);
+    }
+    return managed(window_metal(q,k,v,array(rows.begin(),{int(rows.size())},mx::uint32)));
+}
 static V p_mx_take(V a,V i,V d) {
     return managed(mx::take(tensor(a),tensor(i),axis(tensor(a),d)));
 }
@@ -478,6 +601,25 @@ static V p_mx_item(V x,V idx) {
     if (a.dtype()==mx::bool_) return num(a.data<bool>()[idx.n]);
     die("expected an integer tensor");
 }
+static V p_mx_float_bits(V x,V idx) {
+    auto& a=tensor(x);
+    if (size_t(idx.n)>=a.size() || !a.flags().row_contiguous) die("invalid flat tensor index");
+    if (!a.is_available()) a.eval();
+    if (a.dtype()==mx::float32) {
+        uint32_t bits;
+        std::memcpy(&bits,a.data<float>()+idx.n,sizeof(bits));
+        return num(bits);
+    }
+    if (a.dtype()==mx::float16) {
+        uint16_t bits;
+        std::memcpy(&bits,a.data<mx::float16_t>()+idx.n,sizeof(bits));
+        return num(bits);
+    }
+    die("expected a floating point tensor");
+}
+static V p_mx_active_bytes() { return num(mx::get_active_memory()); }
+static V p_mx_peak_bytes() { return num(mx::get_peak_memory()); }
+static V p_mx_reset_peak_mut() { mx::reset_peak_memory(); return num(0); }
 static V p_mx_buffer(V type,V length) {
     if (length.n<0 || length.n>268435456) die("invalid buffer size");
     Buffer b{str(type),{},{}};

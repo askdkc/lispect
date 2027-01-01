@@ -77,7 +77,8 @@
         (require (and (>= off 0) (= (logand off 7) 0) (<= (+ off n) bytes0))
                  "E_ALIAS: invalid SSA frame range")
         (fold (j start (+ start (shr n 3))) (unused 0)
-          (when (= j (size owners)) (put owners "-1"))
+          ; A Q-aligned slot can leave padding after an eight-byte home.
+          (while (>= j (size owners)) (put owners "-1"))
           (require (< (pos (at owners j)) i) "E_LIFETIME: overlapping live SSA values")
           (move (at owners j) end) 0) 0))
     (progn0)))
@@ -105,6 +106,79 @@
                    "E_TRANSLATION: changed block successor")
           (tick idx))) 0))
     (require (= (pos idx) (size jumps)) "E_TRANSLATION: extra block transfer")))
+; A phi reads each incoming value on its predecessor, after any
+; non-result-producing calls. Recheck the final x0..x7 assignments
+; from the actual statements, independently of the interval cursors.
+; A call result is defined after its own barrier. Stop at the defining
+; block argument as well, including on a self edge.
+(defun av-edge-defined ((b node) (id str)) bool
+  (let ((pos0 (iv-num (- (size b) 1))) (done (node "")))
+    (while (and (>= (pos pos0) 3) (not (found done)))
+      (let* ((line (at b (pos pos0))) (s (if (= (head line) "try") (at line 1) (share line)))
+             (bind (= (head s) "bind")))
+        (cond
+          ((and bind (= (get s 1) id)) (set-tag! done "defined"))
+          ((or bind (= (head s) "do"))
+           (let* ((x (at s (if bind 2 1))) (op (head x)))
+             (require (and (not (and (= op "binary") (= (get x 1) "frem")))
+                           (or (/= op "invoke") (begins (eu-callee x) "@llvm.lifetime.")
+                               (ea-scalar-bitop x) (ea-crc-byte x)))
+                      "E_LIFETIME: volatile edge crosses a call")))
+          (else (progn0))))
+      (mo-step pos0 -1))
+    (or (found done)
+        (fold (i 0 (size (at b 2))) (hit false) (or hit (= (get (at b 2) i) id))))))
+(defun av-edge-calls ((f node)) unit
+  (let* ((fn (at f 1)) (n (- (size fn) 5)))
+    (when (> n 1)
+      (let ((preds (ea-list n "")) (uses (node "")) (seen (ea-list n "-1")))
+        (fold (b 0 n) (k 0)
+          (av-edges (ea-end (ea-block fn b)) true (lambda ((edge node)) unit
+            (push! (at preds (eu-num (at edge 0))) (iv-num b))
+            (fold (i 1 (size edge)) (z 0)
+              (when (integer? (get edge i))
+                (let ((reg (ea-reg f (eu-num (at edge i)))))
+                  (when (and (>= reg 0) (< reg 8))
+                    (push! uses (one (get edge i) (iv-num b)))))) 0)
+            (progn0))) 0)
+        (each uses (lambda ((work node)) unit
+          (let ((cursor (iv-num 0)))
+            (while (< (pos cursor) (size work))
+              (let ((b (pos (at work (pos cursor)))))
+                (tick cursor)
+                (unless (= (get seen b) (tag work))
+                  (set-tag! (at seen b) (tag work))
+                  (unless (av-edge-defined (ea-block fn b) (tag work))
+                    (each (at preds b) (lambda ((p node)) unit (push! work p))))))))))))))
+; Validate the actual scheduled instruction operands *after* precoloring.
+; A precolored SSA operand is borrowed, even if its load is a no-op.
+; All intermediate writes must stay out of the caller's live registers,
+; including inputs first mentioned late in the schedule. x12 is reserved
+; for addressing frame slots. Verify last writers by DAG identity.
+(defun av-scalar-plan ((f node) (id i64) (x node)) unit
+  (let* ((inputs (at x 1)) (seq (at x 2)) (owners (ea-list 16 "")) (cursor (iv-num 0)))
+    (fold (i 0 (size seq)) (k 0)
+      (let* ((v (at seq i)) (r (ao-reg v)) (root (= (+ i 1) (size seq)))
+             (input (= (tag v) "ssa")) (scratch (and (>= r 8) (<= r 15) (/= r 12))))
+        (each (ao-args v) (lambda ((a node)) unit
+          (let ((src (ao-reg a)))
+            (when (= (tag a) "ssa")
+              (require (and (< (pos cursor) (size inputs)) (= (get inputs (pos cursor)) (get a 0)))
+                       "E_TRANSLATION: scalar plan input changed")
+              (tick cursor))
+            (require (or (and (>= src 0) (< src 16) (same-node? a (at owners src)))
+                         (and (= (tag a) "ssa") (= src (ea-reg f (eu-num (at a 0))))
+                              (or (and (>= src 0) (< src 8)) (and (>= src 20) (<= src 28)))))
+                     "E_LIFETIME: scalar operand overwritten"))))
+        (when (and input root)
+          (require (and (= (size seq) 1) (= (size inputs) 1) (= (get inputs 0) (get v 0)))
+                   "E_TRANSLATION: scalar plan result changed")
+          (tick cursor))
+        (if scratch (set-at! owners r (share v))
+          (require (and (or (and (>= r 0) (< r 8)) (and (>= r 20) (<= r 28)))
+                        (if input (= r (ea-reg f (eu-num (at v 0)))) (and root (= r (ea-reg f id)))))
+                   "E_LIFETIME: scalar plan overwrites an SSA register"))) 0)
+    (require (= (pos cursor) (size inputs)) "E_TRANSLATION: unused scalar plan inputs")))
 ; Build a reverse SSA dependency graph for pointer returns. Each
 ; reachable value is visited at most once, even through cyclic phis.
 ; Deliberately conservative at joins. Does not model memory or FFI.
@@ -210,14 +284,32 @@
     (require (= (pos pc) stop) "E_TRANSLATION: extra stack instructions")))
 (defun av-finish ((f node) (spans node) (low i64) (end0 i64)) unit
   (let* ((code (at (ea-obj f) 3)) (pc (iv-num (pos (at f 10)))) (floor0 (iv-num low)))
-    (av-expect code pc 2847898621) (av-expect code pc 2432697341) (av-expect code pc 2847888371)
+    (av-expect code pc 2847898621) (av-expect code pc 2432697341)
     (require (and (>= (pos (at f 19)) 0) (<= (pos (at f 19)) 4)) "E_TRANSLATION: saved pairs")
-    (fold (i 1 (+ 1 (pos (at f 19)))) (k 0)
-      (av-expect code pc (+ 2847888371 (* 2 i) (shl i 11))) 0)
+    (fold (i 0 (+ 1 (pos (at f 19)))) (k 0)
+      ; STP xEven,xOdd,[sp,#-16]! in compact-unwind pair order.
+      (av-expect code pc (+ 2847867872 (+ 20 (* 2 i)) (shl (+ 19 (* 2 i)) 10))) 0)
+    (require (and (>= (ea-d-pairs f) 0) (<= (ea-d-pairs f) 4)) "E_TRANSLATION: FP saved pairs")
+    (fold (i 0 (ea-d-pairs f)) (k 0)
+      (av-expect code pc (+ 1841234912 (+ 9 (* 2 i)) (shl (+ 8 (* 2 i)) 10))) 0)
     (let ((space (av-space code pc)) (needed (pos (at f 5))))
       (require (and (>= space needed) (< (- space needed) 16) (= (rem space 16) 0))
-               "E_TRANSLATION: frame size mismatch"))
-    (av-expect code pc 2432697331)
+               "E_TRANSLATION: frame size mismatch")
+      (av-expect code pc 2432697331)
+      ; Account for each store against the decoded SUB SP, including
+      ; padding, without touching the saved registers above the frame.
+      (when (and (ea-evaluator-frame f) (> space 0))
+        (av-expect code pc 1325458448)
+        (if (<= space 1024)
+          (progn
+            (fold (i 0 (shr space 5)) (k 0)
+              (av-expect code pc (+ 2902458368 (shl (* i 2) 15) (shl 16 10) (shl 19 5) 16)) 0)
+            (when (= (logand space 31) 16)
+              (av-expect code pc (+ 1031798784 (shl (/ (- space 16) 16) 10) (shl 19 5) 16))))
+          (progn
+            (av-expect code pc 2853372905)
+            (fold (i 0 (shr space 5)) (k 0) (av-expect code pc 2894151984) 0)
+            (when (= (logand space 31) 16) (av-expect code pc 1031799088))))))
     (require (= (pos pc) end0) "E_TRANSLATION: frame prologue")
     (each spans (lambda ((span node)) unit (av-allocation f code span floor0)))
     (av-branches f code)))
@@ -268,13 +360,15 @@
 ; back through all predecessors until its own definition. Existing
 ; same-block reuse was checked separately with inclusive intervals.
 (defun av-registers ((f node) (preds node) (added node) (pinned node)) unit
+  (av-check-paths f preds added pinned false))
+(defun av-check-paths ((f node) (preds node) (added node) (pinned node) (low bool)) unit
   (let* ((owners (ea-list (size (at f 2)) "")) (n (size preds))
          (used (ea-list n "0")) (exclusive (ea-list n "0")) (visited (ea-list n "-1")))
     (each pinned (lambda ((b node)) unit (move (at used (pos b)) -1) (move (at exclusive (pos b)) -1)))
     (each added (lambda ((id node)) unit (set-tag! (at owners (pos id)) "exclusive")))
     (fold (i 0 (size owners)) (k 0)
       (let ((reg (ea-reg f i)))
-        (when (>= reg 20)
+        (when (if low (and (>= reg 0) (< reg 8)) (>= reg 20))
           (let* ((ref (at (at (ea-at f i) 0) 2)) (start (get (at ref 0) 0))
                  (todo (one "" (node start))) (cursor (iv-num 0))
                  (new (found (at owners i))) (bit (shl 1 reg)))
@@ -285,6 +379,8 @@
                 (tick cursor)
                 (unless (= (pos (at visited b)) i)
                   (move (at visited b) i)
+                  (when (and low new)
+                    (require (= (logand bit (ea-low-clobbers (ea-block (at f 1) b))) 0) "E_LIFETIME: volatile path clobber"))
                   (require (= (logand (pos (at (if new used exclusive) b)) bit) 0)
                            "E_LIFETIME: overlapping register paths")
                   (move (at used b) (logior bit (pos (at used b))))
@@ -292,3 +388,119 @@
                   (unless (= (tag bb) start)
                     (each (at preds b) (lambda ((p node)) unit (push! todo p)))))))))) 0)
     (progn0)))
+
+; The two positive increments are each below 4096. The sum cannot
+; overflow even at 32 bits. Check the proposed step against both
+; original expressions before altering the latch or the block order.
+(defun av-latch-increment ((first node) (last node) (update node)) unit
+  (require (and (same-node? (at first 3) (at update 3))
+                (= (get update 1) "add") (= (eu-text (at update 2)) "")
+                (ir-immediate (at update 4))
+                (= (- (integer (eu-text (at update 4))) (integer (eu-text (at last 4))))
+                   (integer (eu-text (at first 4)))))
+           "E_TRANSLATION: changed loop increment"))
+; Decode the emitted TST. Its lane must have exactly one zero and span
+; the original W/X width. Recover both values which make Z true and
+; compare the unordered pair with the two source comparisons.
+(defun av-point-test ((code node) (start i64) (src i64) (a node) (b node) (base i64)) unit
+  (let* ((wide (= (get a 3) "i64")) (bits (if wide 64 32)) (pc (iv-num start))
+         (mask (ea-mask bits)) (p (logand mask (integer (eu-text (at a 5)))))
+         (q (logand mask (integer (eu-text (at b 5))))))
+    (unless (= base 0)
+      (av-expect code pc (+ (if wide 3506438144 1358954496) (shl base 10) (shl src 5) 9)))
+    (let* ((word (pos (at code (pos pc)))) (rotate (logand (shr word 16) 63)))
+      (require (< rotate bits) "E_TRANSLATION: invalid mask rotation")
+      (av-expect code pc (+ (if wide 4064280576 1912602624) (shl rotate 16)
+                            (shl (- bits 2) 10) (shl (if (= base 0) src 9) 5) 31))
+      (let ((other (logand mask (+ base (shl 1 (- (- bits 1) rotate))))))
+        (require (and (= (get a 3) (get b 3)) (= (get a 4) (get b 4))
+                      (or (and (= p base) (= q other)) (and (= q base) (= p other))))
+                 "E_TRANSLATION: changed equality set")))))
+(defun av-conditional-words ((code node) (at0 i64) (ty str) (op str) (a i64) (b i64) (dst i64)) unit
+  (let* ((pc (iv-num at0)) (instruction (cond ((= op "or") "orr") ((= op "xor") "eor") (else op))))
+    (require (and (/= a 11) (/= b 11) (or (= ty "i32") (= ty "i64"))) "E_TRANSLATION: conditional register")
+    (av-expect code pc (+ 2592079872 (shl 31 16) (shl b 5) 11))
+    (av-expect code pc (+ (va64-sf (if (= ty "i32") "w" "x") (va64-base instruction))
+                          (shl 11 16) (shl a 5) dst))))
+; CCMP must test the second equality exactly when the first failed.
+; NZCV=4 preserves Z on the short-circuit path. The edge checker
+; separately validates both branches at the shared continuation.
+(defun av-or-branch ((code node) (start i64) (src i64) (rhs i64) (test node) (x node)) unit
+  (let* ((pc (iv-num start)) (kind (if (= (get test 3) "i64") "x" "w"))
+         (mask (va64-logical kind (eu-text (at x 4)))))
+    (av-expect code pc (+ (va64-sf kind 2986344448) mask (shl src 5) 9))
+    (if (= rhs 10)
+      (av-expect code pc (+ 3531603968 (shl (integer (eu-text (at test 5))) 5) 10))
+      (require (= rhs 7) "E_TRANSLATION: invalid comparison literal register"))
+    (av-expect code pc (+ (va64-sf kind 4198498304) (shl rhs 16) (shl 1 12) (shl 9 5) 4))))
+; Only the call-free scalar subset may pin a literal. Recheck x7 against
+; every slot and the finished instruction stream, including scratch
+; writes and pair restores. Branch displacements are not registers.
+(defun av-compare-register ((f node) (start i64) (value i64)) unit
+  (let ((code (at (ea-obj f) 3)))
+    (require (fold (i 0 (size (at f 2))) (ok true) (and ok (/= (ea-reg f i) 7)))
+             "E_LIFETIME: occupied comparison register")
+    (av-expect code (iv-num start) (+ 3531603968 (shl value 5) 7))
+    (fold (i (+ start 1) (size code)) (k 0)
+      (let ((w (pos (at code i))))
+        (require (and (/= (shr w 26) 37) (/= (logand w 4294966303) 3594452992)
+                      (or (= (shr w 26) 5) (= (shr w 24) 84) (/= (logand w 31) 7))
+                      (not (and (= (logand w 977272832) 675282944) (= (logand (shr w 10) 31) 7))))
+                 "E_LIFETIME: comparison register clobber")) 0)
+    (progn0)))
+; Decode the additional taken backedge against the actual operands and
+; destination in the original header. Its false path still visits that
+; header, including the original exit and all subsequent checks.
+(defun av-latch-branch ((f node) (header i64) (start i64)) unit
+  (let* ((b (ea-active-block (ea-block (at f 1) header))) (test (at (at b 3) 2))
+         (end (ea-end b)) (code (at (ea-obj f) 3)) (pc (iv-num start))
+         (lhs (ea-reg f (pos (at test 4)))) (rhs (ea-reg f (pos (at test 5)))))
+    (require (and (= (size b) 5) (= (head end) "branch") (= (size (at end 2)) 1)
+                  (= (get end 1) (get (at b 3) 1)) (= (eu-text (at test 2)) "ult")
+                  (= (get (at b 2) 0) (get test 4))) "E_TRANSLATION: changed loop predicate")
+    (av-expect code pc (+ (if (= (get test 3) "i32") 1795162112 3942645760)
+                          (shl rhs 16) (shl lhs 5) 31))
+    (let* ((branch (av-word code pc)) (off (logand (shr branch 5) 524287))
+           (target (pos (at (at f 3) (pos (at (at end 2) 0))))))
+      (require (and (= (logand branch 4278190111) 1409286147) (>= off 262144)
+                    (= (+ (+ start 1) (- off 524288)) target))
+               "E_TRANSLATION: changed loop branch"))))
+; Verify saved vector assignments in SSA definition order, independently
+; of the allocator's choice of free registers. The high half of each
+; register is volatile. A fixed range or a call in the block is unsafe.
+(defun av-saved-vectors ((f node)) unit
+  (let* ((ends (ea-list 8 "-1")) (fun (at f 1)) (needed (iv-num 0))
+         (checked (ea-list (- (size fun) 5) "")))
+    (fold (id 0 (size (at f 2))) (k 0)
+      (let ((r (ea-q-reg f id)))
+        (when (and (>= r 8) (< r 16))
+          (let* ((slot (at (ea-at f id) 0)) (live (at slot 2)) (prior (at ends (- r 8)))
+                 (block (if (= (size fun) 6) 0 (pos (at (at live 0) 0)))))
+            (require (and (ea-q-eligible slot) (not (found (at live 0)))
+                          (< (pos prior) id) (>= (pos live) id)) "E_LIFETIME: overlapping saved vector")
+            (unless (found (at checked block))
+              (require (ea-q-block-ok (ea-active-block (ea-block fun block))) "E_LIFETIME: SIMD call barrier")
+              (set-tag! (at checked block) "ok"))
+            (move prior (pos live))
+            (move needed (dt-max (pos needed) (/ (- r 6) 2)))))) 0)
+    (require (= (pos needed) (ea-d-pairs f)) "E_TRANSLATION: missing vector saves")))
+; Reconstruct live paths of caller-saved vector assignments without
+; consulting the allocator's occupancy masks or its traversal order.
+(defun av-vector-paths ((f node) (preds node) (added node)) unit
+  (let* ((used (ea-list (size preds) "0")) (visited (ea-list (size preds) "-1")))
+    (each added (lambda ((v node)) unit
+      (let* ((id (pos v)) (slot (at (ea-at f id) 0)) (ref (at slot 2))
+             (q (ea-q-reg f id)) (bit (shl 1 q)) (start (get (at ref 0) 0))
+             (todo (one "" (node start))) (cursor (iv-num 0)))
+        (require (and (>= q 20) (< q 28) (ea-q-eligible slot)) "E_LIFETIME: vector register")
+        (each (at ref 1) (lambda ((use node)) unit (push! todo use)))
+        (while (< (pos cursor) (size todo))
+          (let* ((bb (at todo (pos cursor))) (b (pos bb)))
+            (tick cursor)
+            (unless (= (pos (at visited b)) id)
+              (move (at visited b) id)
+              (require (and (ea-q-block-ok (ea-block (at f 1) b))
+                            (= (logand bit (pos (at used b))) 0)) "E_LIFETIME: vector path clobber")
+              (move (at used b) (logior bit (pos (at used b))))
+              (unless (= (tag bb) start)
+                (each (at preds b) (lambda ((p node)) unit (push! todo p))))))))))))

@@ -1,0 +1,9 @@
+#!/usr/bin/env python3
+"""Explicit offline tuning of trusted, deterministic integer CLI programs."""
+import sys
+
+sys.dont_write_bytecode = True
+from lispect_optimizer.runner import main
+
+if __name__ == "__main__":
+    sys.exit(main())

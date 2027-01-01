@@ -1,0 +1,18 @@
+// FILE Index.swift
+public var effects=0
+public func element(_ a:[Int],_ i:Int)->Int{a[i]}
+public func effectElement(_ a:[Int],_ i:Int)->Int{effects += 1;return a[i]}
+// FILE UseIndex.swift
+import Index
+@inline(never) public func sum(_ a:[Int])->Int{var s=0;for i in 0..<a.count{s &+= element(a,i)};return s}
+@inline(never) public func checked(_ a:[Int],_ i:Int)->Int{element(a,i)}
+@inline(never) public func effectSum(_ a:[Int])->Int{var s=0;for i in 0..<a.count{s &+= effectElement(a,i)};return s}
+// FILE Driver.swift
+import Index
+import UseIndex
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{var calls=0;for i in 0..<1000{let n=i%101;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;let a=(0..<n).map{seed &+ $0};var expected=0;for x in a{expected &+= x};precondition(sum(a)==expected && effectSum(a)==expected);calls+=n;if n>0{precondition(checked(a,n-1)==a[n-1])}};precondition(effects==calls);print("1000 borrowed arrays, empty, wrap, effects pass")}
+else if arg=="negative"{print(checked([7],-1))}
+else if arg=="upper"{print(checked([7],1))}
+else{let n=Int(arg)!;let a=Array(0..<n);let t=DispatchTime.now().uptimeNanoseconds;let r=sum(a);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,elapsed)}

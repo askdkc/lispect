@@ -64,3 +64,68 @@ for bad in (ir.replace("attachedcall", "unknown"), ir.replace("release,", "acqui
     result = subprocess.run([unit, "--import-checked"], input=bad, text=True, capture_output=True)
     assert result.returncode and "unsupported" in result.stderr, result
 print("Objective-C and Swift AppKit, ARC, release stores, object output and failed rebuild passed")
+
+# Balanced Objective-C reference operations can cross a proved helper.
+# A precise release, observation or unrelated operand must keep the pair.
+def arc_probe(directory, middle="", target="%x", precise=False):
+    source = f"""declare ptr @llvm.objc.retain(ptr)
+declare void @llvm.objc.release(ptr)
+declare void @observe(ptr)
+define internal i64 @peek(ptr %object) {{
+entry:
+  %v = ptrtoint ptr %object to i64
+  ret i64 %v
+}}
+define ptr @test(ptr %x, ptr %y) {{
+entry:
+  %owned = call ptr @llvm.objc.retain(ptr %x)
+{middle}  call void @llvm.objc.release(ptr {target}){'' if precise else ', !clang.imprecise_release !0'}
+  ret ptr %owned
+}}
+!0 = !{{}}
+"""
+    data = subprocess.check_output([unit, "--import"], input=source.encode())
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        path = Path(tmp) / "call.o"
+        subprocess.run([unit, "--unit", "-", path], input=data, check=True)
+        return set(subprocess.check_output(["nm", "-u", path], text=True).split())
+
+
+with tempfile.TemporaryDirectory(prefix="Lispect ownership ") as tmp:
+    work = Path(tmp)
+    pair = {"_objc_retain", "_objc_release"}
+    assert not pair & arc_probe(tmp)
+    assert not pair & arc_probe(tmp, "  %n = call i64 @peek(ptr %x)\n", "%owned")
+    assert pair <= arc_probe(tmp, precise=True)
+    assert pair <= arc_probe(tmp, target="%y")
+    assert pair <= arc_probe(tmp, "  call void @observe(ptr %owned)\n")
+    assert pair <= arc_probe(tmp, "  %v = load volatile ptr, ptr %y, align 8\n")
+    slots = b"""declare ptr @llvm.objc.loadWeakRetained(ptr)
+define ptr @test() {
+entry:
+  %slot = alloca i32, align 4
+  %value = call ptr @llvm.objc.loadWeakRetained(ptr %slot)
+  ret ptr %value
+}
+"""
+    bad_slot = subprocess.run([unit, "--import-checked"], input=slots, capture_output=True)
+    assert bad_slot.returncode and b"outside allocation" in bad_slot.stderr
+
+    # Real independently compiled clients check +1 returns, weak zeroing,
+    # object identity and observable dealloc/deinit order.
+    fixtures = Path(__file__).resolve().parents[1] / "bench/native/ownership"
+    for ext, order in (("m", "21"), ("swift", "12")):
+        obj = work / ("producer-" + ext + ".o")
+        exe = work / "ownership"
+        subprocess.run([cli, "compile", fixtures / ("Objects." + ext), "--arm64", "-c", "-o", obj], check=True)
+        if ext == "m":
+            link = ["clang", "-fobjc-arc", "-O2", "-framework", "Foundation"]
+            assert b"_objc_loadWeakRetained" in subprocess.check_output(["nm", "-u", obj])
+        else:
+            link = ["swiftc", "-O", "-module-name", "Consumer"]
+            assert b"_swift_unknownObjectRetain" in subprocess.check_output(["nm", "-u", obj])
+        subprocess.run([*link, fixtures / ("Client." + ext), obj, "-o", exe], check=True)
+        values = subprocess.check_output([exe, "2049"], text=True).split()
+        assert values[:2] == [order, "3073"] and int(values[2]) > 0
+
+print("ARC barriers, weak slots, transferred results and destruction order passed")

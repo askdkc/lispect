@@ -38,6 +38,68 @@ with tempfile.TemporaryDirectory(prefix="Lispect frontend ") as temp:
     run(cli, "compile", example, "-o", exe, env=env)
     assert run(exe, "a", "b") == "argc=3 sum=3\n" and not marker.exists()
 
+    # No cumulative stack growth from fixed locals in repeatedly entered
+    # scopes. Use an address-taken array and a record after a function.
+    frame = work / "frame.c"
+    frame.write_text("""
+int read_slot(int *data, int slot) { return data[slot]; }
+struct Entry { int x; int y; };
+int main(void) {
+    int n = 0;
+    for (int i=0; i<1200000; ++i) {
+        int data[8];
+        struct Entry row;
+        row.x = i & 7;
+        row.y = i & 1;
+        int *ptr = &data[row.x];
+        *ptr = row.y;
+        if (i % 3 == 0) continue;
+        n += read_slot(data, row.x);
+    }
+    return n != 400000;
+}
+""")
+    compile_source(frame, "--emit-ir", dest=lir)
+    body = lir.read_text().split('(native ("@main"', 1)[1]
+    assert '(stack ' in body and '(stack ' not in body.split('(block "b1"', 1)[1]
+    compile_source(frame)
+    run(exe)
+
+    # Private callees may expose a field, update an independent field,
+    # or write through an alias. An open call always invalidates facts.
+    for suffix in ("c", "cpp"):
+        fields = work / f"fields.{suffix}"
+        fields.write_text("""
+struct Pair { long a; long b; };
+static long *project(struct Pair *p) { return &p->a; }
+static long *relay(struct Pair *p) { return project(p); }
+static void advance(struct Pair *p) { p->b+=3; }
+static void step(struct Pair *p) { advance(p); }
+static void change(long *v) { *v=31; }
+static void indirect(struct Pair *p) { change(relay(p)); }
+static void unknown(struct Pair *p, int n) { if(n) p->a=17; }
+void outside(struct Pair *p) { p->a=23; }
+int main(void) {
+    struct Pair p;
+    p.a=7; p.b=8;
+    step(&p);
+    long a=*relay(&p);
+    long b=p.b;
+    indirect(&p);
+    long c=p.a;
+    unknown(&p,1);
+    long d=p.a;
+    outside(&p);
+    return a!=7 || b!=11 || c!=31 || d!=17 || p.a!=23;
+}
+""")
+        compile_source(fields, "--emit-ir", dest=lir)
+        body = lir.read_text().split('(native ("@main"', 1)[1]
+        assert '(freeze "7")' in body and "relay" not in body
+        assert '(freeze "8")' not in body
+        compile_source(fields)
+        run(exe)
+
     headers = work / "headers"
     headers.mkdir()
     (headers / "pair.h").write_text("""

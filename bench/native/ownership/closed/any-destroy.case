@@ -1,0 +1,31 @@
+// FILE Erase.swift
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public final class Ref{public let value:Int;public init(_ i:Int){value=i};deinit{deaths &+= value}}
+public struct Large{
+ public let ref:Ref
+ public let a,b,c,d,e,f:Int
+ public init(_ x:Ref){ref=x;a=1;b=2;c=3;d=4;e=5;f=6}
+}
+public func discard(_ x:consuming Any){}
+public func effectDiscard(_ x:consuming Any){effects += 1}
+// FILE UseErase.swift
+import Erase
+public func loop(_ r:Ref,_ n:Int){for _ in 0..<n{discard(Large(r))}}
+public func fresh(_ n:Int){for i in 0..<n{discard(Large(Ref(i)))}}
+public func unknown(_ x:Any){discard(x)}
+public func effect(_ x:Ref){effectDiscard(Large(x))}
+// FILE Driver.swift
+import Erase
+import UseErase
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let old=deaths;weak var w:Ref?
+  do{let r=Ref(i);w=r;loop(r,n);effect(r);unknown(Large(r));precondition(w===r && deaths==old)}
+  precondition(w==nil && deaths==old+i)
+  let old2=deaths;fresh(n);precondition(deaths==old2+n*(n-1)/2)
+ };precondition(effects==1000);print("1000 existential destroy, borrowed and fresh deinit/weak/effect checks pass")
+}else if arg=="fresh"{let n=10000;fresh(n);precondition(deaths==n*(n-1)/2);print(deaths,0)}
+else{let n=Int(arg)!;let r=Ref(7);let t=DispatchTime.now().uptimeNanoseconds;loop(r,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(deaths==0 && r.value==7);print(n,e)}

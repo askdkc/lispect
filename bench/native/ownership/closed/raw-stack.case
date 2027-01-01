@@ -1,0 +1,20 @@
+// FILE RawCell.swift
+public func make(_ x:Int)->UnsafeMutablePointer<Int> {let p=UnsafeMutablePointer<Int>.allocate(capacity:1);p.initialize(to:x);return p}
+public func read(_ p:UnsafeMutablePointer<Int>)->Int {p.pointee}
+public func drop(_ p:UnsafeMutablePointer<Int>){p.deinitialize(count:1);p.deallocate()}
+public func change(_ p:UnsafeMutablePointer<Int>,_ x:Int){p.pointee=x}
+// FILE UseRawCell.swift
+import RawCell
+@inline(never) public func exact(_ x:Int)->Int {let p=make(x);let r=read(p);drop(p);return r}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {let p=make(i);z &+= read(p);drop(p)};return z}
+@inline(never) public func escaped(_ x:Int)->UnsafeMutablePointer<Int> {make(x)}
+@inline(never) public func changed(_ x:Int)->Int {let p=make(x);change(p,x &+ 1);let r=read(p);drop(p);return r}
+// FILE Driver.swift
+import RawCell
+import UseRawCell
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000{let x=i%3==0 ? Int.max : i-500;precondition(exact(x)==x && changed(x)==x &+ 1 && loop(i%10)==(i%10)*(i%10-1)/2);let p=escaped(x);precondition(read(p)==x);change(p,x &- 1);precondition(read(p)==x &- 1);drop(p)}
+ print("1000 raw pointer allocation, mutable/escaped lifetime and boundary checks")
+}else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

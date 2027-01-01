@@ -1,0 +1,18 @@
+// FILE ErrorBox.swift
+public enum Fault:Error { case code(Int) }
+public func fail(_ n:Int) throws(Fault) -> Int {throw Fault.code(n)}
+public func maybe(_ n:Int) throws(Fault)->Int {if n<0 {throw Fault.code(n)};return n &+ 1}
+// FILE UseErrorBox.swift
+import ErrorBox
+@inline(never) public func exact(_ n:Int)->Int {do {return try fail(n)}catch{switch error {case .code(let i):return i}}}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {do {z &+= try fail(i)}catch{switch error{case .code(let x):z &+= x}}};return z}
+@inline(never) public func unknown(_ n:Int)->Int {do {return try maybe(n)} catch{switch error{case .code(let x):return x}}}
+// FILE Driver.swift
+import ErrorBox
+import UseErrorBox
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000{let x=i-500;precondition(exact(x)==x && unknown(x)==(x<0 ? x : x+1) && loop(i%10)==(i%10)*(i%10-1)/2)}
+ print("1000 actual typed errors, positive/negative unknown branches")
+}else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

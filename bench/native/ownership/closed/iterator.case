@@ -1,0 +1,32 @@
+// FILE Iter.swift
+public struct Cursor:IteratorProtocol {
+ public var current:Int
+ public let end:Int
+ public init(_ n:Int){current=0;end=n}
+ public mutating func next()->Int?{if current>=end{return nil};let v=current;current &+= 1;return v}
+}
+public nonisolated(unsafe) var effects=0
+public struct EffectCursor:IteratorProtocol{
+ public var current:Int
+ public init(_ x:Int){current=x}
+ public mutating func next()->Int?{effects += 1;guard current>0 else{return nil};current-=1;return current}
+}
+public func next<T:IteratorProtocol>(_ t:inout T)->T.Element?{t.next()}
+// FILE UseIter.swift
+import Iter
+public func loop(_ n:Int)->Int{var c=Cursor(n);var s=0;while let v=next(&c){s &+= v};return s}
+public func direct(_ c:inout Cursor)->Int?{next(&c)}
+public func generic<T:IteratorProtocol>(_ c:inout T)->T.Element?{next(&c)}
+public func effect(_ c:inout EffectCursor)->Int?{next(&c)}
+// FILE Driver.swift
+import Iter
+import UseIter
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000 {let n=i%100;var c=Cursor(n);var e=EffectCursor(n);var r=0
+  for j in 0..<n{precondition(direct(&c)==j);r &+= j}
+  precondition(direct(&c)==nil && direct(&c)==nil && loop(n)==r)
+  let v=effect(&e);precondition(v==(n==0 ? nil:n-1))
+ };precondition(effects==1000);print("1000 associated-type iterator states, nil, other witness/effects pass")
+}else{let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

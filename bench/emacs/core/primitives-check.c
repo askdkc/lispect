@@ -673,6 +673,27 @@ struct PoolRegion *mem_find(void *p) {
     if (registry[i].start <= (V)p && (V)p < registry[i].end) return &registry[i];
   return &lp_mem_z;
 }
+/* A symbol occupies six words. Only the first has a relocation. */
+V dump_public[2];
+static V dumped[18];
+static unsigned probes;
+extern void lp_check_symbol(void *, V);
+int pdumper_find_object_type_impl(void *p) {
+  assert((V)p >= dump_public[0] && (V)p < dump_public[1]);
+  ++probes;
+  return p == &dumped[6] ? 0 : -1;
+}
+static void check_dump_fields(void) {
+  dump_public[0] = (V)dumped;
+  dump_public[1] = (V)(dumped + 18);
+  for (unsigned i = 0; i < 6; ++i) {
+    probes = 0;
+    lp_check_symbol(&dumped[6 + i], 8);
+    assert(probes > 0 && (i != 3 || probes == 1));
+    lp_check_symbol(&dumped[6 + i], 48 - i * 8);
+  }
+  dump_public[0] = dump_public[1] = 0;
+}
 void dp_pool_access(void *data, V bytes, V poison) {
   struct PoolRegion *r = mem_find(data);
   assert(r != &lp_mem_z && (V)data + bytes <= r->end && poison <= 1);
@@ -704,6 +725,21 @@ static void check_vector_storage(void) {
 extern V *allocate_pseudovector(int, int, int, int);
 extern V Fmake_vector(V, V), Fmake_record(V, V, V), Fvector(V, V *), Frecord(V, V *);
 static void check_vector_constructors(void) {
+  /* Untraced payloads can acquire a final header directly. Mix them with
+     cleared payloads, including at the small-object allocation limit. */
+  const int sizes[] = {1, 2, 7, 8, 9, 11, 16, 24, 65, 127, 128, 253, 254};
+  for (unsigned k = 0; k < sizeof sizes / sizeof *sizes; k++) {
+    int n = sizes[k];
+    for (int cleared = 0; cleared <= 1; ++cleared) {
+      V count = vector_cells, balance = consing_until_gc;
+      V *obj = allocate_pseudovector(n, 0, cleared, 14);
+      assert(obj[0] == (((V)1 << 62) | (14 << 24) | ((V)n << 12)));
+      if (cleared) assert(!obj[1]);
+      assert(vector_cells == count + n && consing_until_gc == balance - (n + 1) * 8);
+      struct PoolRegion *r = mem_find(obj);
+      assert(r != &lp_mem_z && (V)(obj + n + 1) <= r->end);
+    }
+  }
   V *v = allocate_pseudovector(4, 1, 2, 19);
   assert(v[0] == (((V)1 << 62) | (19 << 24) | (3 << 12) | 1));
   assert(!v[1] && !v[2]);
@@ -825,6 +861,7 @@ static void check_frames(void) {
   selected_frame = 0;
 }
 int main(void) {
+  check_dump_fields();
   cons_storage = aligned_alloc(32768, 8 * sizeof *cons_storage);
   assert(cons_storage);
   check_vector_storage();

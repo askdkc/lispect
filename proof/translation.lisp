@@ -161,6 +161,9 @@
     (mx-conv2d p_mx_conv2d node node node i64 i64)
     (mx-sdpa p_mx_sdpa node node node node i64)
     (mx-masked-sdpa p_mx_masked_sdpa node node node node i64 node)
+    (mx-window-mask p_mx_window_mask node i64 i64 i64 list)
+    (mx-window-sdpa-f32 p_mx_window_sdpa_f32 node node node node i64 i64 list str)
+    (mx-contiguous p_mx_contiguous node node)
     (mx-take p_mx_take node node node i64)
     (mx-argmax p_mx_argmax node node i64)
     (mx-is-zero p_mx_is_zero node node)
@@ -174,6 +177,10 @@
     (mx-submit p_mx_submit unit node)
     (mx-eval p_mx_eval unit node)
     (mx-item p_mx_item i64 node i64)
+    (mx-float-bits p_mx_float_bits i64 node i64)
+    (mx-active-bytes p_mx_active_bytes i64)
+    (mx-peak-bytes p_mx_peak_bytes i64)
+    (mx-reset-peak! p_mx_reset_peak_mut unit)
     (mx-buffer p_mx_buffer node str i64)
     (mx-store! p_mx_store_mut unit node i64 i64 i64)
     (mx-copy! p_mx_copy_mut unit node i64 node i64 i64)
@@ -351,6 +358,28 @@
         (derive k "unit" (surround "p_unborrow(" (tag v) ")"))
         (drop-range k base) (set-at! k 2 old)
         (pair (tag dst) (node (ty returned)))))))
+; Reconstruct the dead suffix independently, walking backwards until
+; the first occurrence. Never accept a release across an unseen macro,
+; a branch containing a use or a possibly repeating loop.
+(defun derive-scope ((k node) (x node) (tail node) (loan bool)) node
+  (let* ((bindings (at x 1))
+         (b (if loan (share bindings)
+              (if (= (size bindings) 1) (at bindings 0) (node ""))))
+         (end (node (decimal (size x)))))
+    (when (and (> (size x) 3) (= (size (at (book k) 4)) 0)
+               (= (tag bindings) "(") (= (tag b) "(") (= (size b) 2)
+               (or loan (let ((constructor (op-name (at b 1))))
+                          (or (= constructor "node") (= constructor "cons") (= constructor "list")))))
+      (while (and (> (number end) 2)
+                  (not (occurrence (at x (- (number end) 1)) (part b 0))))
+        (set-tag! end (decimal (- (number end) 1)))))
+    (if (and (> (number end) 2) (< (number end) (size x)))
+      (let* ((body (fold (i 0 (number end)) (dst (node "(")) (include-one dst (at x i))))
+             (lo (number k)))
+        (judge k body)
+        (drop-range k lo)
+        (derive-seq k x (number end) tail))
+      (if loan (derive-borrow k x) (derive-let k x tail)))))
 (defun derive-step ((k node) (x node) (start i64) (lo node) (idx node) (sum node)) node
   (let* ((body (at x start)) (acc (part (at x 2) 0)))
     (if (and (= (ty sum) "str") (= (size (at (book k) 4)) 0)
@@ -623,7 +652,7 @@
              (let* ((mac (find-last (at (book k) 4) op)))
              (cond ((> (size mac) 0) (judge-at k (instantiate k (at mac 0) x) tail))
                    ((= (size x) 0) (derive k "list" "num(0)"))
-                   ((or (= op "let*") (= op "let")) (derive-let k x tail))
+                   ((or (= op "let*") (= op "let")) (derive-scope k x tail false))
                    ((= op "function")
                     (let* ((b (find-signature (book k) (part x 1))) (sig (at b 1)))
                       (demand (= (op-name sig) "defun") "expected function")
@@ -652,7 +681,7 @@
                    ((= op "or") (derive-bool k x false tail))
                    ((= op "while") (derive-while k x))
                    ((= op "fold") (derive-fold k x))
-                   ((or (= op "with-borrow") (= op "with-borrow-mut")) (derive-borrow k x))
+                   ((or (= op "with-borrow") (= op "with-borrow-mut")) (derive-scope k x (node "") true))
                    ((= op "progn") (derive-seq k x 1 tail))
                    ((= op "lambda") (derive-lambda k x))
                    ((= op "funcall") (derive-apply k x))
@@ -745,8 +774,9 @@
     (write (tag th)) (write " theorems, ") (write (part index 6)) (write " workers, ")
     (write (part index 3)) (print " expressions and entry")))
 
-; Extract the actual parsed helper bodies. A domain row may insert only a
-; precondition and an output obligation. It cannot assume a result.
+; Extract the actual parsed helper bodies. A prove clause declares an
+; additional postcondition to verify. Only a strictly decreasing recursive
+; call can use it as an induction hypothesis.
 (defun serialize ((x node)) unit
   (cond ((= (tag x) "(")
          (write "(")
@@ -776,7 +806,11 @@
             (progn (write "(requires ") (serialize (at row 1)) (write ") "))
             (assert true))
           (if (and (= j 4) (= (size row) 3))
-            (progn (write "(emits ") (serialize (at row 2)) (write ") "))
+            (let ((extra (at row 2)))
+              (if (= (op-name extra) "prove")
+                (progn (demand (= (size extra) 2) "expected one proof obligation")
+                       (write "(ensures ") (serialize (at extra 1)) (write ") "))
+                (progn (write "(emits ") (serialize extra) (write ") "))))
             (assert true))
           (serialize (at d j)) (write " ") 0)
         (print ")") 0))

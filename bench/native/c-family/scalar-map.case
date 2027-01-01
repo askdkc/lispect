@@ -1,0 +1,44 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t transform(uint32_t x){return x*33u+7u;}
+static volatile uint32_t calls=0;
+uint32_t transform_effect(uint32_t x){calls++;return x*33u+7u;}
+uint32_t effect_counter(void){return calls;}
+uint32_t transform_shift(uint32_t x){return x<<x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t transform(uint32_t),transform_effect(uint32_t),transform_shift(uint32_t);
+uint64_t sum_transform(const uint32_t *p,size_t n){uint64_t s=0;for(size_t i=0;i<n;i++)s+=transform(p[i]);return s;}
+uint64_t sum_effect(const uint32_t *p,size_t n){uint64_t s=0;for(size_t i=0;i<n;i++)s+=transform_effect(p[i]);return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t sum_transform(const uint32_t*,size_t),sum_effect(const uint32_t*,size_t);
+uint32_t effect_counter(void);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,expected=0;long ps=sysconf(_SC_PAGESIZE);uint32_t *p=(uint32_t*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect((char*)p+ps,ps,PROT_NONE));size_t n=ps/4;for(size_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;p[i]=(uint32_t)s;expected+=(uint32_t)(p[i]*33u+7u);}if(argc==1){for(size_t k=0;k<=n;k++){uint64_t z=0;for(size_t i=n-k;i<n;i++)z+=(uint32_t)(p[i]*33u+7u);assert(sum_transform(p+n-k,k)==z);}assert(sum_transform(NULL,0)==0);uint32_t before=effect_counter();assert(sum_effect(p,n)==expected);assert(effect_counter()-before==n);puts("all guard-page suffixes, null zero, volatile side-effect counter");return 0;}uint64_t r=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<r;i++)z+=sum_transform(p,n);printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

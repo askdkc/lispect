@@ -1,0 +1,18 @@
+// FILE Text.swift
+public func count(_ s:String)->Int{s.utf8.count}
+public nonisolated(unsafe) var effects=0
+public func effectCount(_ s:String)->Int{effects += 1;return s.utf8.count}
+// FILE UseText.swift
+import Text
+public func loop(_ s:String,_ n:Int)->Int{var x=0;for i in 0..<n{x &+= count(s) &+ i};return x}
+public func direct(_ s:String)->Int{count(s)}
+public func effect(_ s:String)->Int{effectCount(s)}
+// FILE Driver.swift
+import Text
+import UseText
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{let s=["","abc","日本語","🌟","é",String(repeating:"abc日本🌟",count:i%30)][i%6];let n=i%100;let z=s.utf8.count;precondition(direct(s)==z && effect(s)==z && loop(s,n)==z*n+n*(n-1)/2)}
+ precondition(effects==1000);print("1000 empty/small/heap/Unicode UTF8 counts and effects pass")
+}else{let n=Int(arg)!;let s=String(repeating:"abc日本🌟",count:100);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(s,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==s.utf8.count*n+n*(n-1)/2);print(r,e)}

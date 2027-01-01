@@ -1,0 +1,34 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t prefix_total(const uint64_t*p,uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++)for(uint64_t j=0;j<=i;j++)s+=p[j];return s;}
+uint64_t prefix_ctl(const uint64_t*p,uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++)for(uint64_t j=0;j<=i;j++)s^=p[j];return s;}
+uint64_t prefix_volatile(const volatile uint64_t*p,uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++)for(uint64_t j=0;j<=i;j++)s+=p[j];return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t prefix_total(const uint64_t*,uint64_t),prefix_ctl(const uint64_t*,uint64_t),prefix_volatile(const volatile uint64_t*,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(const uint64_t*p,uint64_t n,int ctl){uint64_t s=0;for(uint64_t i=0;i<n;i++)for(uint64_t j=0;j<=i;j++){if(ctl)s^=p[j];else s+=p[j];}return s;}
+static uint64_t oracle(const uint64_t*p,uint64_t n){uint64_t s=0,t=0;for(uint64_t i=0;i<n;i++){t+=p[i];s+=t;}return s;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t roll(uint64_t*p){return *p=*p*6364136223846793005ULL+1;}
+int main(int argc,char**argv){uint64_t s=7,z=0; if(argc==2&&!strcmp(argv[1],"edge")){size_t pg=(size_t)sysconf(_SC_PAGESIZE);uint8_t*b=(uint8_t*)mmap(0,pg*3,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(b!=MAP_FAILED&&mprotect(b+pg,pg,PROT_READ|PROT_WRITE)==0);uint64_t*p=(uint64_t*)(b+pg);size_t n=pg/8;for(size_t i=0;i<n;i++)p[i]=roll(&s);for(size_t i=0;i<=n;i++){assert(prefix_total(p+n-i,i)==oracle(p+n-i,i));assert(prefix_total(p,i)==oracle(p,i));}assert(prefix_total(NULL,0)==0);for(size_t i=0;i<n;i++)p[i]=UINT64_MAX;for(size_t i=0;i<=n;i++)assert(prefix_total(p+n-i,i)==oracle(p+n-i,i));munmap(b,pg*3);puts("all guard-page suffixes and prefixes + max, null zero");return 0;}if(argc==1){uint64_t p[64];for(unsigned i=0;i<65536;i++){uint64_t n=(roll(&s)>>32)%65;for(unsigned j=0;j<n;j++)p[j]=roll(&s);assert(prefix_total(p,n)==ref(p,n,0));assert(prefix_ctl(p,n)==ref(p,n,1));assert(prefix_volatile(p,n)==ref(p,n,0));}puts("65536 random and XOR/volatile controls");return 0;}uint64_t n=strtoull(argv[1],0,10),p[8192];for(unsigned i=0;i<8192;i++)p[i]=roll(&s);uint64_t t=now();for(uint64_t i=0;i<n;i++){p[i&8191]^=roll(&s);z+=prefix_total(p,8192-(s&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

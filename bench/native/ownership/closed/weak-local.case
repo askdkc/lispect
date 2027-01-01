@@ -1,0 +1,16 @@
+// FILE WeakModel.swift
+public var destroyed=0
+public final class Box{public let n:Int;public init(_ n:Int){self.n=n};deinit{destroyed+=1}}
+public weak var saved:Box?
+// FILE UseWeak.swift
+import WeakModel
+@inline(never) public func calc(_ box:Box,_ n:Int)->Int{weak var w=box;var total=0;for i in 0..<n{if let b=w{total &+= b.n &+ i}};return total}
+@inline(never) public func mutable(_ box:Box,_ n:Int)->Int{weak var w:Box?=box;var total=0;for i in 0..<n{if i==n/2{w=nil};if let b=w{total &+= b.n}};return total}
+@inline(never) public func escaped(_ box:Box)->Int{saved=box;return saved?.n ?? -1}
+// FILE Driver.swift
+import WeakModel
+import UseWeak
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{for i in 0..<1000{let n=i%101;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;weak var w:Box?;do{let b=Box(seed);w=b;var expected=0;for j in 0..<n{expected &+= seed &+ j};var expectedMutable=0;for _ in 0..<(n/2){expectedMutable &+= seed};precondition(calc(b,n)==expected && mutable(b,n)==expectedMutable);precondition(escaped(b)==seed && saved===b && w===b)};precondition(w==nil && saved==nil && destroyed==i+1)};print("1000 local strong/weak mutable/escape/deinit checks pass")}
+else{let n=Int(a)!;let b=Box(7);let t=DispatchTime.now().uptimeNanoseconds;let r=calc(b,n);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*7+n*(n-1)/2);print(r,elapsed)}

@@ -26,6 +26,10 @@ def signed(n):
     return ((n + (1 << 63)) & mask) - (1 << 63)
 
 
+def sum_squares(t):
+    return t * (t - 1) * (2 * t - 1) // 6
+
+
 def check_bounds(root):
     # Use a separate driver so every index comes from the ABI. A read
     # with a mask of 15 needs a full 16 bytes, even through an extension.
@@ -280,10 +284,90 @@ int main(void) {
         run(exe)
 
 
+def check_loop_paths(root):
+    # A full incoming register bank, a seven-way parallel copy, and a
+    # backedge. The outgoing tuple rotates several still-live words.
+    program = """(native-module 1)
+(global "@data" mutable "[16 x i64]" "internal" "zeroinitializer" "align 8")
+(native ("@rotate" (abi "" "" "" "" "" "" "" "" "" "")) i64 8
+ ((i64 "%a") (i64 "%b") (i64 "%c") (i64 "%d") (i64 "%e") (i64 "%f") (i64 "%g") (i64 "%n")
+  (i64 "%left") (i64 "%right") (i64 "%x") (i64 "%y") (i64 "%z") (i64 "%u") (i64 "%v") (i64 "%w") (i64 "%t")
+  (i1 "%done") (i64 "%next") (i64 "%sum") (i64 "%p") (i64 "%q") (i64 "%r") (i64 "%s") (i64 "%vw") (i64 "%result"))
+ (block "entry" ()
+   (bind 8 (binary add "" 0 5))
+   (bind 9 (binary sub "" 1 6))
+   (jump (1 8 9 2 3 4 5 7)))
+ (block "test" (10 11 12 13 14 15 16)
+   (bind 17 (compare icmp "eq" i64 16 "0"))
+   (branch 17 (3) (2)))
+ (block "step" ()
+   (bind 18 (binary sub "" 16 "1"))
+   (bind 19 (binary add "" 10 11))
+   (jump (1 11 12 13 14 15 19 18)))
+ (block "exit" ()
+   (bind 20 (binary sub "" 10 11))
+   (bind 21 (binary mul "" 12 "3"))
+   (bind 22 (binary add "" 20 21))
+   (bind 23 (binary sub "" 22 13))
+   (bind 24 (binary sub "" 14 15))
+   (bind 25 (binary add "" 23 24))
+   (return 25)))
+(newline)
+(native ("@fill" (abi "" "" "" "" "")) i64 3
+ ((ptr "%row") (i64 "%limit") (i64 "%seed") (ptr "%field") (i64 "%i") (i64 "%sum")
+  (i1 "%again") (i64 "%v") (ptr "%dst") (i64 "%next") (i64 "%total"))
+ (block "entry" ()
+   (bind 3 (offset "" "i8" ptr 0 (i64 "8")))
+   (jump (1 "0" 2)))
+ (block "test" (4 5)
+   (bind 6 (compare icmp "ult" i64 4 1))
+   (branch 6 (2) (3)))
+ (block "body" ()
+   (bind 7 (read "" 3 8))
+   (bind 8 (offset "" "[16 x i64]" ptr "@data" (i64 "0") (i64 4)))
+   (write "" i64 7 8 8)
+   (bind 9 (binary add "" 4 "1"))
+   (bind 10 (binary add "" 5 7))
+   (write "" i64 10 3 8)
+   (jump (1 9 10)))
+ (block "exit" () (return 5)))
+(newline)
+"""
+    obj = root / "paths.o"
+    run(unit, "--unit", "-", obj, input=program, text=True)
+    code, _ = read_text(obj)
+    # The fixed span check must still trap, even when the call is inlined.
+    assert any(code[i:i + 3] == [0xFA4B2180, 0x54000042, 0xD42AA240]
+               for i in range(len(code) - 2))
+    caller = root / "paths.c"
+    caller.write_text("""
+typedef unsigned long u64;
+extern u64 rotate(u64,u64,u64,u64,u64,u64,u64,u64), fill(u64*,u64,u64);
+int main(int argc, char **argv) {
+  u64 row[] = {47, 5, 23};
+  if (argc > 1) return fill(row,17,8) == 1;
+  u64 x=14, y=-3, z=17, u=31, v=8, w=11;
+  for (u64 n=0;n<400;n++) {
+    if (rotate(3,2,17,31,8,11,5,n) != x-y+3*z-u+v-w) return 1;
+    u64 next=x+y;
+    x=y; y=z; z=u; u=v; v=w; w=next;
+  }
+  if (fill(row,0,7)!=7 || row[1]!=5) return 2;
+  if (fill(row,16,7)!=(12UL<<15) || row[1]!=(12UL<<15)) return 3;
+  return row[0]!=47 || row[2]!=23;
+}
+""")
+    exe = root / "paths"
+    run("clang", caller, obj, "-o", exe)
+    run(exe)
+    assert subprocess.run([exe, "overflow"], timeout=5).returncode == -signal.SIGTRAP
+
+
 with tempfile.TemporaryDirectory(prefix="shared arm64 ") as tmp:
     root = Path(tmp)
     check_bounds(root)
     check_call_facts(root)
+    check_loop_paths(root)
     check_sparse_switch(root)
     check_guarded_dispatch(root)
     check_tail_exit(root)
@@ -350,12 +434,21 @@ esac
     assert code == [int(word) for word in packet.split()[1:]]
     assert 2600861824 in code  # triangular number from ao-series
     objects.append(obj)
-    # A nonlinear step must remain a loop.
+    # A quadratic step uses the same forward differences in both emitters.
     nonlinear = series.replace("@series", "@squares").replace('mul "" 3 "3"', 'mul "" 3 3')
     square = root / "square.o"
     run(unit, "--unit", "-", square, input=nonlinear, text=True, env=no_tool)
-    assert 2600861824 not in read_text(square)[0]
+    code, _ = read_text(square)
+    packet = run(unit, "--arm64", input=nonlinear, text=True, env=no_tool)
+    assert code == [int(word) for word in packet.split()[1:]]
+    assert 2600995362 in code  # madd x2,x17,x8,x2 for the second difference
     objects.append(square)
+    # Products involving the carry must remain loops.
+    dependent = nonlinear.replace("@squares", "@dependent").replace('mul "" 3 3', 'mul "" 3 4')
+    loop = root / "dependent.o"
+    run(unit, "--unit", "-", loop, input=dependent, text=True, env=no_tool)
+    assert 2600995362 not in read_text(loop)[0]
+    objects.append(loop)
     cases = [(0, 0, 7), (13, 1, -1), (-2, 7, 3), (0, 1, 0), (-9, -1, 9),
              (-(2**63), 2**63 - 1, 13), (0, 2**63 - 1, 2**63 - 1)]
     checks = []
@@ -364,11 +457,14 @@ esac
         expected = seed + 3 * (n * (lo + hi - 1) // 2) + 11 * n
         args = ",".join(f"(long)0x{v & mask:x}UL" for v in (lo, hi, seed))
         checks.append(f"if ((unsigned long)series({args}) != 0x{expected & mask:x}UL) return {i+1};")
+        expected = seed + sum_squares(lo + n) - sum_squares(lo) + 11 * n
+        checks.append(f"if ((unsigned long)squares({args}) != 0x{expected & mask:x}UL) return {i+11};")
     main = root / "caller.c"
     main.write_text("\n".join(declarations) + """
-extern long series(long,long,long), squares(long,long,long);
+extern long series(long,long,long), squares(long,long,long), dependent(long,long,long);
 int main(void) {
   if (squares(0,4,7)!=65) return 91;
+  if (dependent(0,3,7)!=152) return 92;
 """ + "\n".join(results + checks) + "\nreturn 0; }\n")
     caller = root / "caller.o"
     run(cli, "compile", main, "-c", "-o", caller, env=env)

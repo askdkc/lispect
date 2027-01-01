@@ -1,0 +1,51 @@
+// FILE provider.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+#define R __restrict
+extern "C" {
+#else
+#define R restrict
+#endif
+void copy_bytes(unsigned char *R d,const unsigned char *R s,size_t n){for(size_t i=0;i<n;i++)d[i]=s[i];}
+void copy_overlap(unsigned char *d,const unsigned char *s,size_t n){for(size_t i=0;i<n;i++)d[i]=s[i];}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+#define R __restrict
+extern "C" {
+#else
+#define R restrict
+#endif
+void copy_bytes(unsigned char *R,const unsigned char *R,size_t);
+void copy_overlap(unsigned char*,const unsigned char*,size_t);
+void copy_blocks(unsigned char *R d,const unsigned char *R s,size_t n){for(size_t i=0;i<n;i++)copy_bytes(d+i*32,s+i*32,32);}
+void copy_control(unsigned char*d,const unsigned char*s,size_t n){copy_overlap(d,s,n);}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void copy_blocks(unsigned char*,const unsigned char*,size_t),copy_control(unsigned char*,const unsigned char*,size_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s0=7,z=0;long ps=sysconf(_SC_PAGESIZE);unsigned char *s=(unsigned char*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0),*d=(unsigned char*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(s!=MAP_FAILED&&d!=MAP_FAILED);assert(!mprotect(s+ps,ps,PROT_NONE)&&!mprotect(d+ps,ps,PROT_NONE));size_t n=ps/32;for(size_t i=0;i<(size_t)ps;i++){s0=s0*6364136223846793005ULL+1;s[i]=(unsigned char)(s0>>32);}
+if(argc==1){for(size_t k=0;k<=n;k++){memset(d,0xa5,ps);copy_blocks(d+ps-k*32,s+ps-k*32,k);assert(!memcmp(d+ps-k*32,s+ps-k*32,k*32));if(k<n)assert(d[ps-k*32-1]==0xa5);}copy_blocks(NULL,NULL,0);unsigned char a[64],expected[64];for(int i=0;i<64;i++)a[i]=expected[i]=(unsigned char)i;for(int i=0;i<32;i++)expected[i+1]=expected[i];copy_control(a+1,a,32);assert(!memcmp(a,expected,64));puts("all guard-page block suffixes, zero/null, overlap forward-copy control");return 0;}
+uint64_t r=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<r;i++){size_t j=(i*31)%(size_t)ps;s[j]^=(unsigned char)i;copy_blocks(d,s,n);z+=d[j]+d[(j+97)%(size_t)ps];}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

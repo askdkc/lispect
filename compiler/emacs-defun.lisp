@@ -857,7 +857,10 @@ EMACS_INT dp_win_error (EMACS_INT mode, Lisp_Object x)
     (dp_mk_attached i64 item) (dp_mk_position i64 item) (dp_mk_type i64 item)
     (dp_mk_set item item item) (dp_pv_allocate item i64 i64 i64) (dp_record_error never i64)
     (dp_cons_room i64) (dp_cons_run item item item i64)
-    (dp_pool_present i64 i64) (dp_pool_hint i64)
+    (dp_loop_op i64 item) (dp_loop_lexical i64 item)
+    (dp_loop_apply i64 item item i64 i64 i64 i64 i64)
+    (dp_loop_collect i64 item item i64 i64 i64 i64 item item)
+    (dp_pool_present i64 i64) (dp_pool_next i64 i64) (dp_pool_hint i64)
     (dp_bits_new item i64 i64 i64) (dp_bits_fill item item i64 item)
     (dp_bits_read i64 item i64 i64) (dp_bits_write item item i64 i64 i64)
     (dp_bits_combine i64 i64 i64 i64) (dp_bits_ones i64 i64) (dp_bits_run i64 i64 i64 i64)
@@ -4218,6 +4221,10 @@ copy:")
         (require (and (= (get d 3) "i64") (= (iv-text (at d 2)) "((s item) (index i64))"))
                  "DEFUN: invalid string index ABI"))
       (dp-case-allocation (at d 4) false)
+      (when (= (get d 1) "lp_dp_loop_try")
+        (require (and (= (get d 3) "i64")
+                      (= (iv-text (at d 2)) "((test item) (body item) (env item))"))
+                 "DEFUN: invalid lexical loop ABI"))
       (when (= (get d 1) "lp_dp_cs_next")
         (require (and (= (get d 3) "i64")
                       (= (iv-text (at d 2)) "((table item) (range item) (pos i64) (id i64) (lo i64) (hi i64))"))
@@ -4387,6 +4394,15 @@ copy:")
       (ml-tail-count (at d 4) (get d 1) true) (progn0)))
     (each (nm-check-module src "defun") (lambda ((d node)) unit
       (ml-function d)
+      (when (= (get d 1) "lp_dp_loop_try")
+        (print "declare i64 @dp_loop_op(i64)
+declare i64 @dp_loop_lexical(i64)
+declare i64 @dp_loop_apply(i64, i64, i64, i64, i64, i64, i64)
+declare i64 @dp_loop_collect(i64, i64, i64, i64, i64, i64, i64, i64)
+define i64 @lp_try_loop(i64 %test, i64 %body, i64 %env) {
+%n = call i64 @ml_lp_dp_loop_try(i64 %test, i64 %body, i64 %env)
+ret i64 %n
+}"))
       (when (or (= (get d 1) "lp_dp_string_char_to_byte") (= (get d 1) "lp_dp_string_byte_to_char"))
         (let ((name (get d 1)))
           (print (cat4 "define i64 @" (slice name 6 (bytes name))
@@ -4582,17 +4598,22 @@ ret void
 }"))
       ; Fuse the ASCII, no-range arm of lp_dp_ct_find at the ABI boundary.
       ; Check the root once. Inline dp_base and the leaf shape/origin checks,
-      ; and defer inheritance, invalid leaves and non-ASCII to the full walk.
+      ; and follow a bounded chain of missing ASCII entries. Restart the
+      ; full walk at the original root on invalid data, cycles or long chains.
       (when (= (get d 1) "lp_dp_char_table_ref")
-        (print "define i64 @char_table_ref(i64 %table, i32 %c) {
+        (print "define i64 @char_table_ref(i64 %start, i32 %c) {
+startLookup:
 %index = sext i32 %c to i64
 %ascii = icmp ult i64 %index, 128
+br i1 %ascii, label %probe, label %slow
+probe:
+%table = phi i64 [ %start, %startLookup ], [ %parent, %next ]
+%left = phi i64 [ 8, %startLookup ], [ %budget, %next ]
 %tabletag = and i64 %table, 7
 %istable = icmp eq i64 %tabletag, 5
 %present = icmp ugt i64 %table, 7
 %tagged = and i1 %istable, %present
-%canread = and i1 %ascii, %tagged
-br i1 %canread, label %root, label %slow
+br i1 %tagged, label %root, label %slow
 root:
 %address = sub i64 %table, 5
 %base = inttoptr i64 %address to ptr
@@ -4663,11 +4684,15 @@ default:
 %inherit = icmp ne i64 %parent, 0
 %unset = icmp eq i64 %def, 0
 %walk = and i1 %unset, %inherit
-br i1 %walk, label %slow, label %resolved
+br i1 %walk, label %next, label %resolved
+next:
+%budget = sub i64 %left, 1
+%more = icmp ne i64 %budget, 0
+br i1 %more, label %probe, label %slow
 resolved:
 ret i64 %def
 slow:
-%fallback = call i64 @ml_lp_dp_char_table_ref(i64 %table, i64 %index)
+%fallback = call i64 @ml_lp_dp_char_table_ref(i64 %start, i64 %index)
 ret i64 %fallback
 }"))
       (when (= (get d 1) "lp_dp_uniprop_table_uncompress")

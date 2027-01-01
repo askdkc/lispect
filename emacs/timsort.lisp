@@ -175,8 +175,7 @@
     0))
 
 (defun lp_ts_general ((s sort-state) (reverse i64)) i64
-  (let* ((n (ts_size s)) (pred (ts_pred s)) (key (ts_keyfn s)))
-    (when (/= pred 0) (ts_set_pred s (lp_ts_resolve s pred)))
+  (let* ((n (ts_size s)) (key (ts_keyfn s)))
     (let* ((fn (if (= key 0) key (lp_ts_resolve s key))))
       (fold (i 0 n) (unused 0)
         (let* ((j (if (= reverse 0) i (- (- n 1) i))))
@@ -187,7 +186,7 @@
     (when (/= reverse 0) (ts_reverse s 0 n))
     (lp_ts_commit s n)))
 
-; No callbacks can occur on the default-order immediate integer path.
+; No callbacks can occur on the immediate integer path.
 ; Equal fixnums are identical. Check every element before the first write.
 ; 0: scan position, 1/2: low/high, 3/4: monotonicity, 5: previous.
 (defun lp_ts_scan ((s sort-state) (n i64)) i64
@@ -244,8 +243,15 @@
     0))
 
 (defun lp_ts_main ((s sort-state) (reverse i64)) i64
-  (let* ((n (ts_size s)))
-    (if (and (>= n 256) (= (ts_pred s) 0) (= (ts_keyfn s) 0)
-             (= (lp_ts_scan s n) n))
-      (lp_ts_numbers s n reverse)
+  (let* ((n (ts_size s)) (pred (ts_pred s))
+         (fn (if (= pred 0) pred (lp_ts_resolve s pred)))
+         (order (if (= fn 0) 1 (ts_numeric_order fn))))
+    (ts_set_pred s fn)
+    (if (and (>= n 256) (/= order 0) (= (ts_keyfn s) 0))
+      (let* ((direction (if (< order 0) (- 1 reverse) reverse))
+             (dense (ts_dense s n direction)))
+        (if (= dense 1) 0
+          (if (and (= dense 0) (= (lp_ts_scan s n) n))
+            (lp_ts_numbers s n direction)
+            (lp_ts_general s reverse))))
       (lp_ts_general s reverse))))

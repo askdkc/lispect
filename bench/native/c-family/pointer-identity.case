@@ -1,0 +1,42 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t *same_pointer(uint32_t *p){return p;}
+uint32_t *next_pointer(uint32_t *p){return p+1;}
+uint32_t *effect_pointer(uint32_t *p){*p+=1;return p;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t *same_pointer(uint32_t *),*next_pointer(uint32_t *),*effect_pointer(uint32_t *);
+uint64_t fold_pointer(uint32_t *p,size_t n){uint64_t z=0;for(size_t i=0;i<n;i++)z+=*same_pointer(p+i);return z;}
+uint64_t fold_next(uint32_t *p,size_t n){uint64_t z=0;for(size_t i=0;i<n;i++)z+=*next_pointer(p+i);return z;}
+uint64_t fold_effect(uint32_t *p,size_t n){uint64_t z=0;for(size_t i=0;i<n;i++)z+=*effect_pointer(p+i);return z;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t fold_pointer(uint32_t*,size_t),fold_next(uint32_t*,size_t),fold_effect(uint32_t*,size_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,expected=0;long ps=sysconf(_SC_PAGESIZE);uint32_t *p=(uint32_t*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect((char*)p+ps,ps,PROT_NONE));size_t n=ps/4;for(size_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;p[i]=(uint32_t)s;expected+=p[i];}if(argc==1){for(size_t k=0;k<=n;k++){uint64_t z=0;for(size_t i=n-k;i<n;i++)z+=p[i];assert(fold_pointer(p+n-k,k)==z);}assert(fold_pointer(NULL,0)==0);assert(fold_next(p,n-1)==expected-p[0]);uint64_t old=expected;for(size_t i=0;i<n;i++)old+=(p[i]==UINT32_MAX)?-(uint64_t)UINT32_MAX:1;assert(fold_effect(p,n)==old);puts("all guard-page suffixes, null zero, offset and memory-effect control");return 0;}uint64_t r=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<r;i++)z+=fold_pointer(p,n);printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

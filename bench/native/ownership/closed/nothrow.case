@@ -1,0 +1,28 @@
+// FILE Throws.swift
+public enum Failure: Error { case bad }
+public nonisolated(unsafe) var effects=0
+public func succeeds(_ x:Int)throws -> Int { x &+ 3 }
+public func actualThrow(_ x:Int)throws -> Int {if x<0 {throw Failure.bad};return x &+ 3}
+public func effectSuccess(_ x:Int)throws ->Int {effects += 1;return x &+ 3}
+// FILE UseThrows.swift
+import Throws
+public func sum(_ n:Int)->Int {var s=0;for i in 0..<n {do {s &+= try succeeds(i)} catch {s &-= 1}};return s}
+public func direct(_ x:Int)throws->Int {try succeeds(x)}
+public func checked(_ x:Int)->Int {do{return try actualThrow(x)}catch{return -7}}
+public func effect(_ x:Int)throws->Int {try effectSuccess(x)}
+// FILE Driver.swift
+import Throws
+import UseThrows
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000 {
+  let x=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i
+  precondition(try! direct(x)==x &+ 3)
+  precondition(try! effect(x)==x &+ 3)
+  precondition(checked(-i-1) == -7 && checked(i)==i+3)
+  let n=i%100;precondition(sum(n)==n*(n-1)/2+3*n)
+ }
+ precondition(effects==1000)
+ print("1000 success/error/overflow/effects checks pass")
+} else {let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=sum(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2+3*n);print(r,e)}

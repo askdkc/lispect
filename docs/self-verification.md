@@ -55,6 +55,13 @@ The relation checks all branches syntactically, including errors and calls that 
 
 ## Source-level theorems
 
+The scanner has a decreasing byte count. Its proof projection also
+requires a return position within the input and a valid stopping byte.
+The verifier proves this postcondition on the extracted body, including
+the base case. The separate `scanner-bounds` theorem uses the compiler's
+actual delimiter predicate. This proof-only contract preserves tail
+recursion in the executable scanner.
+
 The [laws](../proof/laws.lisp) check graph record layout, fresh-slot allocation, assignment text and frame advance, lexical extension, octal byte encoding, SMT syntax, exclusion of selected unsafe parallel operations, signed operator selection and scanner termination with a valid stopping position. The scanner theorem checks the actual annotated `while` loop. The verifier also checks partial operations when expanding the selected functions and proves the exact output of `write-code`.
 
 These are conditional results. Each domain is visible in the generated proof unit. The proof does not show that every caller in the full compiler establishes every domain. In particular, ordinary `verify compiler/lispect.lisp` still finds a reachable explicit error in `fail`. This helper deliberately rejects invalid input. There is no special-case success path for the compiler source.

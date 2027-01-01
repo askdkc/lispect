@@ -1,0 +1,36 @@
+// FILE provider.m
+#include <stdint.h>
+typedef uint64_t (^Op)(uint64_t);
+__attribute__((noinline)) uint64_t invoke(Op op,uint64_t x){return op(x);}
+Op kept;
+__attribute__((noinline)) uint64_t escapeOp(Op op,uint64_t x){kept=op;return op(x);}
+// FILE consumer.m
+#include <stdint.h>
+typedef uint64_t (^Op)(uint64_t);
+extern uint64_t invoke(Op,uint64_t),escapeOp(Op,uint64_t);
+__attribute__((noinline)) uint64_t calc(uint64_t n,uint64_t seed){uint64_t sum=0;for(uint64_t i=0;i<n;i++){Op f=^uint64_t(uint64_t x){return x+seed;};sum+=invoke(f,i);}return sum;}
+__attribute__((noinline)) uint64_t escape(uint64_t seed){Op f=^uint64_t(uint64_t x){return x+seed;};return escapeOp(f,7);}
+volatile uint64_t effects;
+__attribute__((noinline)) uint64_t effectCalc(uint64_t n,uint64_t seed){uint64_t sum=0;for(uint64_t i=0;i<n;i++){Op f=^uint64_t(uint64_t x){++effects;return x+seed;};sum+=invoke(f,i);}return sum;}
+@protocol Valued -(uint64_t)value; @end
+__attribute__((noinline)) uint64_t invokeObject(id<Valued> o){Op f=^uint64_t(uint64_t x){return x+[o value];};return invoke(f,7);}
+__attribute__((noinline)) uint64_t escapeObject(id<Valued> o){Op f=^uint64_t(uint64_t x){return x+[o value];};return escapeOp(f,7);}
+// FILE Driver.m
+#import "Test.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+typedef uint64_t (^Op)(uint64_t);
+extern uint64_t calc(uint64_t,uint64_t),effectCalc(uint64_t,uint64_t),escape(uint64_t),invokeObject(id),escapeObject(id);extern Op kept;extern volatile uint64_t effects;
+static unsigned destroyed;
+@interface Box:Test { @public uint64_t n; } -(uint64_t)value; @end
+@implementation Box
+-(uint64_t)value{return n;}
+-(void)dealloc{++destroyed;}
+@end
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
+int main(int argc,char **argv){@autoreleasepool{
+ if(argc==1){uint64_t expectedEffects=0;for(unsigned i=0;i<1000;i++){uint64_t n=i%97,seed=UINT64_MAX-i,total=0;for(uint64_t j=0;j<n;j++)total+=seed+j; if(calc(n,seed)!=total||effectCalc(n,seed)!=total)return 1; expectedEffects+=n; if(escape(seed)!=seed+7||kept(10)!=seed+10)return 2;kept=0;__weak Box *w;@autoreleasepool{Box*b=[Box new];b->n=seed;w=b;if(invokeObject(b)!=seed+7||escapeObject(b)!=seed+7)return 3;}if(!w||kept(12)!=seed+12)return 4;kept=0;if(w||destroyed!=i+1)return 5;}if(effects!=expectedEffects)return 6;puts("1000 scalar/escaping/effectful/object captures weak/dealloc checks match");return 0;}
+ uint64_t n=strtoull(argv[1],0,10);uint64_t t=now();uint64_t a=calc(n,7);uint64_t z=now();if(a!=7*n+n*(n-1)/2)return 7;printf("%llu %llu\n",(unsigned long long)a,(unsigned long long)(z-t));return 0;
+}}

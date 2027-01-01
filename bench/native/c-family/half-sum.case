@@ -1,0 +1,28 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t halfsum(uint64_t x){uint64_t z=0;while(x){z+=x;x>>=1;}return z;}
+uint64_t halfsum_ctl(uint64_t x){uint64_t z=0;while(x){z+=x;x>>=2;}return z;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t halfsum(uint64_t),halfsum_ctl(uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,unsigned k){uint64_t z=0;while(x){z+=x;x>>=k;}return z;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(halfsum(s)==ref(s,1));assert(halfsum_ctl(s)==ref(s,2));}for(unsigned i=0;i<64;i++){uint64_t x=1ULL<<i;assert(halfsum(x)==ref(x,1));assert(halfsum(x-1)==ref(x-1,1));}assert(halfsum(0)==0);assert(halfsum(UINT64_MAX)==UINT64_MAX-65);puts("65536 random, 64 basis and predecessor, zero/MAX and /4 control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=halfsum(s);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

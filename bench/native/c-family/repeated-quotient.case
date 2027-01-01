@@ -1,0 +1,31 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t divsteps(uint64_t x,uint64_t d,uint64_t n){if(!d)return x;while(n--){x/=d;}return x;}
+uint64_t divsteps_ctl(uint64_t x,uint64_t d,uint64_t n){if(!d)return x;while(n--){x=x/d+1;}return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t divsteps(uint64_t,uint64_t,uint64_t),divsteps_ctl(uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t d,uint64_t n){if(!d)return x;while(n--)x/=d;return x;}
+static uint64_t ctl(uint64_t x,uint64_t d,uint64_t n){if(!d)return x;while(n--)x=x/d+1;return x;}
+static uint64_t oracle(uint64_t x,uint64_t d,uint64_t n){if(d<=1||!n)return x;while(n--&&x)x/=d;return x;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint64_t a[]={0,1,2,3,63,64,65,UINT64_MAX-1,UINT64_MAX,1ULL<<63};for(unsigned i=0;i<10;i++)for(unsigned j=0;j<10;j++)for(unsigned k=0;k<10;k++)assert(divsteps(a[i],a[j],a[k])==oracle(a[i],a[j],a[k]));for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(divsteps(s,i%127,UINT64_MAX-i)==oracle(s,i%127,UINT64_MAX-i));}puts("65536 full-width count and 1000 edge triples");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t d=i%127,n=i%129;assert(divsteps(s,d,n)==ref(s,d,n));assert(divsteps_ctl(s,d,n)==ctl(s,d,n));}puts("65536 random and step+1 control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=divsteps(s,i%32,256+(i&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

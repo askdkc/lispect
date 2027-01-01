@@ -1,0 +1,500 @@
+{
+  "pure-call": {
+    "id": 1,
+    "evidence": 1,
+    "proof": "invariant-call-sum",
+    "argument": 65536,
+    "options": [],
+    "batch": "run(x, n)"
+  },
+  "quotients": {
+    "id": 2,
+    "evidence": 3,
+    "proof": "quotient-sum",
+    "argument": 65536,
+    "options": [],
+    "batch": "quotient_sum(n, 1 + ((x >> 13) & 127))"
+  },
+  "power": {
+    "id": 3,
+    "evidence": 4,
+    "proof": "product-power",
+    "argument": 65536,
+    "options": [],
+    "batch": "power(n, x | 1)"
+  },
+  "low-bits": {
+    "id": 4,
+    "evidence": 5,
+    "proof": "low-bit-count",
+    "argument": 400000,
+    "options": [],
+    "additional": [
+      "shift-count"
+    ]
+  },
+  "factorial": {
+    "id": 5,
+    "evidence": 7,
+    "proof": "factorial-tail",
+    "argument": 65536,
+    "options": [],
+    "batch": "factorial((j & 7) ? n : (x & 63))"
+  },
+  "gcd": {
+    "id": 6,
+    "evidence": 6,
+    "proof": "binary-gcd",
+    "argument": 100000,
+    "options": []
+  },
+  "bit-reversal": {
+    "id": 7,
+    "evidence": 8,
+    "proof": "reverse-bits",
+    "argument": 400000,
+    "options": []
+  },
+  "terminator": {
+    "id": 8,
+    "evidence": 9,
+    "proof": "arm64-terminator",
+    "argument": 25000,
+    "options": [
+      "--hosted-libcalls"
+    ]
+  },
+  "membership": {
+    "id": 9,
+    "evidence": 12,
+    "proof": "hosted-memchr",
+    "argument": 24000,
+    "options": [
+      "--hosted-libcalls"
+    ]
+  },
+  "equality": {
+    "id": 10,
+    "evidence": 13,
+    "proof": "hosted-memcmp",
+    "argument": 24000,
+    "options": [
+      "--hosted-libcalls"
+    ]
+  },
+  "digits": {
+    "id": 11,
+    "evidence": 14,
+    "proof": "radix-digits",
+    "argument": 500000,
+    "options": []
+  },
+  "virtual": {
+    "id": 12,
+    "evidence": 15,
+    "proof": "closed-virtual-series",
+    "argument": 65536,
+    "options": [
+      "--no-rtti"
+    ],
+    "batch": "loop(n)",
+    "cpp_only": true
+  },
+  "crc": {
+    "id": 13,
+    "evidence": 16,
+    "proof": "crc32-byte",
+    "argument": 1000000,
+    "options": [
+      "--crc-instructions"
+    ],
+    "additional": [
+      "crc32-stream"
+    ]
+  },
+  "reader": {
+    "id": 14,
+    "evidence": 18,
+    "proof": "invariant-load",
+    "argument": 1000000,
+    "options": []
+  },
+  "affine": {
+    "id": 15,
+    "evidence": 17,
+    "proof": "affine-state",
+    "argument": 512,
+    "options": []
+  },
+  "residue": {
+    "id": 16,
+    "evidence": 19,
+    "proof": "subtractive-remainder",
+    "argument": 100000,
+    "options": []
+  },
+  "writer": {
+    "id": 17,
+    "evidence": 20,
+    "proof": "single-store",
+    "argument": 1000000,
+    "options": [],
+    "additional": [
+      "progression-store"
+    ]
+  },
+  "square-root": {
+    "id": 18,
+    "evidence": 21,
+    "proof": "integer-square-root",
+    "argument": 20000,
+    "options": []
+  },
+  "bit-dilation": {
+    "id": 19,
+    "evidence": 22,
+    "proof": "bit-dilation",
+    "argument": 1000000,
+    "options": []
+  },
+  "modulo": {
+    "id": 20,
+    "evidence": 23,
+    "proof": "reciprocal-modulo",
+    "argument": 2000000,
+    "options": []
+  },
+  "rolling-hash": {
+    "id": 21,
+    "evidence": 24,
+    "proof": "rolling-hash",
+    "argument": 3000000,
+    "options": [
+      "--opt-in",
+      "rolling-hash"
+    ],
+    "arguments": [
+      "18446744073709551557"
+    ]
+  },
+  "trailing-count": {
+    "id": 22,
+    "evidence": 25,
+    "proof": "trailing-count",
+    "argument": 400000,
+    "options": [
+      "--opt-in",
+      "trailing-count"
+    ]
+  },
+  "half-sum": {
+    "id": 23,
+    "evidence": 26,
+    "proof": "half-sum",
+    "argument": 500000,
+    "options": [
+      "--opt-in",
+      "half-sum"
+    ]
+  },
+  "ceil-power": {
+    "id": 24,
+    "evidence": 27,
+    "proof": "ceil-power",
+    "argument": 500000,
+    "options": [
+      "--opt-in",
+      "ceil-power"
+    ]
+  },
+  "shift-product": {
+    "id": 25,
+    "evidence": 28,
+    "proof": "shift-product",
+    "argument": 250000,
+    "options": [
+      "--opt-in",
+      "shift-product"
+    ]
+  },
+  "pointer-identity": {
+    "id": 26,
+    "evidence": 29,
+    "proof": "pointer-identity",
+    "argument": 512,
+    "options": [
+      "--opt-in",
+      "pointer-identity"
+    ]
+  },
+  "varying-load": {
+    "id": 27,
+    "evidence": 30,
+    "proof": "varying-load",
+    "argument": 512,
+    "options": [
+      "--opt-in",
+      "varying-load"
+    ]
+  },
+  "repeat-rotate": {
+    "id": 28,
+    "evidence": 31,
+    "proof": "repeat-rotate",
+    "argument": 50000,
+    "options": [
+      "--opt-in",
+      "repeat-rotate"
+    ],
+    "edges": true
+  },
+  "ring-advance": {
+    "id": 29,
+    "evidence": 32,
+    "proof": "ring-advance",
+    "argument": 55000,
+    "options": [
+      "--opt-in",
+      "ring-advance"
+    ],
+    "edges": true
+  },
+  "scalar-map": {
+    "id": 30,
+    "evidence": 33,
+    "proof": "scalar-map",
+    "argument": 512,
+    "options": [
+      "--opt-in",
+      "scalar-map"
+    ]
+  },
+  "block-copy": {
+    "id": 31,
+    "evidence": 34,
+    "proof": "block-copy",
+    "argument": 7000,
+    "options": [
+      "--opt-in",
+      "block-copy"
+    ]
+  },
+  "saturating-byte-sum": {
+    "id": 32,
+    "evidence": 35,
+    "proof": "saturating-byte-sum",
+    "argument": 3000,
+    "options": [
+      "--opt-in",
+      "saturating-byte-sum"
+    ]
+  },
+  "fp64-map": {
+    "id": 33,
+    "evidence": 36,
+    "proof": "fp64-map",
+    "argument": 1024,
+    "options": [
+      "--opt-in",
+      "fp64-map"
+    ]
+  },
+  "shift-xor": {
+    "id": 34,
+    "evidence": 37,
+    "proof": "shift-xor",
+    "argument": 30000,
+    "options": [
+      "--opt-in",
+      "shift-xor"
+    ],
+    "edges": true
+  },
+  "repeat-square": {
+    "id": 35,
+    "evidence": 38,
+    "proof": "repeat-square",
+    "argument": 30000,
+    "options": [
+      "--opt-in",
+      "repeat-square"
+    ],
+    "edges": true
+  },
+  "saturating-step": {
+    "id": 36,
+    "evidence": 39,
+    "proof": "saturating-step",
+    "argument": 120000,
+    "options": [
+      "--opt-in",
+      "saturating-step"
+    ],
+    "edges": true
+  },
+  "repeated-quotient": {
+    "id": 37,
+    "evidence": 40,
+    "proof": "repeated-quotient",
+    "argument": 80000,
+    "options": [
+      "--opt-in",
+      "repeated-quotient"
+    ],
+    "edges": true
+  },
+  "range-xor": {
+    "id": 38,
+    "evidence": 41,
+    "proof": "range-xor",
+    "argument": 65536,
+    "options": [
+      "--opt-in",
+      "range-xor"
+    ],
+    "edges": true
+  },
+  "block-fill": {
+    "id": 39,
+    "evidence": 42,
+    "proof": "block-fill",
+    "argument": 8000,
+    "options": [
+      "--opt-in",
+      "block-fill"
+    ]
+  },
+  "volatile-series": {
+    "id": 40,
+    "evidence": 43,
+    "proof": "volatile-series",
+    "argument": 2048,
+    "options": [
+      "--opt-in",
+      "volatile-series"
+    ]
+  },
+  "count-multiples": {
+    "id": 41,
+    "evidence": 44,
+    "proof": "count-multiples",
+    "argument": 65536,
+    "options": [
+      "--opt-in",
+      "count-multiples"
+    ],
+    "edges": true
+  },
+  "masked-sum": {
+    "id": 42,
+    "evidence": 45,
+    "proof": "masked-sum",
+    "argument": 2048,
+    "options": [
+      "--opt-in",
+      "masked-sum"
+    ],
+    "edges": true
+  },
+  "subset-count": {
+    "id": 43,
+    "evidence": 46,
+    "proof": "subset-count",
+    "argument": 4096,
+    "options": [
+      "--opt-in",
+      "subset-count"
+    ],
+    "edges": true
+  },
+  "fibonacci-doubling": {
+    "id": 44,
+    "evidence": 47,
+    "proof": "fibonacci-doubling",
+    "argument": 3072,
+    "options": [
+      "--opt-in",
+      "fibonacci-doubling"
+    ],
+    "edges": true
+  },
+  "periodic-byte-sum": {
+    "id": 45,
+    "evidence": 48,
+    "proof": "periodic-byte-sum",
+    "argument": 12288,
+    "options": [
+      "--opt-in",
+      "periodic-byte-sum"
+    ],
+    "edges": true
+  },
+  "affine-sum": {
+    "id": 46,
+    "evidence": 49,
+    "proof": "affine-sum",
+    "argument": 2048,
+    "options": [
+      "--opt-in",
+      "affine-sum"
+    ],
+    "edges": true
+  },
+  "absorbing-byte-and": {
+    "id": 47,
+    "evidence": 50,
+    "proof": "absorbing-byte-and",
+    "argument": 2048,
+    "options": [
+      "--opt-in",
+      "absorbing-byte-and"
+    ],
+    "arguments": [
+      "2"
+    ],
+    "pages": 16,
+    "distributions": {
+      "early-zero": [
+        16384,
+        0
+      ],
+      "late-zero": [
+        2048,
+        1
+      ]
+    }
+  },
+  "abs-interval-sum": {
+    "id": 48,
+    "evidence": 51,
+    "proof": "abs-interval-sum",
+    "argument": 16384,
+    "options": [
+      "--opt-in",
+      "abs-interval-sum"
+    ],
+    "edges": true
+  },
+  "divisor-pair-count": {
+    "id": 49,
+    "evidence": 52,
+    "proof": "divisor-pair-count",
+    "argument": 128,
+    "options": [
+      "--opt-in",
+      "divisor-pair-count"
+    ],
+    "edges": true
+  },
+  "prefix-total": {
+    "id": 50,
+    "evidence": 53,
+    "proof": "prefix-total",
+    "argument": 64,
+    "options": [
+      "--opt-in",
+      "prefix-total"
+    ],
+    "edges": true
+  }
+}

@@ -1,0 +1,31 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t divisor_count(uint32_t n){uint64_t s=0;for(uint64_t i=1;i<=n;++i)s+=(n%i)==0;return s;}
+uint64_t divisor_ctl(uint32_t n){uint64_t s=0;for(uint64_t i=1;i<=n;++i)s+=(n%i)==1;return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t divisor_count(uint32_t),divisor_ctl(uint32_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint32_t n,int ctl){uint64_t s=0;for(uint64_t i=1;i<=n;i++)s+=(n%i)==(unsigned)ctl;return s;}
+static uint64_t oracle(uint32_t n){if(!n)return 0;uint64_t s=1;for(uint32_t p=2;p<=(uint64_t)n/p;p++){unsigned e=0;while(n%p==0){n/=p;e++;}s*=e+1;}if(n>1)s*=2;return s;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t roll(uint64_t*p){return *p=*p*6364136223846793005ULL+1;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint32_t v[]={0,1,2,3,4,65535,65536,65537,UINT32_MAX,UINT32_MAX-1,4294967291U,4294836225U};for(unsigned i=0;i<sizeof(v)/sizeof(*v);i++)assert(divisor_count(v[i])==oracle(v[i]));for(unsigned i=0;i<4096;i++){uint32_t n=(uint32_t)(roll(&s)>>32);assert(divisor_count(n)==oracle(n));}for(uint64_t i=1;i<65536;i+=257){uint32_t n=(uint32_t)(i*i);assert(divisor_count(n)==oracle(n));assert(divisor_count(n-1)==oracle(n-1));assert(divisor_count(n+1)==oracle(n+1));}puts("4096 full-width + 12 boundary + 768 square-neighbor oracle");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){uint32_t n=(uint32_t)(roll(&s)>>32)%1024;assert(divisor_count(n)==ref(n,0));assert(divisor_ctl(n)==ref(n,1));}puts("65536 random and remainder-one control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){uint32_t x=1048576+((uint32_t)(roll(&s)>>32)&65535);z+=divisor_count(x);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

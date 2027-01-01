@@ -1,0 +1,18 @@
+// FILE IterBox.swift
+public func make(_ x:Int)->AnyIterator<Int> {AnyIterator {x}}
+public func next(_ x:AnyIterator<Int>)->Int? {x.next()}
+// FILE UseIterBox.swift
+import IterBox
+@inline(never) public func exact(_ x:Int)->Int? {next(make(x))}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {z &+= next(make(i)) ?? -1};return z}
+@inline(never) public func escaped(_ x:Int)->AnyIterator<Int> {make(x)}
+@inline(never) public func unknown(_ x:AnyIterator<Int>)->Int? {next(x)}
+// FILE Driver.swift
+import IterBox
+import UseIterBox
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000{let x=i-500;precondition(exact(x)==x && loop(i%10)==(i%10)*(i%10-1)/2);let it=escaped(x);precondition(it.next()==x && it.next()==x);var counter=0;let d=AnyIterator<Int>{counter+=1;return counter<=2 ? counter:nil};precondition(unknown(d)==1 && unknown(d)==2 && unknown(d)==nil && counter==3)}
+ print("1000 boxed iterator, escape, stateful and nil paths")
+}else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

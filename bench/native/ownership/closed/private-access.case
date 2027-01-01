@@ -1,0 +1,26 @@
+// FILE Access.swift
+public final class Box {
+ public var value:Int
+ public init(_ i:Int){value=i}
+ deinit{deaths &+= value}
+}
+public nonisolated(unsafe) var deaths=0
+// FILE UseAccess.swift
+import Access
+public func loop(_ n:Int)->Int{let b=Box(7);for i in 0..<n{b.value &+= i};return b.value}
+@inline(never) public func direct(_ x:Int)->Int{let b=Box(x);b.value &+= 3;return b.value}
+public func shared(_ b:Box,_ n:Int)->Int{for i in 0..<n {b.value &+= i};return b.value}
+// FILE Driver.swift
+import Access
+import UseAccess
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let old=deaths;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i
+  precondition(direct(x)==x &+ 3 && deaths==old &+ x &+ 3)
+  let n=i%100;precondition(loop(n)==7+n*(n-1)/2)
+  weak var w:Box?
+  do{let b=Box(x);w=b;precondition(shared(b,n)==x &+ (n*(n-1)/2) && w===b)};precondition(w==nil)
+ };print("1000 exclusivity, shared and deinit/overflow checks pass")
+}else{let n=Int(arg)!;var r=0;let t=DispatchTime.now().uptimeNanoseconds;for i in 0..<n{r &+= direct(i)};let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2+3*n && r==deaths);print(r,e)}

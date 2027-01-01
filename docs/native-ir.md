@@ -153,7 +153,25 @@ a Ninja build with Clang and Clang++. The launcher takes one ordinary
 dependency file and optimizes the frontend IR. Lispect checks the
 reconstructed instructions and emits the Mach-O object in a staging
 directory on the destination volume. CMake still drives the system linker.
-The launcher rejects LTO and strips debug information.
+The default launcher strips debug information and rejects LTO.
+
+To use the checked LLVM backend with CMake on this platform, append
+`--llvm` to each launcher list. Run the following from this checkout.
+
+```sh
+cmake -G Ninja -S "$SOURCE" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_CXX_COMPILER=/usr/bin/clang++ \
+  "-DCMAKE_C_COMPILER_LAUNCHER=$PWD/tools/lispect-cc;--llvm" \
+  "-DCMAKE_CXX_COMPILER_LAUNCHER=$PWD/tools/lispect-cc;--llvm"
+```
+
+Lispect audits the imported IR, regenerates LLVM from its checked module
+and inserts runtime guards. Clang compiles that output with LLVM pass
+verification enabled. The launcher forwards the optimization level,
+`-flto=thin` or `-flto=full`, and `-fprofile-generate` or
+`-fprofile-use=FILE` to this second stage. Apply the matching flags
+at link time too. Use separate build directories for training and
+profile use. The driver commits the object only after both stages succeed.
 
 The common Darwin backend assigns registers along disjoint control-flow
 paths, checks overlaps independently, and reserves returns-twice regions.
@@ -200,26 +218,64 @@ a filter and an indexed Japanese text search. Neither the upstream
 Groonga test suite nor the default Release configuration is covered.
 The script removes its build directory on exit.
 
-Set `KOJIMARU_DATA` to an existing `data/processed` directory to also build
-an ordinary Clang Release reference and a Lispect version with LLVM
-optimization passes disabled. Run the command in the checkout root.
+For a search benchmark, set `GROONGA_BENCH_DATA` to a private directory
+outside this checkout. The [runner](../bench/native/groonga-search.py)
+reads a local `corpus.json` descriptor. Its `files` array lists JSON files
+containing rows of four strings (key, headword, reading, body). For object
+records, set `columns` to the four field names in that order. Use unique
+keys. Supply 12 alphabetic terms in `fulltext` and six pairs in `combined`.
+Each pair is a string of two terms separated by a space or by ` OR `.
+The runner samples exact matches and prefixes from alphabetic fields.
 
 ```sh
 GROONGA_SOURCE=/absolute/path/to/groonga-16.1.8 \
-KOJIMARU_DATA="$HOME/Sites/Src/kojimaru/data/processed" sh tests/groonga-build.sh
+  GROONGA_BENCH_DATA="$HOME/local-bench/input" \
+  LISPECT_GROONGA_REPORT="$HOME/local-bench/run.json" sh tests/groonga-build.sh
 ```
 
-The [benchmark](../bench/native/groonga-kojimaru.py) reads two local
-dictionary candidate files. Each binary builds a separate temporary
-database with the same schema and documents. After closing and reopening
-each database, the benchmark disables result caching, warms up each case
-and rotates execution order. It compares complete result payloads,
-including hit counts and the first 20 keys in deterministic order.
-The [measurement record](../bench/native/groonga-kojimaru.json) includes
-input hashes, client and server timings, and result digests. The load
-and flush figure is a single observation per binary. The four search
-batches carry equal weight. This is a direct Groonga CLI benchmark.
-PostgreSQL, PGroonga and HTTP request handling are outside its scope.
+Each build has a separate temporary database. The runner reopens the
+database, disables result caching, warms each group once and compares
+all hit counts and sorted result keys. Wall time includes pipe I/O and
+JSON decoding. The load timer includes indexing and flushing. The
+[summary tool](../bench/native/groonga-summary.py) sums the four groups
+in each round before taking the median. Keep local reports, hashes,
+queries and profiles private. Share only aggregate results.
+
+The default comparison includes the original frontend, the build with
+optimization passes disabled, and Clang. Use `LISPECT_GROONGA_PAIR=1` for
+a two-way run. To compare with an earlier checkout, specify its absolute
+path as `LISPECT_GROONGA_BEFORE` and a new report path. Reuse matching
+builds with `LISPECT_GROONGA_REUSE`. The script never removes a reused
+directory. See [the port](../ports/groonga-16.1.8/README.md) for the
+separate direct ARM64 comparison.
+
+### Profile-guided Groonga comparison
+
+The six-way run uses the same corpus and queries across builds. It compares plain Clang, direct ARM64 and checked
+LLVM at `-O3`, then repeats with profiles. Lispect retains `-O0` for
+`db_wal_recover.cpp` in all four builds. The [training script](../bench/native/groonga-train.py)
+uses paragraphs from the Japanese manual shipped with Groonga. It derives
+training queries from that separate corpus. Direct ARM64 uses the Clang
+profile in the frontend. Clang and checked LLVM each train their own
+pipeline and use ThinLTO. Repeated plugin entry names and the different
+optimization level of the recovery unit can cause profile mismatches.
+Clang discards the mismatched counts.
+
+To collect fresh profiles and build all variants, run once in the checkout.
+
+```sh
+GROONGA_PROFILE=1 GROONGA_SOURCE=/absolute/path/to/groonga-16.1.8 \
+  GROONGA_BENCH_DATA="$HOME/local-bench/input" \
+  LISPECT_GROONGA_REPORT="$HOME/local-bench/profiled.json" sh tests/groonga-build.sh
+```
+
+For existing builds the timing step alone needs no compilation.
+
+```sh
+python3 -B bench/native/groonga-search.py "$GROONGA_BENCH_DATA" "$CLANG_BUILD" "$LISPECT_PGO" \
+  --llvm "$LISPECT_LLVM" --profiled "$DIRECT" "$DIRECT_PGO" "$CLANG_PGO" \
+  --rounds 48 --load-rounds 12
+```
 
 ## Guarded LLVM backend
 
@@ -273,7 +329,7 @@ of undefined behavior, ARC correctness or correctness of the encoder.
 
 The [native optimizer](../compiler/arm64-opt.lisp) supplies the expression
 graph, interning, simplification, scalar selection, register scheduling,
-vector opcodes and affine series reduction. The [SSA adapter](../compiler/native-ir.lisp)
+vector opcodes and polynomial series reduction. The [SSA adapter](../compiler/native-ir.lisp)
 runs after type, ownership and bounds checks. It accepts adjacent,
 single-consumer i32/i64 add, subtract, multiply and bitwise chains.
 For defined inputs, add, subtract and multiply with `nsw` or `nuw` have
@@ -284,9 +340,10 @@ only operation is the returned arithmetic expression can write directly
 into W0 or X0. Series reduction still requires wrapping arithmetic.
 
 A complete four-block signed i64 fold with a unit increment can use the
-same series reduction as Lispect when the step is affine in the index and
-adds the accumulator exactly once. The empty range returns its seed.
-Nonlinear, effectful and unrecognized loops retain their CFG. Native Lisp
+same [series reduction](arm64.md#numeric-optimization-in-the-direct-encoder)
+as Lispect when the step adds a polynomial of degree at most three in
+the index to the accumulator exactly once. The empty range returns its seed.
+Higher degrees, effects and unrecognized loops retain their CFG. Native Lisp
 keeps its own root and calling convention. Imported Darwin code retains
 the SSA control-flow and frame checks and its own ABI. The Lisp-specific
 byte substitution and verified voxel projection passes still require
@@ -483,45 +540,8 @@ The current limit is eight register arguments and 170 slots per function.
   Swift and Objective-C frontend support is still limited to the subset
   accepted by the importer.
 
-### Kojimaru search results on Darwin ARM64
+### Groonga search measurements
 
-Groonga 16.1.8 indexed 19,904 Genkai and 32,832 Jirin records. The
-benchmark loaded the original entry IDs, headwords, readings and OCR
-text from the two geometry candidate files. Table creation preceded
-the load timer. Entries were loaded with indexes active. The load
-timer includes an explicit flush. All three runs used the same features,
-including RapidJSON, MeCab and Onigmo.
-
-Each search row gives the median wall time in milliseconds for a complete
-batch of commands in a persistent process, including pipe communication
-and JSON decoding. The result cache was disabled. All payloads matched
-over 24 timed rounds, with 42 queries per round and build.
-
-| Workload | Clang -O3 | Lispect with -O1* | Lispect without LLVM optimization passes |
-| --- | ---: | ---: | ---: |
-| Load, index and flush once | 826.22 | 1,551.91 | 2,898.19 |
-| 12 exact headword lookups | 3.26 | 3.36 | 3.57 |
-| 12 reading prefixes | 4.19 | 5.57 | 7.43 |
-| 12 full-text searches | 7.26 | 12.50 | 23.48 |
-| 6 combinations of search terms | 3.95 | 6.26 | 9.76 |
-| Geometric mean of search time ratios | 1.00 | 1.39 | 1.98 |
-
-\* The frontend used -O0 for db_wal_recover.cpp only in the -O1 column.
-Both Lispect configurations compiled 191 C files and 29 C++ files with
-the same ARM64 emitter. The last column retains Clang parsing and IR
-generation. The differences include the effect of the input IR and
-optimization level. They do not isolate the cost of instruction selection.
-
-
-### Comparison after register lifetime changes
-
-[The two-way rerun](../bench/native/groonga-registers.json) used the
-same 52,736 entries, 42 queries and 24 rotations. Result payloads matched
-the previous run. The median wall times per batch in milliseconds were
-3.56 vs 3.78 for exact lookup, 4.89 vs 6.56 for prefixes, 9.23 vs 14.55
-for full text, and 4.62 vs 7.03 for combined searches. Each pair lists
-Clang -O3 first and the Lispect backend second. The geometric mean of the
-time ratios was 1.36. This comparison used the Clang compatibility
-frontend for the 191 C and 29 C++ translation units. The previous
-three-way test used a different rotation, so the change in ratios alone
-does not establish a speedup.
+The [application report](application-performance.ja.md) gives aggregate
+results for a Japanese dictionary sample. The search benchmark uses a
+persistent Groonga CLI, without a PostgreSQL or HTTP layer.

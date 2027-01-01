@@ -1,0 +1,24 @@
+// FILE Protocols.swift
+public protocol Score {func score()->Int}
+public func readScore(_ x:any Score)->Int{x.score()}
+public var savedScore:(any Score)?
+public func saveScore(_ x:any Score)->Int{savedScore=x;return x.score()}
+// FILE UseScore.swift
+import Protocols
+public struct Value:Score {public let n:Int;public init(_ n:Int){self.n=n};public func score()->Int{n}}
+public var effects=0
+public struct EffectValue:Score {public let n:Int;public init(_ n:Int){self.n=n};public func score()->Int{effects += 1;return n}}
+@inline(never) public func calc(_ n:Int,_ seed:Int)->Int{var sum=0;for i in 0..<n{sum &+= readScore(Value(seed &+ i))};return sum}
+@inline(never) public func effected(_ seed:Int)->Int{readScore(EffectValue(seed))}
+@inline(never) public func escapeCheck(_ seed:Int)->Int{saveScore(Value(seed))}
+public var destroyed=0
+public final class Box {public let n:Int;public init(_ n:Int){self.n=n};deinit {destroyed += 1}}
+public struct RefValue:Score {public let b:Box;public init(_ b:Box){self.b=b};public func score()->Int{b.n}}
+@inline(never) public func referenceCheck(_ box:Box)->Int{readScore(RefValue(box))}
+// FILE Driver.swift
+import Protocols
+import UseScore
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{for i in 0..<1000{let n=i%97;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var expected=0;for j in 0..<n{expected &+= seed &+ j};precondition(calc(n,seed)==expected);precondition(effected(seed)==seed && effects==i+1);precondition(escapeCheck(seed)==seed && savedScore?.score()==seed);savedScore=nil;weak var w:Box?;do{let box=Box(seed);w=box;precondition(referenceCheck(box)==seed && w===box)};precondition(w==nil && destroyed==i+1)};print("1000 existential outputs/effects/escape/reference lifetimes match")}
+else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*7+n*(n-1)/2);print(r,elapsed)}

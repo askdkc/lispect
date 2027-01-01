@@ -1,0 +1,26 @@
+// FILE provider.m
+#import "Test.h"
+_Bool weak_empty(id __weak *p) { return *p==nil; }
+// FILE consumer.m
+#import "Test.h"
+extern _Bool weak_empty(id __weak *p);
+int empty(void){ __weak id x = nil; return weak_empty(&x); }
+int nonempty(id v){ __weak id x = v; return !weak_empty(&x); }
+int loop(int n){int z=0;for (int i=0;i<n;i++){ __weak id x = nil; z+=weak_empty(&x);}return z;}
+// FILE Driver.m
+#import "Test.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+extern int empty(void),nonempty(id),loop(int);
+static unsigned destroyed;
+@interface Box:Test @end
+@implementation Box
+-(void)dealloc {++destroyed;}
+@end
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
+int main(int argc,char **argv){@autoreleasepool{
+ if(argc==1){for(unsigned i=0;i<1000;i++){__weak id w; @autoreleasepool{__attribute__((objc_precise_lifetime)) id b=[Box new];w=b;if(!empty()||!nonempty(b)||nonempty(nil)||loop(i%97)!=(int)(i%97)||w!=b)return 1;}if(w||destroyed!=i+1)return 2;}puts("1000 nil/non-nil weak and dealloc checks");return 0;}
+ int n=atoi(argv[1]);uint64_t t=now();int r=loop(n);uint64_t e=now()-t;if(r!=n)return 3;printf("%d %llu\n",r,(unsigned long long)e);return 0;
+}}

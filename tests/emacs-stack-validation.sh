@@ -107,6 +107,10 @@ s/(when (= j 5)$/\(when (>= j 5)/
     (when (= (get f 8) "_regoverlap") (move (ea-place-reg f 0) first) (move (ea-place-reg f 1) first) (move pairs 4))
 /^    (av-registers f preds added pinned)/i\
     (when (= (get f 8) "_pathoverlap") (move (ea-place-reg f 0) 20) (move (ea-place-reg f 1) 20) (put added "1"))
+/^    (av-edge-calls f)/i\
+    (when (= (get f 8) "_callcross") (move (ea-place-reg f 2) 5))
+/^         (av-scalar-plan f id x)/i\
+         (when (= (get f 8) "_scratchoverlap") (move (at (at seq 1) 2) 5))
 /^    ; Validate patched CFG/i\
     (when (= name "_badbranch") (arm-patch o (pos (at (at f 4) 0)) 335544320))
 /^    ; Validate patched CFG/i\
@@ -173,7 +177,37 @@ right:
 }
 IR
 sed 's/pathoverlap/leafoverlap/' "$dir/pathoverlap.ll" > "$dir/leafoverlap.ll"
-for name in alias overlap branch short regoverlap pathoverlap leafoverlap; do
+cat > "$dir/callcross.ll" <<'IR'
+declare void @ordinary()
+define i64 @callcross(ptr %a, i1 %choose) {
+entry:
+  %bits = ptrtoint ptr %a to i64
+  br i1 %choose, label %left, label %right
+left:
+  call void @ordinary()
+  br label %relay
+relay:
+  br label %end
+right:
+  br label %end
+end:
+  %v = phi i64 [ %bits, %relay ], [ %bits, %right ]
+  ret i64 %v
+}
+IR
+cat > "$dir/scratchoverlap.ll" <<'IR'
+declare ptr @other(ptr)
+define i64 @scratchoverlap(ptr %input, ptr %rhs) {
+entry:
+  %result = call ptr @other(ptr %input)
+  %a = ptrtoint ptr %result to i64
+  %b = ptrtoint ptr %rhs to i64
+  %next = add i64 %a, 1
+  %difference = sub i64 %next, %b
+  ret i64 %difference
+}
+IR
+for name in alias overlap branch short regoverlap pathoverlap leafoverlap callcross scratchoverlap; do
   "$obj" --port "$dir/$name.ll" "$dir/$name.o"
 done
 reject "$dir/regressed" --port "$dir/alias.ll" E_ALIAS
@@ -183,3 +217,5 @@ reject "$dir/regressed" --port "$dir/short.ll" E_TRANSLATION
 reject "$dir/regressed" --port "$dir/regoverlap.ll" E_LIFETIME
 reject "$dir/regressed" --port "$dir/pathoverlap.ll" "overlapping register paths"
 reject "$dir/regressed" --port "$dir/leafoverlap.ll" "overlapping leaf registers"
+reject "$dir/regressed" --port "$dir/callcross.ll" "volatile edge crosses a call"
+reject "$dir/regressed" --port "$dir/scratchoverlap.ll" "scalar plan overwrites an SSA register"

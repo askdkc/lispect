@@ -1,0 +1,16 @@
+// FILE Mutate.swift
+public func replaceFirst(_ a:[Int],_ v:Int)->[Int]{var b=a;b[0]=v;return b}
+// FILE UseMutate.swift
+import Mutate
+@inline(never) public func calc(_ n:Int,_ seed:Int)->Int{var a=[seed,7,11,13];for i in 0..<n{a=replaceFirst(a,i)};return a[0] &+ a[1]}
+@inline(never) public func aliasCheck(_ n:Int,_ seed:Int)->(Int,Int){var a=[seed,7,11,13];let old=a;for i in 0..<n{a=replaceFirst(a,i)};return(a[0],old[0])}
+@inline(never) public func keepCheck(_ seed:Int)->(Int,Int){let old=[seed,7];let changed=replaceFirst(old,seed &+ 1);return(old[0],changed[0])}
+@inline(never) public func emptyCheck(_ n:Int)->Int{var a=[Int]();for i in 0..<n{a=replaceFirst(a,i)};return a.count}
+// FILE Driver.swift
+import Mutate
+import UseMutate
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{for i in 0..<1000{let n=i%99;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;let expected=n==0 ? seed:n-1;precondition(calc(n,seed)==expected &+ 7);let a=aliasCheck(n,seed);precondition(a.0==expected && a.1==seed);let b=keepCheck(seed);precondition(b.0==seed && b.1==seed &+ 1)};print("1000 COW unique/shared/empty-loop/alias data checks pass")}
+else if arg=="trap"{print(emptyCheck(1))}
+else {let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let x=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(x==(n==0 ? 14:n+6));print(x,elapsed)}

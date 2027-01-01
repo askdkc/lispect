@@ -1,0 +1,51 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+double affine_float(double x){return (x+1.0)*2.0;}
+static volatile uint32_t c=0;
+double affine_effect(double x){c++;return (x+1.0)*2.0;}
+uint32_t fp_effect_count(void){return c;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stddef.h>
+#ifdef __cplusplus
+#define R __restrict
+extern "C" {
+#else
+#define R restrict
+#endif
+double affine_float(double),affine_effect(double);
+void float_map(double *R d,const double *R s,size_t n){for(size_t i=0;i<n;i++)d[i]=affine_float(s[i]);}
+void float_map_ctl(double *R d,const double *R s,size_t n){for(size_t i=0;i<n;i++)d[i]=affine_effect(s[i]);}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+double affine_float(double);
+void float_map(double*,const double*,size_t),float_map_ctl(double*,const double*,size_t);
+uint32_t fp_effect_count(void);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t bits(double d){uint64_t b;memcpy(&b,&d,8);return b;}
+static double frombits(uint64_t b){double d;memcpy(&d,&b,8);return d;}
+int main(int argc,char**argv){uint64_t s0=7,z=0;long ps=sysconf(_SC_PAGESIZE);double *s=(double*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0),*d=(double*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(s!=MAP_FAILED&&d!=MAP_FAILED);assert(!mprotect((char*)s+ps,ps,PROT_NONE)&&!mprotect((char*)d+ps,ps,PROT_NONE));size_t n=ps/8;
+if(argc==1){for(unsigned k=0;k<128;k++){for(unsigned i=0;i<n;i++){s0=s0*6364136223846793005ULL+1;s[i]=frombits(s0);}float_map(d,s,n);for(size_t i=0;i<n;i++)assert(bits(d[i])==bits(affine_float(s[i])));}uint64_t es[]={0,0x8000000000000000ULL,1,0x8000000000000001ULL,0x7ff0000000000000ULL,0xfff0000000000000ULL,0x7ff8000000001234ULL,0x7ff0000000000001ULL,0x7fefffffffffffffULL,0xffefffffffffffffULL,0x0010000000000000ULL};for(unsigned i=0;i<sizeof(es)/sizeof(es[0]);i++)s[i]=frombits(es[i]);for(size_t k=0;k<=n;k++){float_map(d+n-k,s+n-k,k);for(size_t i=n-k;i<n;i++)assert(bits(d[i])==bits(affine_float(s[i])));}float_map(NULL,NULL,0);unsigned before=fp_effect_count();float_map_ctl(d,s,n);assert(fp_effect_count()-before==n);puts("65536 random-bit doubles, Inf/NaN/signed zero/subnormal/MAX, all guard suffixes, null zero and volatile counter");return 0;}
+for(size_t i=0;i<n;i++)s[i]=(double)(i%97);uint64_t r=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<r;i++){size_t j=i%n;s[j]+=1.0;float_map(d,s,n);z+=bits(d[j]);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

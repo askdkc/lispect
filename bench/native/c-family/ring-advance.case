@@ -1,0 +1,30 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t ring_advance(uint64_t x,uint64_t n,uint64_t m){if(!m||x>=m)return x;while(n--){if(++x==m)x=0;}return x;}
+uint64_t ring_advance_ctl(uint64_t x,uint64_t n,uint64_t m){if(!m||x>=m)return x;while(n--){if(++x==m)x=1;}return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <string.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t ring_advance(uint64_t,uint64_t,uint64_t),ring_advance_ctl(uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t n,uint64_t m,int r){if(!m||x>=m)return x;while(n--){if(++x==m)x=r;}return x;}
+static uint64_t oracle(uint64_t x,uint64_t n,uint64_t m){if(!m||x>=m)return x;return(uint64_t)(((__uint128_t)x+n)%m);}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t x=s;s=s*6364136223846793005ULL+1;uint64_t n=s;s=s*6364136223846793005ULL+1;uint64_t m=s;assert(ring_advance(x,n,m)==oracle(x,n,m));}assert(ring_advance(UINT64_MAX-1,UINT64_MAX,UINT64_MAX)==UINT64_MAX-1);assert(ring_advance(0,UINT64_MAX,1)==0);puts("65536 full-width oracle and MAX/mod1");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t m=(s>>8)%257,x=s%263,n=(s>>16)%257;assert(ring_advance(x,n,m)==ref(x,n,m,0));assert(ring_advance_ctl(x,n,m)==ref(x,n,m,1));}assert(ring_advance(0,1,0)==0);assert(ring_advance(7,0,10)==7);assert(ring_advance(9,3,10)==2);puts("65536 bounded, zero, invalid x and reset1 control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;uint64_t m=1+s%257;z+=ring_advance(s%m,1000+(i&255),m);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

@@ -1,0 +1,35 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void put_word(uint64_t *p,uint64_t x){*p=x;}
+void put_volatile(volatile uint64_t *p,uint64_t x){*p=x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void put_word(uint64_t*,uint64_t);
+void fill(uint64_t *out,uint64_t n,uint64_t v){for(uint64_t i=0;i<n;i++)put_word(out+i,v+i*3);}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+void fill(uint64_t*,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){if(argc==1){uint64_t a[258],v=0;for(unsigned n=0;n<256;n++){v=v*6364136223846793005ULL+1;for(unsigned i=0;i<258;i++)a[i]=99;fill(a+1,n,v);for(unsigned i=0;i<n;i++)assert(a[i+1]==v+i*3);assert(a[0]==99&&a[n+1]==99);}puts("all lengths and 32640 values and sentinel boundaries");return 0;}uint64_t n=strtoull(argv[1],0,10),*a=(uint64_t*)malloc(n*8);assert(a);for(uint64_t i=0;i<n;i+=512)((volatile uint64_t*)a)[i]=0;uint64_t t=now();fill(a,n,UINT64_MAX-5);uint64_t e=now()-t,z=0;for(uint64_t i=0;i<n;i++){assert(a[i]==UINT64_MAX-5+i*3);z+=a[i];}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);free(a);}

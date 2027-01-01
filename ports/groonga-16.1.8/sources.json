@@ -1,0 +1,22 @@
+{
+  "include/groonga/groonga.h": "7ae63667a7afe2c16123e08ad4024c1a26aee51540f28560d552b6291407b739",
+  "include/groonga/string.h": "f1129ace983ee66c0c0e8fb1e274c1bb2055241362a8b54c170acf690bad811d",
+  "lib/db.c": "020040728dac41bbdea19d7f1a58c6c57279b8c900548f8232702e65238c3fcb",
+  "lib/grn_ctx_impl.h": "cda1ee5f1dc0de38238d8a3e008e7c024398d7a000af2059822242ce4c923e73",
+  "lib/grn_db.h": "744ba2f65bfeb261440ef7cf64afdc62d55c4d828b3de9107e874193a7f3bbb9",
+  "lib/grn_hash.h": "b8cd990d1b3e40ebe5eca4d5642f46e60daf7b69a1487017d4002d259ab0d800",
+  "lib/grn_ii.h": "4326bc751ad0492c4c53212e6641d5d58e52ab58096baab80ffc5d01aabaca50",
+  "lib/grn_ii_select_cursor.h": "9a69b5426d151d7dc57ec01d939fd94f097ab7144fa8e69ac6b1fcd68eb53a0e",
+  "lib/grn_io.h": "d513ac95da3048cbfccdc1d5e4d3f5d6ab48635d8d601e44da60aec6587f1a5f",
+  "lib/grn_load.h": "02b5ec61e8e065f0f139af408df841e754ab6f53901ff8c07b5eb8f4681f6cd4",
+  "lib/grn_token_cursor.h": "6d9c7a3a521a0ae485eac6fac7fcf60626035d005524a71224cd7b59a46f1a40",
+  "lib/hash.c": "9a47233dd9eb465fbbe6d640c111174bd14b5aa887ee0d12e4718ee62923b598",
+  "lib/ii.cpp": "82712307797cf0fccd9df4db5c10564330c166c767b11f2fe1859d9298a1e638",
+  "lib/load.c": "8185b8921b5d6dba24d7722a8df5d5851f9f4952176456d2ac25f129dd3f9f32",
+  "lib/logger.c": "bef6ec076f29de13a246a3e174068c6e9a510f565abbeebd15e132dc2004d79e",
+  "lib/normalizer.c": "875279d58de35ae56e1eb1ae1266e8ce96c6ba71b610ee14220dbcf2adbab91e",
+  "lib/pat.c": "900c3981510fa12e548e3403f72c9ad3766dcc17b90b799d718e79bd75478f0f",
+  "lib/proc.c": "bb197f4d0fcbdf2bdaf49d134151586b0491d1020d5882392b24ce1e888e044a",
+  "lib/proc/proc_select.cpp": "81ad8d0ef891108624d411e8933c24580a473b52db705963954d2c8bc125997e",
+  "lib/tokenizers.c": "5356dcf51fef407c7460109904ff500fb85488fa7810674f0910124216904ae5"
+}

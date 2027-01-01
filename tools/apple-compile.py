@@ -1,6 +1,7 @@
 """Compile C, C++, Objective-C, Swift, LLVM or Lispect native IR for macOS."""
 import argparse
 import json
+import os
 import re
 import struct
 from pathlib import Path
@@ -20,6 +21,16 @@ NATIVE = runpy.run_path(str(ROOT / "tools/native-unit.py"))
 def native_compiler(work):
     if not (ROOT / "lispect").is_file():
         target = "target/arm64/lispect-unit"
+        executable = ROOT / target
+        # Match the direct C-family driver. A source edit still goes
+        # through Make, including changes to the bootstrap and dialects.
+        if os.access(executable, os.X_OK) and not os.environ.get("LISPECT_PREBUILT"):
+            stamp = executable.stat().st_mtime_ns
+            inputs = [ROOT / "Makefile", executable.with_name("lispect")]
+            for directory in ("compiler", "bootstrap", "runtime"):
+                inputs.extend((ROOT / directory).glob("*.lisp"))
+            if all(p.is_file() and p.stat().st_mtime_ns <= stamp for p in inputs):
+                return executable
         subprocess.run(["make", "-s", target], cwd=ROOT, check=True)
         return ROOT / target
 
@@ -41,7 +52,8 @@ def native_compiler(work):
     if not entry:
         raise ValueError("missing Mach-O linker entry point")
     source += emitter + b"\n" + linker + b"\n"
-    source += (src / "ir-c-family.lisp").read_bytes() + (src / "ir-cli.lisp").read_bytes()
+    for name in ("ir-c-family", "ir-c-reductions", "ir-c-words", "ir-c-effects", "ir-c-loops", "ir-cli"):
+        source += (src / f"{name}.lisp").read_bytes()
     subprocess.run([ROOT / "lispect", "build", "--arm64", "-", "-o", compiler],
                    input=source, check=True)
     return compiler
@@ -177,6 +189,29 @@ def c_frontend(source, standard, includes, defines, output):
     return NATIVE["clang_ir_command"](driver, command, source, output)
 
 
+def swift_object(source, work, compiler, obj):
+    """Keep ownership SSA for direct library compilation on Apple silicon."""
+    sil = runpy.run_path(str(ROOT / "tools/swift-ownership.py"))
+    intermediate = work / "input.sil"
+    # This is a single-file, non-linking job. Supply the driver's SDK
+    # explicitly so we can start the frontend directly.
+    sdk = os.environ.get("SDKROOT")
+    if not sdk or not Path(sdk).is_absolute():
+        sdk = subprocess.check_output(["xcrun", "--sdk", "macosx", "--show-sdk-path"], text=True).strip()
+    cmd = ["swiftc", "-frontend", "-sdk", sdk, "-O", "-parse-as-library", "-module-name", "main",
+           "-sil-stop-optzns-before-lowering-ownership", "-sil-ownership-verify-all",
+           "-emit-sil", source, "-o", intermediate]
+    subprocess.run(cmd, check=True)
+    try:
+        program, _ = sil["lower"](intermediate.read_text())
+    except sil["UnsupportedSIL"]:
+        # Keep the Swift frontend's ownership operations intact. Lower
+        # the already parsed module once, without recompiling the source.
+        return intermediate
+    subprocess.run([compiler, "--unit", "-", obj], input=program, check=True)
+    return None
+
+
 def compile_apple(source, output, frameworks, object_only, direct, emit_ir,
                   standard=None, includes=(), defines=(), llvm=False):
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
@@ -204,6 +239,15 @@ def compile_apple(source, output, frameworks, object_only, direct, emit_ir,
                 frontend = ["swiftc", "-O", "-emit-ir"]
                 if direct and object_only:
                     frontend.append("-parse-as-library")
+                    # Non-reference inputs keep the one-pass scalar route.
+                    # Only typed SIL, never the source hint, can authorize
+                    # removing a copy, destroy or call.
+                    if b"AnyObject" in source.read_bytes():
+                        source = swift_object(source, work, compiler, obj)
+                        if source is None:
+                            obj.replace(output)
+                            return
+                        frontend.extend(["-module-name", "main", "-Xfrontend", "-sil-ownership-verify-all"])
                 frontend.extend([source, "-o", original])
             else:
                 frontend = NATIVE["clang_ir_command"]("clang", ["-O2", "-fobjc-arc"], source, original)

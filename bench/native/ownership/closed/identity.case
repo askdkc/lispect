@@ -1,0 +1,46 @@
+// FILE IdentityLib.swift
+public var destroyed = 0
+public var effects = 0
+public final class Box { public let n: Int; public init(_ n:Int){self.n=n}; deinit { destroyed += 1 } }
+@inline(never) public func identity(_ value: Box) -> Box { value }
+@inline(never) public func effect(_ value: Box) -> Box { effects += 1; return value }
+// FILE Consumer.swift
+import IdentityLib
+@inline(never) public func roundtrip(_ box: Box, _ rounds: Int) -> Int {
+ var total = 0
+ for i in 0..<rounds { let q = identity(box); total &+= q.n &+ i }
+ return total
+}
+@inline(never) public func withEffect(_ box: Box) -> Int { effect(box).n }
+@inline(never) public func escaping(_ box: Box) -> Box { identity(box) }
+// FILE Driver.swift
+import IdentityLib
+import Consumer
+import Dispatch
+let arg = CommandLine.arguments.dropFirst().first ?? "check"
+if arg == "check" {
+ for i in 0..<1000 {
+  weak var w: Box?
+  do {
+   let x = Box(i.isMultiple(of: 2) ? Int.max &- i : Int.min &+ i)
+   w = x
+   let n = i % 101
+   var expected = 0
+   for j in 0..<n { expected &+= x.n &+ j }
+   precondition(roundtrip(x,n) == expected)
+   precondition(escaping(x) === x && w === x)
+   precondition(withEffect(x) == x.n)
+  }
+  precondition(w == nil)
+ }
+ precondition(destroyed == 1000 && effects == 1000)
+ print("1000 outputs, weak/deinit, identity and effects match")
+} else {
+ let n = Int(arg)!
+ let x = Box(7)
+ let t = DispatchTime.now().uptimeNanoseconds
+ let result = roundtrip(x,n)
+ let elapsed = DispatchTime.now().uptimeNanoseconds - t
+ precondition(result == 7*n + n*(n-1)/2)
+ print(result, elapsed)
+}

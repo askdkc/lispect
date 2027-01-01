@@ -1,0 +1,42 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t load_slot(const uint32_t *p){return *p;}
+uint32_t load_next(const uint32_t *p){return p[1];}
+uint32_t load_volatile(const volatile uint32_t *p){return *p;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t load_slot(const uint32_t *),load_next(const uint32_t *),load_volatile(const volatile uint32_t *);
+uint64_t sum_varying(const uint32_t *p,size_t n){uint64_t s=0;for(size_t i=0;i<n;i++)s+=load_slot(p+i);return s;}
+uint64_t sum_next(const uint32_t *p,size_t n){uint64_t s=0;for(size_t i=0;i<n;i++)s+=load_next(p+i);return s;}
+uint64_t sum_volatile(const volatile uint32_t *p,size_t n){uint64_t s=0;for(size_t i=0;i<n;i++)s+=load_volatile(p+i);return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t sum_varying(const uint32_t*,size_t),sum_next(const uint32_t*,size_t),sum_volatile(const volatile uint32_t*,size_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,expected=0;long ps=sysconf(_SC_PAGESIZE);uint32_t *p=(uint32_t*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect((char*)p+ps,ps,PROT_NONE));size_t n=ps/4;for(size_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;p[i]=(uint32_t)s;expected+=p[i];}if(argc==1){for(size_t k=0;k<=n;k++){uint64_t z=0;for(size_t i=n-k;i<n;i++)z+=p[i];assert(sum_varying(p+n-k,k)==z);}assert(sum_varying(NULL,0)==0);assert(sum_next(p,n-1)==expected-p[0]);assert(sum_volatile(p,n)==expected);puts("all guard-page suffixes, null zero, offset and volatile controls");return 0;}uint64_t r=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<r;i++)z+=sum_varying(p,n);printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

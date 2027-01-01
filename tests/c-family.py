@@ -253,6 +253,30 @@ int main(void) {
     # The CMake launcher must preserve the depfile and commit only a
     # complete object, including when the build directory contains spaces.
     launcher = Path("tools/lispect-cc").resolve()
+    # Keep the intrinsics in the frontend IR. Compare every byte,
+    # including canaries on both sides and both overlap directions.
+    copies = root / "transfers.c"
+    oracle = root / "check-transfers.c"
+    routines = []
+    checks = ["#include <string.h>", "int main(void) {", "unsigned char a[192], b[192];"]
+    for op in ("memmove", "memcpy", "memset"):
+        for size in (0, 1, 2, 3, 4, 7, 8, 15, 16, 17, 24, 31, 32, 48, 63, 64, 65):
+            name = f"copy_{op}_{size}"
+            arg = "0" if op == "memset" else "s"
+            routines.append(f"void {name}(void *p, void *s) {{ __builtin_{op}(p, {arg}, {size}); }}")
+            checks.append(f"extern void {name}(void *, void *);")
+            for dest, src in ((9, 10), (10, 9), (7, 7)) if op == "memmove" else ((11, 89),):
+                rhs = "0" if op == "memset" else f"b+{src}"
+                checks.extend(["for (int i=0; i<192; ++i) a[i]=b[i]=i*17+5;",
+                               f"{name}(a+{dest}, a+{src}); {op}(b+{dest}, {rhs}, {size});",
+                               f"if (memcmp(a,b,sizeof a)) return {size + 1};"])
+    copies.write_text("\n".join(routines))
+    oracle.write_text("\n".join([*checks, "return 0; }"]))
+    subprocess.run([launcher, "clang", "-O0", "-Xclang", "-disable-llvm-passes",
+                    "-c", copies, "-o", obj], cwd=root, env=env, check=True)
+    subprocess.run(["clang", oracle, obj, "-o", exe], check=True)
+    subprocess.run([exe], check=True)
+
     atomic = root / "atomic test.c"
     atomic.write_text("""#include <stdatomic.h>
 _Atomic int a;
@@ -279,9 +303,20 @@ int main(void) {
         assert opcode in asm, asm
     subprocess.run(["clang", obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
+    # Only the explicitly selected LLVM backend can use the system
+    # compiler for object generation. Keep the rejecting PATH for direct runs.
+    for flags in ([], ["-flto=thin"]):
+        dep.unlink()
+        subprocess.run([launcher, "--llvm", command[1], *flags, *command[2:]],
+                       cwd=root, check=True)
+        assert "stdatomic.h" in dep.read_text()
+        subprocess.run(["clang", *flags, obj, "-o", exe], check=True)
+        subprocess.run([exe], check=True)
     original = obj.read_bytes()
     atomic.write_text('void bad(void) { __asm__ volatile("nop"); }')
     result = subprocess.run(command, cwd=root, env=env, capture_output=True)
+    assert result.returncode and obj.read_bytes() == original and not list(root.glob(".lispect-cc-*"))
+    result = subprocess.run([launcher, "--llvm", *command[1:]], cwd=root, capture_output=True)
     assert result.returncode and obj.read_bytes() == original and not list(root.glob(".lispect-cc-*"))
 
     # Throw from the system C++ runtime across a Lispect frame with
@@ -316,6 +351,50 @@ int main() {
     subprocess.run(["clang++", throwing, obj, "-o", exe], check=True)
     subprocess.run([exe], check=True)
 
+    # Distinct normal and exceptional phi tuples share each invoke.
+    # A throw must restore the correct pair without disturbing x0/x1.
+    program = subprocess.check_output([unit, "--import"], input=b"""declare i32 @__gxx_personality_v0(...)
+declare i64 @risky(i64)
+declare void @report(i64, i64)
+
+define i64 @select_path(i64 %x, i64 %y) personality ptr @__gxx_personality_v0 {
+entry:
+  %flag = icmp slt i64 %x, %y
+  br i1 %flag, label %left, label %right
+left:
+  %a = invoke i64 @risky(i64 %x)
+          to label %ok unwind label %fail
+right:
+  %b = invoke i64 @risky(i64 %y)
+          to label %ok unwind label %fail
+ok:
+  %v = phi i64 [ %a, %left ], [ %b, %right ]
+  ret i64 %v
+fail:
+  %small = phi i64 [ %x, %left ], [ %y, %right ]
+  %large = phi i64 [ %y, %left ], [ %x, %right ]
+  %caught = landingpad { ptr, i32 }
+          cleanup
+  call void @report(i64 %small, i64 %large)
+  resume { ptr, i32 } %caught
+}
+""")
+    handler = root / "landing.o"
+    subprocess.run([unit, "--unit", "-", handler], input=program, env=env, check=True)
+    throwing.write_text("""#include <cassert>
+extern "C" long select_path(long, long);
+static long a, b;
+extern "C" long risky(long x) { if (x<0) throw x; return 2*x; }
+extern "C" void report(long x,long y) { a=x; b=y; }
+int main(){
+  assert(select_path(6,2)==4 && select_path(1,4)==2 && a==0 && b==0);
+  try { select_path(-5, 3); return 1; } catch (long v) {assert(v==-5 && a==-5 && b==3);}
+  try { select_path(43, -81); return 2; } catch (long v) {assert(v==-81 && a==-81 && b==43);}
+}
+""")
+    subprocess.run(["clang++", throwing, handler, "-o", exe], check=True)
+    subprocess.run([exe], check=True, timeout=5)
+
     text = root / "strings.c"
     text.write_text(r'''#include <stdio.h>
 int main(void) {
@@ -328,9 +407,19 @@ int main(void) {
     assert output(exe) == "日本語\nC -12 1234567890123 42\n"
     previous = exe.read_bytes()
     broken = root / "broken.cpp"
+    # An ordinary FP64 definition now compiles through the direct
+    # frontend. Check its ABI before testing the missing entry point.
+    twice = "double twice(double x) { return x+x; }"
+    broken.write_text(twice)
+    compile_file(broken, "--arm64", "--no-clang", "-c", dest=obj)
+    assert "fadd" in output("otool", "-tv", obj)
+    caller = root / "caller.cpp"
+    caller.write_text("double twice(double); int main(){return twice(-2.25) != -4.5;}\n")
+    subprocess.run(["clang++", caller, obj, "-o", ref], check=True)
+    subprocess.run([ref], check=True)
     for code, reason in (("int main( {", "broken.cpp"),
                          ('int main() { __asm__ volatile("nop"); }', "cannot translate"),
-                         ("double twice(double x) { return x+x; }", "arm64:"),
+                         (twice, "link: missing main"),
                          ("thread_local int x = 0; int main() { return ++x; }", "cannot translate")):
         broken.write_text(code)
         result = subprocess.run([cli, "compile", broken, "--arm64", "-o", exe], text=True,

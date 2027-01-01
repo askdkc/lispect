@@ -3,6 +3,16 @@ set -eu
 root=$1
 shift
 case "${1-}" in
+    compile-c-closed) shift; exec python3 -B "$root/tools/c-family-closed.py" "$@" ;;
+    compile-owned) shift; exec python3 -B "$root/tools/ownership-build.py" "$@" ;;
+esac
+case "${1-}:${2-}:${3-}" in
+    *.c:*.c:*.c|*.cpp:*.cpp:*.cpp|*.cc:*.cc:*.cc|*.cxx:*.cxx:*.cxx)
+        exec python3 -B "$root/tools/c-family-closed.py" "$@" ;;
+    *.swift:*.swift:*.swift) exec python3 -B "$root/tools/ownership-build.py" swift "$@" ;;
+    *.m:*.m:*.m) exec python3 -B "$root/tools/ownership-build.py" objc "$@" ;;
+esac
+case "${1-}" in
     *.go|*.php)
         host="$root/lispect"
         if [ ! -x "$host" ]; then
@@ -52,7 +62,7 @@ for flag do
             case "$flag" in
                 -o) expect=output; continue ;;
                 -o?*) dest=${flag#-o}; continue ;;
-                -I|-D|-std|--std|-framework) expect=value ;;
+                -I|-D|-std|--std|-framework|--opt-in|--disable-rule) expect=value ;;
             esac ;;
     esac
     set -- "$@" "$flag"
@@ -82,7 +92,7 @@ if [ -x "$root/lispect" ]; then
                 emacs-macho.lisp emacs-object.lisp emacs-asm.lisp emacs-stack-validation.lisp
             /usr/bin/sed '$d' emacs-ssa-arm64.lisp
             /usr/bin/sed '$d' emacs-link.lisp
-            /bin/cat ir-c-family.lisp ir-cli.lisp
+            /bin/cat ir-c-family.lisp ir-c-reductions.lisp ir-c-words.lisp ir-c-effects.lisp ir-c-loops.lisp ir-cli.lisp
         } | "$root/lispect" build --arm64 - -o "$unit"
     )
 else

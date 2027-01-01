@@ -1,0 +1,45 @@
+// FILE Duplicate.swift
+public func duplicate<T>(_ x:T)->(T,T) { (x,x) }
+public nonisolated(unsafe) var effects=0
+public func effectDuplicate<T>(_ x:T)->(T,T) { effects += 1; return (x,x) }
+public final class Ref {
+ public let value:Int
+ public init(_ i:Int){value=i}
+ deinit { deaths += 1 }
+}
+public nonisolated(unsafe) var deaths=0
+// FILE UseDup.swift
+import Duplicate
+public func sum(_ x:Ref,_ n:Int)->Int {var s=0;for i in 0..<n {let (a,b)=duplicate(x);s &+= a.value &+ b.value &+ i};return s}
+public func pair(_ x:Ref)->(Ref,Ref){duplicate(x)}
+public func effect(_ x:Ref)->(Ref,Ref){effectDuplicate(x)}
+public func generic<T>(_ x:T)->(T,T){duplicate(x)}
+// FILE Driver.swift
+import Duplicate
+import UseDup
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000 {
+  let x=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i
+  weak var w:Ref?
+  do {
+   let o=Ref(x);w=o
+   let p=pair(o);let e=effect(o);let g=generic(o)
+   precondition(p.0===o && p.1===o && e.0===o && e.1===o && g.0===o && g.1===o)
+   let n=i%100;var expected=0;for k in 0..<n {expected &+= x &+ x &+ k}
+   precondition(sum(o,n)==expected && w != nil)
+  }
+  precondition(w==nil && deaths==i+1)
+  let t=generic(String(i));precondition(t.0==String(i) && t.1==String(i))
+ }
+ for i in 0..<1000 {
+  var a:Ref?;var b:Ref?;weak var w:Ref?
+  do {let o=Ref(i);w=o;let p=pair(o);a=p.0;b=p.1}
+  precondition(a===b && w != nil && deaths==1000+i)
+  a=nil;precondition(b?.value==i && w != nil && deaths==1000+i)
+  b=nil;precondition(w==nil && deaths==1001+i)
+ }
+ precondition(effects==1000)
+ print("1000 reference copies, identity, effects, weak and deinit pass")
+} else { let n=Int(arg)!;let o=Ref(7);let t=DispatchTime.now().uptimeNanoseconds;let r=sum(o,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==14*n+n*(n-1)/2);print(r,e)}

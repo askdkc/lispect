@@ -1,0 +1,28 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t trailing(uint64_t x) { uint32_t c=0; while(c<64 && (x & (UINT64_C(1)<<c))==0) ++c; return c; }
+uint32_t trailing_ctl(uint64_t x) { uint32_t c=0; while(c<63 && (x & (UINT64_C(1)<<c))==0) ++c; return c; }
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t trailing(uint64_t),trailing_ctl(uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint32_t ref(uint64_t x,unsigned n){unsigned j=0;while(j<n && !(x & (1ULL<<j)))++j;return j;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t x=s<<(i&63);assert(trailing(x)==ref(x,64));assert(trailing_ctl(x)==ref(x,63));}for(unsigned i=0;i<64;i++)assert(trailing(1ULL<<i)==i);assert(trailing(0)==64);assert(trailing_ctl(0)==63);puts("65536 random, 64 basis, zero and 63-bit control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=trailing(s<<(i&63));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

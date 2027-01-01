@@ -343,6 +343,13 @@
                (= ty "ptr") (= (get sig 1) "variadic") (= (size sig) 4)
                (= (get sig 2) "ptr") (= (get sig 3) "ptr"))
       (set-tag! (at sig 1) "objc"))
+    ; Swift also declares Darwin's selector-specific linker stubs as
+    ; void (). Their real ABI still starts with receiver and selector.
+    ; Do not give arbitrary no-argument declarations a variadic ABI.
+    (when (and (begins fn "@\"objc_msgSend$") (dialect-suffix fn "\"")
+               (> (bytes fn) (bytes "@\"objc_msgSend$\"")) (= prefix "")
+               (= ty "void") (= (size decl) 5))
+      (set-tag! (at sig 1) "objc") (put sig "ptr") (put sig "ptr"))
     (eu-set-convention sig prefix)
     (name-insert table sig)
     (let ((text (cat4 "declare " (if (= prefix "") "" (cat prefix " ")) ty
@@ -486,6 +493,13 @@
              (put args (if (group? a) (eu-typed f (eu-ty (at a 0)) (at a 1)) (decimal (eu-num a)))) 0))
          (cat3 op " " (join args ", "))))
       ((or (= op "freeze") (= op "fneg")) (arity x 1) (cat3 op " " (eu-typed f ty (at x 1))))
+      ((= op "rbit")
+       (arity x 2)
+       (let ((attrs (eu-text (at x 2))) (v (at x 1)))
+         (require (and (= ty "i64") (li-rbit-attrs attrs)
+                       (or (integer? (tag v)) (and (= (tag v) "\"") (integer? (eu-text v)))))
+                  "unit: invalid rbit")
+         (cat4 (li-rbit-head) "(i64 " (eu-value f ty v) (cat ")" attrs))))
       ((= op "invoke") (eu-call signatures f ty x))
       (else (error (cat "unit: unsupported expression " op)) ""))))
 
@@ -820,6 +834,15 @@
 (defun eu-two-ranges ((fn str)) bool
   (or (= fn "@memcmp") (= fn "@bcmp") (= fn "@memcpy") (= fn "@memmove")
       (begins fn "@llvm.memcpy.") (begins fn "@llvm.memmove.")))
+; Weak operations access Objective-C storage, not just the value of
+; the object. Both slot arguments of moveWeak are mutated.
+(defun eu-weak-load ((fn str)) bool
+  (or (= fn "@llvm.objc.loadWeak") (= fn "@llvm.objc.loadWeakRetained")))
+(defun eu-weak-pair ((fn str)) bool
+  (or (= fn "@llvm.objc.copyWeak") (= fn "@llvm.objc.moveWeak")))
+(defun eu-weak-slot ((fn str)) bool
+  (or (eu-weak-load fn) (eu-weak-pair fn) (= fn "@llvm.objc.initWeak")
+      (= fn "@llvm.objc.storeWeak") (= fn "@llvm.objc.destroyWeak")))
 ; Older Clang emits (i64 extent, ptr object), newer LLVM emits (ptr object).
 ; Both change the same ownership state and invalidate the same spill facts.
 (defun eu-lifetime-address ((slots node) (x node)) node
@@ -832,6 +855,14 @@
 (defun eu-call-memory ((slots node) (block i64) (x node)) unit
   (let ((fn (eu-callee x)))
     (cond
+      ((eu-weak-slot fn)
+       (let ((single (or (eu-weak-load fn) (= fn "@llvm.objc.destroyWeak"))))
+         (require (and (= (size x) (if single 7 8))
+                       (= (head (at x 6)) "ptr") (or single (= (head (at x 7)) "ptr")))
+                  "unit: invalid weak arguments")
+         (eu-access slots block (at (at x 6) 2) 8 (not (eu-weak-load fn)))
+         (when (eu-weak-pair fn)
+           (eu-access slots block (at (at x 7) 2) 8 (= fn "@llvm.objc.moveWeak")))))
       ((or (= fn "@llvm.lifetime.start.p0") (= fn "@llvm.lifetime.end.p0"))
        (let ((a (eu-lifetime-address slots x)))
          (when (found a)
@@ -1630,6 +1661,10 @@ check:
           ((= (head x) "read")
            (let ((w (eu-access-width records (eu-ty (at (eu-slot f (at s 1)) 0)))))
              (when (> w 0) (eu-span f slots (at x 2) (decimal w) guards))))
+          ((eu-weak-slot fn)
+           (eu-range-span symbols f slots (at (at x 6) 2) "8" (not (eu-weak-load fn)) guards)
+           (when (eu-weak-pair fn)
+             (eu-range-span symbols f slots (at (at x 7) 2) "8" (= fn "@llvm.objc.moveWeak") guards)))
           ((> (eu-byte-count fn) 0)
            (let ((width (eu-size-arg f x (eu-byte-count fn))))
              (when (/= (eu-pattern fn) "") (set-tag! guards (eu-pattern fn)))
@@ -2080,8 +2115,13 @@ check:
                      (ir-ao-value c (at x 3) prev v) (ir-ao-value c (at x 4) prev v)))))
          (selected (ao-selected root (ir-bits ty)))
          (seq (ao-schedule selected false)))
-    ; A failed register allocation leaves the checked sequence intact.
-    (when (found seq)
+    ; Keep the scalar scheduler out of the volatile SSA bank x0..x7.
+    ; Remap its first seven temporaries to x8..x11 and x13..x15. The
+    ; frame loader reserves x12. Leave wider checked sequences intact.
+    (when (and (found seq) (fold (i 0 (size seq)) (fits true)
+                          (let ((r (ao-reg (at seq i)))) (and fits (>= r 4) (<= r 10)))))
+      (each seq (lambda ((v node)) unit
+        (let ((r (ao-reg v))) (move (at v 2) (+ r (if (< r 8) 4 5))))))
       ; Preserve use multiplicity for the enclosing function's
       ; cross-block allocation even when the DAG interns its inputs.
       (when (= (tag selected) "ssa") (put seq-inputs (get selected 0)))
@@ -2122,8 +2162,8 @@ check:
     (ao-reg (at seq (- (size seq) 1)))))
 
 ; Recognize a full typed fold, including its zero-trip edge. The
-; native series proof checks that the carry occurs once and the step
-; is affine in the index. Never speculate a load, call or guard.
+; shared selector requires one positive carry and a polynomial of
+; degree at most three in the index. Never speculate a load, call or guard.
 (defun ir-series-bound ((v node) (n i64)) bool
   (if (integer? (tag v)) (and (>= (pos v) 0) (< (pos v) n))
     (ir-ao-input v "i64")))
@@ -2153,9 +2193,11 @@ check:
              (root (at values (eu-num (at (at end 1) 2)))))
         (if (and (= (tag inc) "+") (= (tag (ao-arg inc 0)) "index")
                  (ao-is (ao-arg inc 1) 1) (found root))
-          (let ((seq (ao-schedule root false)))
-            (if (and (found seq) (ao-series? seq root))
-              (add (add (add (two "series" (at start 1) limit) (at start 2)) seq) root)
+          (let* ((seq (ao-schedule root false)) (degree (ao-series-degree seq root)))
+            (if (>= degree 0)
+              (let ((plan (add (two "series" (at start 1) limit) (at start 2))))
+                (push! plan seq) (push! plan root) (push! plan (iv-num degree))
+                (push! plan values) (add plan fn))
               (missing)))
           (missing)))
       (missing))))
@@ -2182,7 +2224,70 @@ check:
           (ir-series-graph fn (at entry 1) (at (at test 2) 5) (at fn 7))
           (missing)))
       (missing))))
-(defun ir-series-emit ((o node) (plan node)) unit
+; Validate the actual SSA edges using the definition map retained by
+; extraction. A numeric slot must refer to that very value. A quoted
+; constant instead supplies its own bits, even if the spellings match.
+(defun ir-series-child ((values node) (input node) (v node)) bool
+  (if (= (tag input) "\"") (and (= (tag v) "imm") (= (get v 0) (eu-text input)))
+    (and (integer? (tag input)) (same-node? v (at values (pos input))))))
+(defun ir-series-literal ((values node) (x node)) node
+  (if (= (tag x) "\"") (node (eu-text x))
+    (let ((v (at values (pos x)))) (if (= (tag v) "imm") (at v 0) (missing)))))
+(defun ir-series-edge ((values node) (s node)) bool
+  (let* ((v (at values (pos (at s 1)))) (rhs (at s 2)) (op (get rhs 1))
+         (a (at rhs 3)) (b (at rhs 4))
+         (l (ir-series-literal values a)) (r (ir-series-literal values b)))
+    (and (iv-arity s "bind" 2) (iv-arity rhs "binary" 4) (= (eu-text (at rhs 2)) "")
+         (cond
+           ((and (found l) (found r))
+            (let ((x (pos l)) (y (pos r)))
+              (ao-is v (cond ((= op "mul") (* x y)) ((= op "add") (+ x y)) ((= op "sub") (- x y))
+                             ((= op "and") (logand x y)) ((= op "or") (logior x y)) (else (logxor x y))))))
+           ((or (and (= op "mul") (= (tag l) "1")) (and (= op "add") (= (tag l) "0")))
+            (ir-series-child values b v))
+           ((or (and (= op "mul") (= (tag r) "1"))
+                (and (= (tag r) "0") (or (= op "add") (= op "sub") (= op "or") (= op "xor"))))
+            (ir-series-child values a v))
+           (else
+             (and (= (tag v) (ir-ao-op op)) (= (size (ao-args v)) 2)
+                  (ir-series-child values a (ao-arg v 0)) (ir-series-child values b (ao-arg v 1))))))))
+(defun ir-series-audit ((fn node) (plan node)) unit
+  (let* ((h (at fn 6)) (test (at h 3)) (cond0 (at test 2)) (branch0 (at h 4))
+         (start (at (at (at fn 5) 3) 1)) (body (at fn 7)) (args (at h 2))
+         (types (at fn 4)) (values (at plan 6)) (ret (at (at fn 8) 3))
+         (back (at (at body (- (size body) 1)) 1))
+         (next (at values (pos (at back 1)))) (idx (at values (pos (at args 0)))))
+    (require
+      (and (same-node? (at plan 7) fn) (= (size fn) 9) (= (get fn 2) "i64")
+           (same-node? (at plan 0) (at start 1)) (same-node? (at plan 2) (at start 2))
+           (same-node? (at plan 1) (at cond0 5))
+           (= (size (at fn 5)) 4) (= (size h) 5) (= (size (at fn 8)) 4)
+           (= (head (at (at fn 5) 3)) "jump") (= (head start) "1")
+           (= (head cond0) "compare") (= (get cond0 1) "icmp")
+           (= (eu-text (at cond0 2)) "slt") (= (get cond0 3) "i64")
+           (= (get cond0 4) (get args 0)) (= (head branch0) "branch") (= (get branch0 1) (get test 1))
+           (= (head (at branch0 2)) "2") (= (head (at branch0 3)) "3")
+           (= (tag idx) "index") (= (tag (at values (pos (at args 1)))) "carry")
+           (= (head (at body (- (size body) 1))) "jump") (= (head back) "1")
+           (= (tag next) "+") (same-node? idx (ao-arg next 0)) (ao-is (ao-arg next 1) 1)
+           (same-node? (at plan 4) (at values (pos (at back 2))))
+           (= (head ret) "return") (= (get ret 1) (get args 1))
+           (fold (i 3 (- (size body) 1)) (ok true)
+             (let ((s (at body i)))
+               (and ok (= (get (at types (pos (at s 1))) 0) "i64") (ir-series-edge values s)))))
+      "E_TRANSLATION: series no longer describes its checked CFG")))
+(defun ir-series-select ((fn node) (policy node) (path str)) node
+  (let ((plan (ir-series-plan fn)))
+    (if (not (ag-active policy)) plan
+      (let* ((record (if (found plan) (ag-region policy fn (at plan 3) (at plan 4) (pos (at plan 5)))
+                          (ag-region policy fn (missing) (missing) -1)))
+             (where (cat3 "function-" (decimal (size (at policy 2))) "/cfg")))
+        (when (found policy) (ag-report policy where path record))
+        (if (= (get record 5) "series") (add plan record) (missing))))))
+(defun ir-series-emit ((o node) (fn node) (plan node)) unit
+  (when (> (size plan) 8)
+    (ir-series-audit fn plan)
+    (ag-check (at plan 8) fn (at plan 3) (at plan 4) (pos (at plan 5))))
   ; Stage the three inputs before touching the incoming argument bank.
   (fold (i 0 3) (k 0)
     (let ((v (at plan i)))
@@ -2193,7 +2298,8 @@ check:
     (unless (= (get plan i) (decimal i)) (ao-rr o 2852126720 i 31 (+ 9 i))) 0)
   (arm-word o 3942711327)
   (let ((empty (arm-hole o)))
-    (ao-series o (at plan 3) (at plan 4))
+    (ao-series o (at plan 3) (at plan 4) (pos (at plan 5))
+               (and (> (size plan) 8) (ag-bounded (at plan 8))))
     (ao-jump o empty (arm-pc o) 1409286154))
   (ao-rr o 2852126720 0 31 2)
   (arm-word o 3596551104))

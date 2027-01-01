@@ -1,0 +1,22 @@
+// FILE Once.swift
+nonisolated(unsafe) public var initialized:Int=0
+public enum Global { public static let value:Int = {initialized &+= 1;return 17}() }
+public func get()->Int {Global.value}
+public func changing()->Int {initialized &+= 1;return Global.value}
+// FILE UseOnce.swift
+import Once
+@inline(never) public func twice()->Int {get() &+ get()}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {z &+= get() &+ get() &+ i};return z}
+@inline(never) public func altered()->Int {changing() &+ changing()}
+// FILE Driver.swift
+import Once
+import UseOnce
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ precondition(initialized==0 && loop(0)==0 && initialized==0)
+ DispatchQueue.concurrentPerform(iterations:1000){_ in precondition(twice()==34)}
+ precondition(initialized==1);let r=altered();precondition(r==34 && initialized==3)
+ for i in 0..<1000{precondition(loop(i%10)==34*(i%10)+(i%10)*(i%10-1)/2)}
+ precondition(initialized==3);print("1000 concurrent first access, zero-trip, effect and repeated read checks")
+}else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(initialized==1 && r==34*n+n*(n-1)/2);print(r,e)}

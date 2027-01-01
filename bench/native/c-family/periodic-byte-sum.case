@@ -1,0 +1,33 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t sum_period(const uint8_t *p,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;++i)z+=p[i&15];return z;}
+uint64_t sum_period_ctl(const uint8_t *p,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;++i)z+=p[(i&15)+1];return z;}
+uint64_t sum_period_volatile(const volatile uint8_t *p,uint64_t n){uint64_t z=0;for(uint64_t i=0;i<n;++i)z+=p[i&15];return z;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t sum_period(const uint8_t*,uint64_t),sum_period_ctl(const uint8_t*,uint64_t),sum_period_volatile(const volatile uint8_t*,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(const uint8_t*p,uint64_t n,int ctl){uint64_t s=0;for(uint64_t i=0;i<n;i++)s+=p[(i&15)+ctl];return s;}
+static uint64_t oracle(const uint8_t*p,uint64_t n){__uint128_t s=0;for(unsigned i=0;i<16&&i<n;i++)s+=(__uint128_t)p[i]*((n-1-i)/16+1);return(uint64_t)s;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint8_t a[17];uint64_t s=7,z=0;for(unsigned j=0;j<17;j++){s=s*6364136223846793005ULL+1;a[j]=(uint8_t)(s>>24);}if(argc==2&&!strcmp(argv[1],"edge")){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t n=s;for(unsigned j=0;j<17;j++){s=s*6364136223846793005ULL+1;a[j]=(uint8_t)(s>>24);}assert(sum_period(a,n)==oracle(a,n));}long pg=sysconf(_SC_PAGESIZE);uint8_t*p=(uint8_t*)mmap(0,pg*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect(p+pg,pg,PROT_NONE));for(unsigned i=0;i<256;i++){memset(p,i,pg);for(unsigned j=0;j<=16;j++){assert(sum_period(p+pg-j,j)==oracle(p+pg-j,j));}assert(sum_period(p+pg-16,UINT64_MAX)==oracle(p+pg-16,UINT64_MAX));}assert(sum_period(NULL,0)==0);puts("65536 fullwidth+4352 guard suffixes+256 max+null zero");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t n=s%513;for(unsigned j=0;j<17;j++){s=s*6364136223846793005ULL+1;a[j]=(uint8_t)(s>>24);}assert(sum_period(a,n)==ref(a,n,0));assert(sum_period_ctl(a,n)==ref(a,n,1));assert(sum_period_volatile(a,n)==ref(a,n,0));}puts("65536 random, offset and volatile controls");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;a[i&15]=(uint8_t)(s>>24);z+=sum_period(a,524288+(s&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

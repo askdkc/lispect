@@ -1,0 +1,35 @@
+// FILE Reader.swift
+public final class Payload {
+ public let n: Int
+ @inlinable public init(_ n: Int) { self.n = n }
+}
+public func read(_ value: Payload) -> Int { value.n }
+public var saved: Payload?
+public func escape(_ value: Payload) -> Int { saved = value; return value.n }
+public var destroyed = 0
+public final class Tracked {
+ public let n: Int
+ @inlinable public init(_ n: Int) { self.n = n }
+ deinit { destroyed += 1 }
+}
+public func trackRead(_ value: Tracked) -> Int { value.n }
+public var reads = 0
+public func effectRead(_ value: Tracked)->Int { reads += 1; return value.n }
+// FILE Observe.swift
+import Reader
+@inline(never) public func observeLoop(_ box: Tracked, _ rounds: Int, _ seed: Int) -> Int {
+ var total = seed
+ for i in 0..<rounds { total &+= trackRead(box) &+ i }
+ return total
+}
+@inline(never) public func effectLoop(_ box: Tracked, _ rounds: Int) -> Int { var sum = 0;for _ in 0..<rounds {sum &+= effectRead(box)};return sum }
+// FILE Driver.swift
+import Reader
+import Observe
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check" {
+ var expectedReads=0
+ for i in 0..<1000 {weak var w:Tracked?;do{let box=Tracked(i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i);w=box;let n=i%101;var sum=i;var effects=0;for j in 0..<n {sum &+= box.n &+ j; effects &+= box.n};precondition(observeLoop(box,n,i)==sum);precondition(effectLoop(box,n)==effects);expectedReads+=n;precondition(w===box && destroyed==i)};precondition(w==nil && destroyed==i+1)}
+ precondition(reads==expectedReads);print("1000 outputs, exact live/dead weak refs & observation effects")
+} else {let n=Int(a)!;let b=Tracked(7);let t=DispatchTime.now().uptimeNanoseconds;let r=observeLoop(b,n,9);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(r==9+n*7+n*(n-1)/2);print(r,elapsed)}

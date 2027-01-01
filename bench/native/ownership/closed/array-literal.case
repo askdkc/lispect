@@ -1,0 +1,28 @@
+// FILE Pair.swift
+public final class Ref{public let value:Int;public init(_ x:Int){value=x};deinit{deaths+=1}}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public func pair(_ x:[Ref])->Int{x[0].value &+ x[1].value}
+public func effectPair(_ x:[Ref])->Int{effects += 1;return x[0].value &+ x[1].value}
+// FILE UsePair.swift
+import Pair
+public func loop(_ a:Ref,_ b:Ref,_ n:Int)->Int{var s=0;for i in 0..<n{s &+= pair([a,b]) &+ i};return s}
+public func direct(_ a:Ref,_ b:Ref)->Int{pair([a,b])}
+public func unknown(_ a:[Ref])->Int{pair(a)}
+public func effect(_ a:Ref,_ b:Ref)->Int{effectPair([a,b])}
+// FILE Driver.swift
+import Pair
+import UsePair
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;let y=i
+  var expect=0;for k in 0..<n{expect &+= x &+ y &+ k}
+  weak var a:Ref?;weak var b:Ref?
+  do{let p=Ref(x);let q=Ref(y);a=p;b=q
+   precondition(loop(p,q,n)==expect && direct(p,q)==x &+ y && direct(p,p)==x &+ x && unknown([p,q])==x &+ y && effect(p,q)==x &+ y && a===p && b===q)
+  };precondition(a==nil && b==nil && deaths==2*(i+1))
+ };precondition(effects==1000);print("1000 literal array, aliases, weak/deinit, effects and overflow pass")
+}else if arg=="trap"{print(unknown([Ref(1)]))}
+else{let n=Int(arg)!;let a=Ref(7);let b=Ref(11);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(a,b,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==18*n+n*(n-1)/2);print(r,e)}

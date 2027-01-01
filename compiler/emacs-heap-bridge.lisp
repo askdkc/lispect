@@ -1179,6 +1179,177 @@ b _abort")
 (defun hp-project-memory () str (hp-project-part "memory.lisp" (hp-memory-source)))
 (defun hp-project-emacs () str (hp-project-part "emacs.lisp" (hp-emacs-source)))
 
+; Fuse the four checked word helpers only when the whole call chain
+; matches, including failure behavior. A nonnegative capacity makes
+; unsigned offset/length comparisons reject negative operands as well.
+(defun hp-memory-words? ((defs node)) bool
+  (let ((want (read-all "
+    (defun lp_mem_span ((base i64) (cap i64) (off i64) (n i64)) i64
+      (if (and (> base 0) (>= cap 0) (<= cap (- 9223372036854775807 base))
+               (>= off 0) (<= off cap) (>= n 0) (<= n (- cap off)))
+          (+ base off) 0))
+    (defun lp_mem_word ((base i64) (cap i64) (off i64)) i64
+      (if (= (logand (logior base off) 7) 0) (lp_mem_span base cap off 8) 0))
+    (defun lp_mem_read ((base i64) (cap i64) (off i64)) i64
+      (let* ((p (lp_mem_word base cap off))) (if (= p 0) (sys_abort) (ld p))))
+    (defun lp_mem_write ((base i64) (cap i64) (off i64) (word i64)) i64
+      (let* ((p (lp_mem_word base cap off))) (if (= p 0) (sys_abort) (st p word))) 0)")))
+    (fold (i 0 (size want)) (ok true)
+      (and ok (fold (j 0 (size defs)) (found0 false) (or found0 (iv-same (at want i) (at defs j))))))))
+(defun hp-word-code ((name str)) str
+  (let ((head (cat3 "_rt_" name ":\ncmp x0,#0\nb.le 1f\n")))
+    (if (= name "lp_mem_span")
+      (cat head "tbnz x1,#63,1f
+add x9,x0,x1
+tbnz x9,#63,1f
+cmp x2,x1
+b.hi 1f
+sub x9,x1,x2
+cmp x3,x9
+b.hi 1f
+add x0,x0,x2
+ret
+1: mov x0,#0
+ret")
+      (cat3 head "cmp x1,#8
+b.lt 1f
+add x9,x0,x1
+tbnz x9,#63,1f
+orr x9,x0,x2
+tst x9,#7
+b.ne 1f
+sub x9,x1,#8
+cmp x2,x9
+b.hi 1f
+add x0,x0,x2
+" (cond ((= name "lp_mem_word") "ret\n1: mov x0,#0\nret")
+        ((= name "lp_mem_read") "ldr x0,[x0]\nret\n1: b _abort")
+        (else "str x3,[x0]\nmov x0,#0\nret\n1: b _abort"))))))
+; The empty interval never reads DATA. Hoist only the invariant checks
+; and retain the exact wrapping midpoint and unsigned bound at each load.
+(defun hp-cache-lower? ((d node)) bool
+  (iv-same d (at (read-all "
+    (defun lp_cache_lower ((data i64) (cap i64) (lo i64) (hi i64) (pos i64)) i64
+      (if (>= lo hi) lo
+        (let* ((mid (+ lo (shr (- hi lo) 1))))
+          (if (< (lp_mem_read data cap (* mid 8)) pos)
+            (lp_cache_lower data cap (+ mid 1) hi pos)
+            (lp_cache_lower data cap lo mid pos)))))") 0)))
+(defun hp-cache-lower-code () str
+  "_rt_lp_cache_lower:
+cmp x2,x3
+b.ge 3f
+cmp x0,#0
+b.le 4f
+cmp x1,#8
+b.lt 4f
+add x9,x0,x1
+tbnz x9,#63,4f
+tst x0,#7
+b.ne 4f
+sub x1,x1,#8
+mov x7,#1
+mov x8,#3
+1: sub x5,x3,x2
+asr x5,x5,x7
+add x5,x5,x2
+lsl x6,x5,x8
+cmp x6,x1
+b.hi 4f
+add x6,x0,x6
+ldr x6,[x6]
+cmp x6,x4
+b.ge 2f
+add x2,x5,#1
+cmp x2,x3
+b.lt 1b
+b 3f
+2: mov x3,x5
+cmp x2,x3
+b.lt 1b
+3: mov x0,x2
+ret
+4: b _abort")
+
+; Fuse the checked registry range test and its tail-recursive tree walk.
+; A hint never supplies bounds: reload both endpoints from the live record.
+; The registry serializes mutations. Invalidate before freeing the record,
+; including a successor removed by the two-child deletion case.
+(defun hp-lookup? ((defs node)) bool
+  (let ((want (read-all "
+    (defun lp_rb_lookup ((p i64) (key i64)) i64
+      (if (= p (rb_nil)) p
+        (if (< key (rb_start p)) (lp_rb_lookup (rb_left p) key)
+          (if (>= key (rb_end p)) (lp_rb_lookup (rb_right p) key) p))))
+    (defun lp_mem_find ((key i64)) i64
+      (if (or (< key (rb_low)) (>= key (rb_high))) (rb_nil)
+        (lp_rb_lookup (rb_root) key)))")))
+    (= (fold (i 0 (size defs)) (n 0)
+         (let ((d (at defs i)))
+           (if (or (iv-same d (at want 0)) (iv-same d (at want 1))) (+ n 1) n))) 2)))
+(defun hp-lookup-code () str
+  "_rt_lp_mem_find:
+adrp x9,_lp_mem_z@PAGE
+add x9,x9,_lp_mem_z@PAGEOFF
+ldp x2,x3,[x9,#72]
+cmp x0,x2
+b.lt 5f
+cmp x0,x3
+b.ge 5f
+ldr x1,[x9,#96]
+cbz x1,1f
+ldp x2,x3,[x1,#24]
+cmp x0,x2
+b.lt 1f
+cmp x0,x3
+b.lt 4f
+1: ldr x1,[x9,#64]
+2: cmp x1,x9
+b.eq 5f
+ldp x2,x3,[x1,#24]
+cmp x0,x2
+b.lt 3f
+cmp x0,x3
+b.lt 6f
+ldr x1,[x1,#8]
+b 2b
+3: ldr x1,[x1]
+b 2b
+6: str x1,[x9,#96]
+4: mov x0,x1
+ret
+5: mov x0,x9
+ret")
+
+; Keep the insertion bounds in x2/x3 throughout the walk. The sentinel
+; check precedes every dereference, and either adjacent endpoint is legal.
+(defun hp-insertion? ((d node)) bool
+  (iv-same d (at (read-all "
+    (defun lp_rb_parent_for ((p i64) (parent i64) (lo i64) (hi i64)) i64
+      (if (= p (rb_nil)) parent
+        (if (<= hi (rb_start p)) (lp_rb_parent_for (rb_left p) p lo hi)
+          (if (>= lo (rb_end p)) (lp_rb_parent_for (rb_right p) p lo hi)
+            (host_bad_registry)))))") 0)))
+(defun hp-insertion-code () str
+  "_rt_lp_rb_parent_for:
+adrp x9,_lp_mem_z@PAGE
+add x9,x9,_lp_mem_z@PAGEOFF
+1: cmp x0,x9
+b.eq 3f
+mov x1,x0
+ldp x4,x5,[x0,#24]
+cmp x3,x4
+b.le 2f
+cmp x2,x5
+b.lt 4f
+ldr x0,[x1,#8]
+b 1b
+2: ldr x0,[x1]
+b 1b
+3: mov x0,x1
+ret
+4: b _lp_host_invalid")
+
 (defun hp-memory-native ((labels i64) (source str) (emit bool) (port bool)) unit
   (let* ((bindings (node "")) (decls (node "")) (defs (nm-checked source))
          (pieces (node "")))
@@ -1206,7 +1377,7 @@ b _abort")
                  (rb_nil 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nmov x0,x9\")
                  (rb_null 0 \"mov x0,#0\")
                  (rb_allocate 0 \"mov x0,#64\\nbl _rt_lp_xmalloc\")
-                 (rb_retire 1 \"bl _rt_lp_xfree\")
+                 (rb_retire 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr xzr,[x9,#96]\\nbl _rt_lp_xfree\")
                  (host_bad_registry 0 \"bl _lp_host_invalid\")
                  (rb_left 1 \"ldr x0,[x0,#0]\")
                  (rb_set_left 2 \"str x1,[x0,#0]\")
@@ -1229,7 +1400,7 @@ b _abort")
                  (rb_root 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#64]\")
                  (rb_set_root 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#64]\")
                  (rb_low 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#72]\")
-                 (rb_set_low 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#72]\")
+                 (rb_set_low 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr xzr,[x9,#96]\\nstr x0,[x9,#72]\")
                  (rb_high 0 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nldr x0,[x9,#80]\")
                  (rb_set_high 1 \"adrp x9,_lp_mem_z@PAGE\\nadd x9,x9,_lp_mem_z@PAGEOFF\\nstr x0,[x9,#80]\")
                  (host_oom 1 \"bl _memory_full\")
@@ -1276,7 +1447,7 @@ b _abort")
                     (= (get d 3) "i64") (<= (size (at d 2)) 8)) "memory ABI")
       (push! bindings (two (get d 1) (iv-num (size (at d 2))) (node (cat "bl _rt_" (get d 1)))))))
     (when emit
-      (let ((c (rt-context bindings 0)))
+      (let ((c (rt-context bindings 0)) (words (hp-memory-words? defs)))
         (move c labels)
         (print ".text\n.p2align 2")
         (let ((first (if port (+ (size (read-all (hp-memory-source))) (if (= (arg 0) "posix-assembly") (size (read-all (hp-emacs-source))) 0)) 0)))
@@ -1284,13 +1455,713 @@ b _abort")
             (let ((d (at defs i)))
               (unless (and (= (arg 0) "emacs-base") (ml-mark? (get d 1)))
                 (print (cat ".private_extern _rt_" (get d 1)))
-                (if (hp-reverse-fold? d) (print (hp-reverse-code)) (rt-function c d)))) 0)
+                (cond ((hp-reverse-fold? d) (print (hp-reverse-code)))
+                      ((and words (or (= (get d 1) "lp_mem_span") (= (get d 1) "lp_mem_word")
+                                      (= (get d 1) "lp_mem_read") (= (get d 1) "lp_mem_write")))
+                       (print (hp-word-code (get d 1))))
+                      ((and words (= (get d 1) "lp_cache_lower") (hp-cache-lower? d))
+                       (print (hp-cache-lower-code)))
+                      ((and (= (get d 1) "lp_mem_find") (hp-lookup? defs)) (print (hp-lookup-code)))
+                      ((and (= (get d 1) "lp_rb_parent_for") (hp-insertion? d)) (print (hp-insertion-code)))
+                      (else (rt-function c d))))) 0)
           (progn0))))))
+
+; The native editor passes a stack floor and the addresses of the depth,
+; data, capacity, ring index and ring. x6 is the existing visitor. x7
+; points to dump start, hot size, bitmap, symbol base, dump end and root.
+; x19..x24 retain the first six arguments. x25..x28 retain the symbol
+; base, dump start, hot size and bitmap. All state is per traversal.
+(defun hp-drain-code () unit
+  (print ".text
+.p2align 2
+.private_extern _lp_gc_drain
+_lp_gc_drain:
+stp x29,x30,[sp,#-16]!
+mov x29,sp
+stp x19,x20,[sp,#-16]!
+stp x21,x22,[sp,#-16]!
+stp x23,x24,[sp,#-16]!
+stp x25,x26,[sp,#-16]!
+stp x27,x28,[sp,#-16]!
+stp x6,x7,[sp,#-16]!
+mov x19,x0
+mov x20,x1
+mov x21,x2
+mov x22,x3
+mov x23,x4
+mov x24,x5
+ldp x26,x27,[x7]
+ldp x28,x25,[x7,#16]
+mov x30,#1")
+  ; Reacquire every borrowed stack address after a callback. Validate the
+  ; floor, depth, capacity, history index and address arithmetic together.
+  ; The return address is saved. Use x30 to distinguish the initial
+  ; root from a callback return, including when the mark stack is empty.
+  (print "Lgc_load:
+ldr x8,[x21]
+ldr x2,[x20]
+ldr x3,[x22]
+ldr w4,[x23]
+cmp x4,#512
+b.hs Lgc_bad
+cmp x2,x19
+b.lo Lgc_bad
+cmp x2,x3
+b.hi Lgc_bad
+lsr x9,x3,#59
+cbnz x9,Lgc_bad
+mov x9,#4
+lsl x1,x19,x9
+lsl x2,x2,x9
+lsl x3,x3,x9
+add x1,x1,x8
+add x2,x2,x8
+adds x3,x3,x8
+b.hs Lgc_bad
+mov x5,#7
+mov x6,#4088
+mov x7,#1
+mov x15,#0
+sub x15,x15,#4
+mov x16,#31
+mov x17,#3
+mov x9,#3
+lsl x4,x4,x9
+cbz x8,Lgc_empty_data
+cbz x30,Lgc_pop
+Lgc_first:
+ldr x0,[sp,#8]
+ldr x0,[x0,#40]
+b Lgc_visit
+Lgc_empty_data:
+cbnz x3,Lgc_bad
+cbnz x30,Lgc_first
+b Lgc_done")
+  ; Entries contain a count followed by a value or an ascending range.
+  ; x1, x2, x3 are the floor, next slot and allocation end. x4 is the byte
+  ; offset in the 512-word history ring. The slow visitor owns its own slot.
+  (print "Lgc_pop:
+cmp x2,x1
+b.eq Lgc_done
+ldp x8,x0,[x2,#-16]
+cbnz x8,Lgc_range
+sub x2,x2,#16
+Lgc_visit:
+add x9,x24,x4
+str x0,[x9]
+and x8,x0,x5
+cbz x8,Lgc_symbol
+and x9,x8,x17
+cmp x9,#2
+b.eq Lgc_next
+cmp x0,#7
+b.ls Lgc_reserved
+sub x10,x0,x8
+sub x9,x10,x26
+cmp x9,x27
+b.lo Lgc_hot
+ldr x11,[sp,#8]
+ldr x12,[x11,#32]
+sub x12,x12,x26
+cmp x9,x12
+b.lo Lgc_cold
+cmp x8,#3
+b.eq Lgc_seen_cons
+cmp x8,#5
+b.eq Lgc_other_vector
+cmp x8,#4
+b.ne Lgc_slow
+ldr x9,[x10]
+tbnz x9,#63,Lgc_next
+ldr x11,[x10,#16]
+cbnz x11,Lgc_slow
+movz x11,#32768,lsl #48
+orr x9,x9,x11
+str x9,[x10]
+Lgc_next:
+add x4,x4,#8
+and x4,x4,x6
+b Lgc_pop
+Lgc_reserved:
+cmp x0,#7
+b.eq Lgc_next
+b Lgc_slow
+Lgc_cold:
+cbz x27,Lgc_slow
+cmp x8,#5
+b.eq Lgc_next
+cmp x8,#7
+b.eq Lgc_next
+b Lgc_slow")
+  ; The 32 KiB heap arena contains 2030 aligned cells followed by
+  ; 32 mark words. The variable shift uses the low six index bits.
+  ; Only observe the bit. Leave new cells and runs to lp_visit_full.
+  (print "Lgc_seen_cons:
+tbnz x10,#3,Lgc_slow
+mov x11,#32767
+and x12,x10,x11
+mov x11,#32480
+cmp x12,x11
+b.hs Lgc_slow
+sub x13,x10,x12
+add x13,x13,x11
+lsr x11,x12,#10
+mov x14,#3
+lsl x11,x11,x14
+add x11,x11,x13
+ldr x13,[x11]
+lsr x12,x12,#4
+lsr x13,x13,x12
+tbnz x13,#0,Lgc_next
+b Lgc_slow")
+  ; Marked heap vectors and ordinary built-in subrs have no work.
+  ; Native compiled subrs go through the full visitor.
+  (print "Lgc_other_vector:
+ldr x9,[x10]
+tbnz x9,#63,Lgc_next
+lsr x11,x9,#62
+cmp x11,#1
+b.ne Lgc_slow
+lsr x11,x9,#24
+mov x12,#63
+and x11,x11,x12
+cmp x11,#18
+b.ne Lgc_slow
+ldr x12,[x10,#56]
+cbz x12,Lgc_next
+b Lgc_slow")
+  ; Consume adjacent immediate values and marked symbols in place.
+  ; A symbol in the hot dump uses the bitmap, never its header bit.
+  ; Publish the remaining range before expanding the next child.
+  (print "Lgc_range:
+tbnz x8,#63,Lgc_bad
+cbz x0,Lgc_bad
+Lgc_seq:
+ldr x9,[x0]
+sub x8,x8,#1
+cbz x8,Lgc_last
+add x0,x0,#8
+and x10,x9,x17
+cmp x10,#2
+b.eq Lgc_skip
+and x11,x9,x5
+cbnz x11,Lgc_keep
+add x10,x25,x9
+sub x11,x10,x26
+cmp x11,x27
+b.lo Lgc_rangehot
+ldr w10,[x10]
+tbz x10,#0,Lgc_keep
+Lgc_skip:
+add x10,x24,x4
+str x9,[x10]
+add x4,x4,#8
+and x4,x4,x6
+b Lgc_seq
+Lgc_rangehot:
+lsr x12,x11,#6
+and x12,x12,x15
+add x12,x28,x12
+ldr w12,[x12]
+lsr x13,x11,#3
+and x13,x13,x16
+lsr x12,x12,x13
+tbnz x12,#0,Lgc_skip
+Lgc_keep:
+stp x8,x0,[x2,#-16]
+mov x0,x9
+b Lgc_visit
+Lgc_last:
+sub x2,x2,#16
+mov x0,x9
+b Lgc_visit")
+  ; Symbol tags are offsets from lispsym. Heap and static symbols
+  ; carry their mark bit in the header. Dumped symbols use the map.
+  (print "Lgc_symbol:
+add x10,x25,x0
+sub x9,x10,x26
+cmp x9,x27
+b.lo Lgc_hot
+ldr w11,[x10]
+and x11,x11,x7
+cbnz x11,Lgc_next
+b Lgc_slow")
+  ; Only hot objects have mutable mark bits. One 32-bit word covers
+  ; 256 bytes. Do not commit an unseen bit before choosing the traversal.
+  (print "Lgc_hot:
+lsr x11,x9,#6
+and x11,x11,x15
+add x11,x28,x11
+ldr w12,[x11]
+lsr x13,x9,#3
+and x13,x13,x16
+lsl x13,x7,x13
+and x14,x13,x12
+cbnz x14,Lgc_next
+orr x12,x12,x13
+cmp x8,#3
+b.eq Lgc_cons
+cbz x8,Lgc_plain_symbol
+cmp x8,#4
+b.eq Lgc_string
+cmp x8,#5
+b.ne Lgc_slow
+ldr x14,[x10]
+lsr x8,x14,#32
+cbz x8,Lgc_vector
+lsr x8,x14,#62
+cmp x8,#1
+b.ne Lgc_slow
+lsr x8,x14,#24
+mov x13,#63
+and x8,x8,x13
+cmp x8,#31
+b.ne Lgc_slow
+mov x13,#4095
+and x14,x14,x13")
+  ; A regular vector or closure owns a borrowed range after its header.
+  ; Never push a range beyond the hot region or grow the stack in this loop.
+  (print "Lgc_vector:
+cbz x14,Lgc_mark
+sub x13,x27,x9
+lsr x13,x13,#3
+cmp x14,x13
+b.hs Lgc_slow
+cmp x2,x3
+b.hs Lgc_slow
+add x13,x10,#8
+stp x14,x13,[x2]
+add x2,x2,#16
+b Lgc_mark
+Lgc_string:
+ldr x14,[x10,#16]
+cbnz x14,Lgc_slow
+Lgc_mark:
+str w12,[x11]
+b Lgc_next")
+  ; Visit car before cdr. Fixnums and already marked symbols
+  ; need only their history slot. No cdr push is necessary in this case.
+  (print "Lgc_cons:
+ldp x8,x9,[x10]
+cbz x9,Lgc_head
+and x13,x8,x17
+cmp x13,#2
+b.eq Lgc_simple
+and x13,x8,x5
+cbnz x13,Lgc_push
+add x13,x25,x8
+sub x14,x13,x26
+cmp x14,x27
+b.lo Lgc_carhot
+ldr w13,[x13]
+tbz x13,#0,Lgc_push
+Lgc_simple:
+str w12,[x11]
+add x4,x4,#8
+and x4,x4,x6
+add x13,x24,x4
+str x8,[x13]
+mov x8,x9
+b Lgc_resume
+Lgc_carhot:
+lsr x13,x14,#6
+and x13,x13,x15
+add x13,x28,x13
+ldr w13,[x13]
+lsr x14,x14,#3
+and x14,x14,x16
+lsr x13,x13,x14
+tbnz x13,#0,Lgc_simple
+Lgc_push:
+cmp x2,x3
+b.hs Lgc_slow
+stp xzr,x9,[x2]
+add x2,x2,#16
+Lgc_head:
+str w12,[x11]
+Lgc_resume:
+mov x0,x8
+add x4,x4,#8
+and x4,x4,x6
+b Lgc_visit")
+  ; For plain symbols with no unmarked successor, require that the name
+  ; is a dumped string without intervals. Mark the name after the symbol
+  ; (they can share a word). Push function and plist, then visit value.
+  (print "Lgc_plain_symbol:
+ldr w8,[x10]
+mov x14,#6
+and x8,x8,x14
+cbnz x8,Lgc_slow
+ldr x9,[x10,#40]
+cbz x9,Lgc_bucket_end
+sub x13,x9,x26
+cmp x13,x27
+b.hs Lgc_out_link
+lsr x8,x13,#6
+and x8,x8,x15
+add x8,x28,x8
+ldr w8,[x8]
+lsr x13,x13,#3
+and x13,x13,x16
+lsr x8,x8,x13
+and x8,x8,x7
+cbnz x8,Lgc_bucket_end
+b Lgc_slow
+Lgc_out_link:
+ldr w8,[x9]
+and x8,x8,x7
+cbz x8,Lgc_slow
+Lgc_bucket_end:
+sub x9,x3,x2
+cmp x9,#48
+b.lo Lgc_slow
+ldr x13,[x10,#8]
+sub x13,x13,#4
+sub x9,x13,x26
+cmp x9,x27
+b.hs Lgc_slow
+ldr x8,[x13,#16]
+cbnz x8,Lgc_slow
+str w12,[x11]
+lsr x11,x9,#6
+and x11,x11,x15
+add x11,x28,x11
+ldr w12,[x11]
+lsr x13,x9,#3
+and x13,x13,x16
+lsl x13,x7,x13
+orr x12,x12,x13
+str w12,[x11]
+ldp x8,x9,[x10,#24]
+stp xzr,x8,[x2]
+stp xzr,x9,[x2,#16]
+add x2,x2,#32
+ldr x0,[x10,#16]
+add x4,x4,#8
+and x4,x4,x6
+b Lgc_visit")
+  ; Publish the depth and index before invoking the standard visitor.
+  ; It can grow the stack, run nested visitors or signal a fatal invariant.
+  (print "Lgc_slow:
+sub x9,x2,x1
+lsr x9,x9,#4
+add x9,x9,x19
+str x9,[x20]
+lsr x9,x4,#3
+str w9,[x23]
+ldr x9,[sp]
+blr x9
+mov x30,#0
+b Lgc_load
+Lgc_done:
+str x19,[x20]
+lsr x4,x4,#3
+str w4,[x23]
+add sp,sp,#16
+ldp x27,x28,[sp],#16
+ldp x25,x26,[sp],#16
+ldp x23,x24,[sp],#16
+ldp x21,x22,[sp],#16
+ldp x19,x20,[sp],#16
+ldp x29,x30,[sp],#16
+ret
+Lgc_bad:
+bl _abort"))
+
+; A single bounded alist walk without callbacks or allocations. x0 is
+; the current tail, x1 the event, x2 t and x3 keymap. x4 points to a
+; private array of 514 words (length, dump base, 256 address pairs).
+; x5 points to dump_public. Only the interpreter holding the Emacs lock
+; uses this table. It records no answers and owns no Lisp objects.
+(defun hp-alist-code () unit
+  (print ".text
+.p2align 2
+.private_extern _lp_alist_prefix
+_lp_alist_prefix:
+ldp x6,x7,[x5]
+mov x5,#7
+mov x8,#256
+mov x9,xzr
+ldp x10,x11,[x4]
+cmp x6,x11
+b.ne Lalist_invalidate
+cbz x10,Lalist_next
+ldr x11,[x4,#16]
+b Lalist_test
+Lalist_invalidate:
+mov x10,xzr
+stp xzr,x6,[x4]
+b Lalist_next")
+  ; A matching first address is only a prediction. Never rely on old keys.
+  (print "Lalist_test:
+cmp x0,x11
+b.eq Lalist_try")
+  ; Walk live list cells. Stop at a match, a default or a nested keymap.
+  ; Short and transient lists do not replace a learned run.
+  (print "Lalist_next:
+and x12,x0,x5
+cmp x12,#3
+b.ne Lalist_done
+cmp x0,#7
+b.ls Lalist_done
+sub x12,x0,#3
+ldp x13,x14,[x12]
+and x15,x13,x5
+cmp x15,#3
+b.ne Lalist_done
+cmp x13,#7
+b.ls Lalist_done
+sub x15,x13,#3
+ldr x16,[x15]
+cmp x16,x1
+b.eq Lalist_done
+cmp x16,x2
+b.eq Lalist_done
+cmp x16,x3
+b.eq Lalist_done
+cmp x12,x6
+b.lo Lalist_reset
+cmp x12,x7
+b.hs Lalist_reset
+cmp x15,x6
+b.lo Lalist_reset
+cmp x15,x7
+b.hs Lalist_reset
+add x9,x9,#1
+cmp x9,#12
+b.eq Lalist_fill
+b Lalist_step
+Lalist_reset:
+mov x9,xzr
+Lalist_step:
+mov x0,x14
+sub x8,x8,#1
+cbz x8,Lalist_done
+cbnz x10,Lalist_test
+b Lalist_next")
+  ; Remember only addresses of conses belonging to this loaded dump.
+  ; Both cells stay mapped for its lifetime, even after a keymap mutation.
+  ; x8 is the remaining budget, so x9 can never exceed 256.
+  (print "Lalist_fill:
+add x17,x4,#16
+mov x9,xzr
+Lalist_record:
+stp x0,x13,[x17]
+add x17,x17,#16
+add x9,x9,#1
+mov x0,x14
+sub x8,x8,#1
+cbz x8,Lalist_store
+and x12,x0,x5
+cmp x12,#3
+b.ne Lalist_store
+cmp x0,#7
+b.ls Lalist_store
+sub x12,x0,#3
+cmp x12,x6
+b.lo Lalist_store
+cmp x12,x7
+b.hs Lalist_store
+ldp x13,x14,[x12]
+and x15,x13,x5
+cmp x15,#3
+b.ne Lalist_store
+cmp x13,#7
+b.ls Lalist_store
+sub x15,x13,#3
+cmp x15,x6
+b.lo Lalist_store
+cmp x15,x7
+b.hs Lalist_store
+ldr x16,[x15]
+cmp x16,x1
+b.eq Lalist_store
+cmp x16,x2
+b.eq Lalist_store
+cmp x16,x3
+b.eq Lalist_store
+b Lalist_record
+Lalist_store:
+str x9,[x4]
+Lalist_done:
+ret")
+  ; Read independent address pairs from the table to avoid a dependency
+  ; chain through cdr. Each such address is stable. Confirm that it is
+  ; still the live pair before acting on its current key. A rewritten link
+  ; restarts scalar traversal from the last verified tail in x0. A new
+  ; prefix may leave fewer than the original number of steps available.
+  (print "Lalist_try:
+cmp x10,#256
+b.hi Lalist_invalidate
+cmp x10,x8
+b.ls Lalist_claim
+mov x10,x8
+Lalist_claim:
+sub x8,x8,x10
+add x17,x4,#16
+Lalist_replay:
+ldp x12,x13,[x17]
+add x17,x17,#16
+sub x14,x12,#3
+sub x15,x13,#3
+ldp x16,x11,[x14]
+ldr x14,[x15]
+cmp x0,x12
+b.ne Lalist_changed
+cmp x16,x13
+b.ne Lalist_changed
+cmp x14,x1
+b.eq Lalist_done
+cmp x14,x2
+b.eq Lalist_done
+cmp x14,x3
+b.eq Lalist_done
+mov x0,x11
+sub x10,x10,#1
+cbnz x10,Lalist_replay
+ret
+Lalist_changed:
+add x8,x8,x10
+mov x9,xzr
+b Lalist_invalidate"))
+
+; Shared by the bytecode backedge and the bounded lexical loop.
+; x0 points to pending_signals, x1 is a budget of at most 255
+; iterations, x2/x3 the initial term and its increment, x4/x5
+; the bit masks, x6 the accumulator's home and x7 the unboxed seed.
+; Check one byte for every step, including the partial group. No
+; vector contributes until all eight polls passed. On interruption
+; x11-1 successful polls are replayed arithmetically and never polled
+; a second time. The checked bounds in lp_bc_steps keep every partial
+; sum representable. Store the boxed result and return the step count.
+(defun hp-fold-words () unit
+  (print ".text
+.p2align 2
+.private_extern _lp_fold_words
+_lp_fold_words:
+mov x8,x1
+cmp x8,#8
+b.lo Lfold_tail
+dup v28.2d,x4
+dup v29.2d,x5
+dup v0.2d,x2
+add x9,x2,x3
+dup v1.2d,x9
+ext v0.16b,v0.16b,v1.16b,#8
+add x9,x3,x3
+dup v30.2d,x9
+mov x10,#8
+mul x9,x3,x10
+dup v31.2d,x9
+add v1.2d,v0.2d,v30.2d
+add v2.2d,v1.2d,v30.2d
+add v3.2d,v2.2d,v30.2d
+movi v24.16b,#0
+movi v25.16b,#0
+movi v26.16b,#0
+movi v27.16b,#0
+Lfold_next:
+ldrb w12,[x0]
+cbnz x12,Lfold_at0
+and v16.16b,v0.16b,v28.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at1
+eor v16.16b,v16.16b,v29.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at2
+and v17.16b,v1.16b,v28.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at3
+eor v17.16b,v17.16b,v29.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at4
+and v18.16b,v2.16b,v28.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at5
+eor v18.16b,v18.16b,v29.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at6
+and v19.16b,v3.16b,v28.16b
+ldrb w12,[x0]
+cbnz x12,Lfold_at7
+eor v19.16b,v19.16b,v29.16b
+add v24.2d,v24.2d,v16.2d
+add v0.2d,v0.2d,v31.2d
+add v25.2d,v25.2d,v17.2d
+add v1.2d,v1.2d,v31.2d
+add v26.2d,v26.2d,v18.2d
+add v2.2d,v2.2d,v31.2d
+add v27.2d,v27.2d,v19.2d
+add v3.2d,v3.2d,v31.2d
+add x2,x2,x9
+sub x8,x8,#8
+cmp x8,#8
+b.hs Lfold_next
+mov x11,#0
+Lfold_sum:
+add v24.2d,v24.2d,v26.2d
+add v25.2d,v25.2d,v27.2d
+add v24.2d,v24.2d,v25.2d
+addp d16,v24.2d
+fmov x10,d16
+add x7,x7,x10
+cbnz x11,Lfold_partial
+Lfold_tail:
+cbz x8,Lfold_end
+ldrb w12,[x0]
+cbnz x12,Lfold_end
+and x16,x2,x4
+eor x16,x16,x5
+add x7,x7,x16
+add x2,x2,x3
+sub x8,x8,#1
+b Lfold_tail
+Lfold_end:
+add x7,x7,x7
+add x7,x7,x7
+add x7,x7,#2
+str x7,[x6]
+sub x0,x1,x8
+ret
+Lfold_partial:
+subs x11,x11,#1
+b.eq Lfold_end
+and x16,x2,x4
+eor x16,x16,x5
+add x7,x7,x16
+add x2,x2,x3
+sub x8,x8,#1
+b Lfold_partial
+Lfold_at0:
+mov x11,#1
+b Lfold_sum
+Lfold_at1:
+mov x11,#2
+b Lfold_sum
+Lfold_at2:
+mov x11,#3
+b Lfold_sum
+Lfold_at3:
+mov x11,#4
+b Lfold_sum
+Lfold_at4:
+mov x11,#5
+b Lfold_sum
+Lfold_at5:
+mov x11,#6
+b Lfold_sum
+Lfold_at6:
+mov x11,#7
+b Lfold_sum
+Lfold_at7:
+mov x11,#8
+b Lfold_sum"))
 
 (defun hp-emacs-object () unit
   (hp-memory-native 0 (cat3 (hp-project-memory) "\n" (hp-project-emacs)) true true)
-  ; One 64-byte black leaf followed by root, low, high and table bytes.
-  (print ".private_extern _lp_mem_z\n.zerofill __DATA,__bss,_lp_mem_z,96,3\n.text\n.p2align 2")
+  (when (= (arg 0) "emacs-base") (hp-drain-code) (hp-alist-code) (hp-fold-words))
+  ; One 64-byte black leaf followed by root, low, high, table bytes and one lookup hint.
+  (print ".private_extern _lp_mem_z\n.zerofill __DATA,__bss,_lp_mem_z,104,3\n.text\n.p2align 2")
   (unless (= (arg 0) "emacs-base") (print ".private_extern _lp_mark_stk\n.zerofill __DATA,__bss,_lp_mark_stk,24,3\n.text\n.p2align 2"))
   (each (read-all "mark_object mark_objects process_mark_stack grow_mark_stack mark_stack_empty_p
                    mark_stack_push_value mark_stack_push_values mark_stack_pop

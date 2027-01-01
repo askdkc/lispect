@@ -188,6 +188,8 @@
                                      "last_inserted_vector_free_idx = 0;") "alloc.c")))
   (rejects "invalid vector pool lookup"
     (lambda () (dp-ir "(defun lp_dp_test ((i i64)) i64 (dp_pool_present i))")))
+  (rejects "invalid vector pool lookup"
+    (lambda () (dp-ir "(defun lp_dp_test ((i i64)) i64 (dp_pool_next i))")))
   (rejects "invalid vector pool ABI"
     (lambda () (dp-ir "(defun lp_dp_pool_pick ((need item)) i64 0)")))
   (rejects "unsupported vector storage"

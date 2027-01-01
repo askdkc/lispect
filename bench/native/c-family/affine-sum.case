@@ -1,0 +1,33 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t affine_sum(uint64_t x,uint64_t m,uint64_t c,uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++){x=x*m+c;s+=x;}return s;}
+uint64_t affine_sum_ctl(uint64_t x,uint64_t m,uint64_t c,uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++){x=x*m+c;s^=x;}return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t affine_sum(uint64_t,uint64_t,uint64_t,uint64_t),affine_sum_ctl(uint64_t,uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t m,uint64_t c,uint64_t n,int ctl){uint64_t s=0;while(n--){x=x*m+c;if(ctl)s^=x;else s+=x;}return s;}
+typedef struct{uint64_t a[3][3];} mat;
+static mat mul(mat x,mat y){mat z={{{0}}};for(unsigned i=0;i<3;i++)for(unsigned j=0;j<3;j++)for(unsigned k=0;k<3;k++)z.a[i][j]+=x.a[i][k]*y.a[k][j];return z;}
+static uint64_t oracle(uint64_t x,uint64_t m,uint64_t c,uint64_t n){mat p={{{m,0,c},{m,1,c},{0,0,1}}},r={{{1,0,0},{0,1,0},{0,0,1}}};while(n){if(n&1)r=mul(r,p);p=mul(p,p);n>>=1;}return r.a[1][0]*x+r.a[1][2];}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t roll(uint64_t*p){return *p=*p*6364136223846793005ULL+1;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint64_t v[]={0,1,2,127,128,UINT64_MAX-1,UINT64_MAX,1ULL<<63};for(unsigned i=0;i<8;i++)for(unsigned j=0;j<8;j++)for(unsigned k=0;k<8;k++)for(unsigned l=0;l<8;l++)assert(affine_sum(v[i],v[j],v[k],v[l])==oracle(v[i],v[j],v[k],v[l]));for(unsigned i=0;i<65536;i++){uint64_t x=roll(&s),m=roll(&s),c=roll(&s),n=roll(&s);assert(affine_sum(x,m,c,n)==oracle(x,m,c,n));}puts("65536 full-width 3x3 matrix oracle+4096 edge quartets");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){uint64_t x=roll(&s),m=roll(&s),c=roll(&s),n=roll(&s)%1025;assert(affine_sum(x,m,c,n)==ref(x,m,c,n,0));assert(affine_sum_ctl(x,m,c,n)==ref(x,m,c,n,1));}puts("65536 random and XOR control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){uint64_t x=roll(&s),m=roll(&s),c=roll(&s);z+=affine_sum(x,m,c,262144+(s&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

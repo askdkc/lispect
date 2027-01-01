@@ -574,6 +574,7 @@
 (defun dp_vec_oom () (native-call "@dp_vec_oom"))
 (defun dp_vec_storage (&rest args) (apply #'native-call "@dp_vec_storage" args))
 (defun dp_pool_present (index) (native-call "@dp_pool_present" index))
+(defun dp_pool_next (index) (native-call "@dp_pool_next" index))
 (defun dp_pool_hint () (native-call "@dp_pool_hint"))
 (defun dp_bits_wrong (a b dest)
   (throw 'fault (list :length (dp_fix a) (dp_fix b)

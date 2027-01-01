@@ -23,6 +23,9 @@ uint64_t unbind_to(uint64_t depth, uint64_t nil) {
 uint64_t Fsymbolp(uint64_t fn) { return fn != 0; }
 uint64_t Fcar_safe(uint64_t fn) { return 0; }
 uint64_t indirect_function(uint64_t fn) { return fn; }
+/* Distinct entry points for the two built-in numeric comparisons. */
+void *Flss(ptrdiff_t n, void *args) { return args; }
+void *Fgtr(ptrdiff_t n, void *args) { return NULL; }
 uint64_t Fvaluelt(uint64_t x, uint64_t y) { return x < y ? 7 : 0; }
 uint64_t Ffuncall(ptrdiff_t n, uint64_t *args) {
   if (n == 2) {
@@ -44,6 +47,9 @@ static int ts_numeric(const void *a, const void *b) {
   return ((x > y) - (x < y)) * (ts_descending ? -1 : 1);
 }
 static void check_integers(void) {
+  struct { uint64_t header; void *(*entry)(ptrdiff_t, void *); } subr =
+    { (UINT64_C(1) << 62) | (UINT64_C(18) << 24), Flss };
+  uint64_t pred = (uintptr_t)&subr + 5;
   uint64_t seed = 93;
   for (unsigned bits = 1; bits <= 62; ++bits) {
     uint64_t mask = (UINT64_C(1) << bits) - 1;
@@ -65,7 +71,8 @@ static void check_integers(void) {
         if (kind)
           for (unsigned i = 0; i < 4097; ++i)
             v[i] = ref[kind == 1 ? i : 4096-i];
-        tim_sort(TS_DEFAULT, TS_IDENTITY, v, 4097, reverse);
+        subr.entry = kind == 2 ? Fgtr : Flss;
+        tim_sort(kind ? pred : TS_DEFAULT, TS_IDENTITY, v, 4097, reverse ^ (kind == 2));
         assert (!ts_block && !memcmp(v, ref, sizeof ref));
         assert (data[0] == UINT64_MAX && data[4098] == UINT64_MAX);
       }

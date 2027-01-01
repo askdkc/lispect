@@ -166,8 +166,9 @@
 
 
 ; Intersect interiors with min; unite concentric exclusions with max.
-; Reject nonconcentric exclusions, whose union can be disconnected.
-(defun iv-groups ((pred node)) node
+; Count distinct centers only after grouping. The ordinary pass keeps
+; its one-exclusion admission bound. A second group is experimental.
+(defun iv-groups ((pred node) (maximum i64)) node
   (let* ((terms (node "")) (groups (node "")) (guards (node "")))
     (iv-flatten pred "and" terms)
     (let* ((valid
@@ -181,7 +182,7 @@
                      (push! groups (add (two key (node kind) (at d 0)) (at d 1))))
                    ok))))))
       (holes (fold (i 0 (size groups)) (n 0) (+ n (if (= (get (at groups i) 0) "out") 1 0)))))
-      (if (and valid (> (size groups) 0) (<= (size groups) 6) (<= holes 1))
+      (if (and valid (> (size groups) 0) (<= (size groups) 6) (<= holes maximum) (<= maximum 2))
           (two "project" groups guards) (missing)))))
 (defun iv-class ((x node)) i64
   (cond ((and (= (head x) "*") (or (= (size x) 3) (= (size x) 4))
@@ -191,7 +192,7 @@
         ((iv-scale (at x 2) 3) 3)
         ((iv-scale (at x 2) 2) 2)
         (else 0)))
-(defun iv-match ((d node)) node
+(defun iv-match ((d node) (maximum i64)) node
   (let* ((ps (at d 2)) (env (node ""))
          (ints (fold (i 0 (size ps)) (ok true)
                 (push! env (one (get (at ps i) 0) (node (iv-var i))))
@@ -203,7 +204,7 @@
         (if (and (> dim 0) (iv-arity step "+" 2) (or (= (get step 1) "acc") (= (get step 2) "acc")))
           (let ((test (at step (if (= (get step 1) "acc") 2 1))))
             (if (and (iv-arity test "if" 3) (= (get test 2) "1") (= (get test 3) "0"))
-              (let* ((pred (iv-coordinate (at test 1) dim)) (plan (iv-groups pred)))
+              (let* ((pred (iv-coordinate (at test 1) dim)) (plan (iv-groups pred maximum)))
                 (if (found plan)
                   (add (add (add (add (add plan pred) (iv-num dim)) d) (at body 1)) (at test 1))
                   (missing)))
@@ -216,24 +217,40 @@
 (defun iv-both ((a node) (b node)) node (iv-bin "and" a b))
 (defun iv-length ((lo node) (hi node)) node
   (iv-bin "max" (iv-num 0) (iv-plus (iv-num 1) (iv-minus hi lo))))
+; Inclusive endpoints. Each clipped exclusion carries its own
+; nonnegative-budget flag. Computing both arms is safe: centers are
+; within 2^20, reaches <= 1023 and the column width <= 512. Before
+; clipping, even hi-lo+1 fits in a signed word. After clipping each
+; length <= 512 and their pairwise sum is at most 1024.
+(defun iv-clip ((lo node) (hi node) (cut node)) node
+  (add (two "cut" (iv-bin "max" lo (at cut 0)) (iv-bin "min" hi (at cut 1))) (at cut 2)))
+(defun iv-cut-length ((cut node)) node
+  (iv-if (at cut 2) (iv-length (at cut 0) (at cut 1)) (iv-num 0)))
+(defun iv-removed ((lo node) (hi node) (holes node)) node
+  (if (= (size holes) 0) (iv-num 0)
+    (let* ((first (iv-clip lo hi (at holes 0))) (b (iv-cut-length first)))
+      (if (= (size holes) 1) b
+        (let* ((second (iv-clip lo hi (at holes 1))) (c (iv-cut-length second))
+               (both (iv-both (at first 2) (at second 2)))
+               (common (iv-clip (at first 0) (at first 1) (at holes 1)))
+               (overlap (iv-if both (iv-length (at common 0) (at common 1)) (iv-num 0))))
+          (require (= (size holes) 2) "E_TRANSLATION: unexpected exclusion count")
+          (iv-minus (iv-plus b c) overlap))))))
 (defun iv-core ((plan node) (end node)) node
   (let* ((groups (at plan 0))
          (bounds (add (two "" (iv-num 0) (iv-minus end (iv-num 1))) (node "enabled")))
-         (hole (node "")))
+         (holes (node "")))
     (fold (i 0 (size groups)) (n 0)
       (let* ((c (iv-key "center" i)) (r (iv-key "reach" i)) (t (iv-key "limit" i))
              (low (iv-minus c r)) (high (iv-plus c r)) (ok (iv-bin ">=" t (iv-num 0))))
         (if (= (get (at groups i) 0) "out")
-          (progn (push! hole low) (push! hole high) (push! hole ok))
+          (push! holes (add (two "cut" low high) ok))
           (progn
             (set-at! bounds 0 (iv-bin "max" (at bounds 0) low))
             (set-at! bounds 1 (iv-bin "min" (at bounds 1) high))
             (set-at! bounds 2 (iv-both (at bounds 2) ok)))) 0))
     (let* ((lo (at bounds 0)) (hi (at bounds 1)) (full (iv-length lo hi))
-           (removed (if (= (size hole) 0) (iv-num 0)
-             (iv-if (at hole 2)
-               (iv-length (iv-bin "max" lo (at hole 0)) (iv-bin "min" hi (at hole 1)))
-               (iv-num 0)))))
+           (removed (iv-removed lo hi holes)))
       (iv-if (at bounds 2) (iv-minus full removed) (iv-num 0)))))
 (defun iv-guards ((plan node)) node
   (let ((tests (at plan 1)))
@@ -430,7 +447,14 @@
         (push! bs (two "(" t (iv-emit bs table (at g 2) gpu)))
         (push! bs (two "(" d (iv-emit bs table (two "(" (node "isqrt") (iv-bin "max" (iv-num 0) t)) gpu))) 0))
     (let* ((answer (iv-emit bs table (iv-core plan side) gpu)))
-      (iv-bin "let*" bs (if gpu answer (iv-plus (node "total") answer))))))
+      ; Obligation nine proves the *unclamped* column is in [0,side].
+      ; Expose that identity in the two-hole Metal expression so the
+      ; independent bit-vector checker need not rediscover inclusion-
+      ; exclusion through all the unrelated nonlinear definitions.
+      (let ((output (cond ((not gpu) (iv-plus (node "total") answer))
+                          ((= (iv-holes plan) 2) (iv-bin "max" (iv-num 0) (iv-bin "min" side answer)))
+                          (else answer))))
+        (iv-bin "let*" bs output)))))
 (defun iv-minimum ((i i64)) i64 (if (= i 0) 1 -256))
 (defun iv-maximum ((i i64)) i64 (if (= i 0) 9 256))
 (defun iv-kernel ((plan node)) node
@@ -461,7 +485,7 @@
     (let* ((counted (add (iv-bin "fold" range (iv-binding "total" (iv-num 0))) (iv-checked-step plan (iv-step plan false) false))))
       (set-at! out 4 (iv-if test (iv-bin "let" renames counted) (at d 4)))
       (iv-check-version plan out) out)))
-(defun iv-candidate ((forms node) (export bool)) node
+(defun iv-candidate ((forms node) (export bool) (maximum i64)) node
   ; One entry and, optionally, its exact script argument adapter. Do not
   ; silently erase other top-level effects when exporting a Metal module.
   (if (and (> (size forms) 0) (<= (size forms) 2)
@@ -478,39 +502,388 @@
                    (iv-arity (at (at forms 1) 1) (get d 1) (size ps))
                    (fold (i 1 (+ 1 (size ps))) (ok true)
                      (and ok (integer? (get (at (at forms 1) 1) i))))))
-        (iv-match d) (missing)))
+        (iv-match d maximum) (missing)))
     (missing)))
 (defun iv-queries ((plan node)) str (cat (join (iv-proofs plan) "\n") "\n"))
-(defun iv-authorized ((proofs str)) bool
-  (let* ((expected (join (fold (i 0 9) (s (node "")) (add s (node "sat\nunsat\n"))) "")))
-    (= (probe-z3 proofs) expected)))
-(defun iv-dispatch ((src str) (forms node) (op str) (opts node)) str
+
+; Partial projection of a causal integer window. The source step is
+; retained verbatim: the range proof need only establish that all the
+; omitted iterations leave the carry alone. No call or load is moved.
+(defun win-input ((env node) (v node)) bool
+  (and (not (group? v)) (or (integer? (tag v)) (found (lookup env (tag v))))))
+(defun win-total ((env node) (x node)) bool
+  (let ((op (head x)))
+    (if (not (group? x)) (or (win-input env x) (= (tag x) "true") (= (tag x) "false"))
+      (and (or (iv-math? op) (iv-compare? op) (= op "=") (= op "/=")
+               (= op "and") (= op "or") (= op "not") (= op "if")
+               (= op "shl") (= op "shr") (= op "logand") (= op "logxor") (= op "logior"))
+           (fold (i 1 (size x)) (ok true) (and ok (win-total env (at x i))))))))
+(defun win-limit ((predicate node) (idx str)) node
+  (cond ((and (iv-arity predicate "<=" 2) (= (get predicate 1) idx)) (at predicate 2))
+        ((and (iv-arity predicate ">=" 2) (= (get predicate 2) idx)) (at predicate 1))
+        (else (missing))))
+(defun win-width ((predicate node) (idx str) (row node)) node
+  (let* ((lt (iv-arity predicate "<" 2))
+         (diff (if (= (size predicate) 3) (at predicate (if lt 1 2)) (missing))))
+    (if (and (or lt (iv-arity predicate ">" 2)) (iv-arity diff "-" 2)
+             (= (get diff 1) (tag row)) (= (get diff 2) idx))
+      (at predicate (if lt 2 1)) (missing))))
+(defun win-match ((env node) (x node)) node
+  (let* ((range (at x 1)) (seed (at x 2)) (body (at x 3))
+         (idx (head range)) (carry (head seed)) (yes (if (iv-arity body "if" 3) (at body 2) (missing)))
+         (in (add (add (copy env) (node idx)) (node carry))))
+    (if (and (iv-arity x "fold" 3) (= (get range 1) "0") (win-input env (at range 2))
+             (win-input env (at seed 1)) (iv-arity body "if" 3) (= (get body 3) carry)
+             (iv-arity yes "+" 2) (or (= (get yes 1) carry) (= (get yes 2) carry))
+             (iv-fits body (node "512")) (win-total in body))
+      (let ((terms (node "")) (pair (missing)))
+        (iv-flatten (at body 1) "and" terms)
+        (each terms (lambda ((test node)) unit
+          (let ((row (win-limit test idx)))
+            (when (and (not (found pair)) (win-input env row) (/= (tag row) idx) (/= (tag row) carry))
+              (each terms (lambda ((other node)) unit
+                (let ((w (win-width other idx row)))
+                  (when (and (not (found pair)) (win-input env w) (/= (tag w) idx) (/= (tag w) carry))
+                    (set-tag! pair "window")
+                    (push! pair (share x)) (push! pair (share row)) (push! pair (share w))))))))))
+        pair)
+      (missing))))
+
+; Walk only typed i64 functions and single-expression integer fold
+; bodies. An outer fold introduces its own index and immutable current
+; carry. Their names cannot stand for an inner induction variable.
+(defun win-discover ((out node) (env node) (x node)) unit
+  (when (iv-arity x "fold" 3)
+    (let ((plan (win-match env x)))
+      (if (found plan) (push! out plan)
+        (when (and (win-input env (at (at x 2) 1)) (win-input env (at (at x 1) 1))
+                   (win-input env (at (at x 1) 2)))
+          (let ((inner (copy env)))
+            (put inner (head (at x 1))) (put inner (head (at x 2)))
+            (win-discover out inner (at x 3))))))))
+(defun win-plans ((forms node)) node
+  (let ((out (node "windows")))
+    (each forms (lambda ((d node)) unit
+      (when (and (iv-arity d "defun" 4) (= (get d 3) "i64"))
+        (let* ((env (node "")) (ps (at d 2))
+               (ints (fold (i 0 (size ps)) (ok true)
+                       (put env (head (at ps i))) (and ok (= (get (at ps i) 1) "i64")))))
+          (when ints (win-discover out env (at d 4)))))))
+    (if (> (size out) 0) out (missing))))
+(defun win-plan ((plans node) (x node)) node
+  (fold (i 0 (size plans)) (found-plan (missing))
+    (if (same-node? x (at (at plans i) 0)) (at plans i) found-plan)))
+
+; Universal, shared by every checked occurrence in the module. Use an
+; arbitrary residual Boolean, including the case of a reused document ID.
+(defun win-queries () str
+  (let* ((qs (node ""))
+         (defs "(set-logic QF_BV)
+(define-sort W () (_ BitVec 64))
+(declare-const n W) (declare-const i W) (declare-const j W) (declare-const w W)
+(declare-const residual Bool)
+(define-fun zero () W (_ bv0 64))
+(define-fun one () W (_ bv1 64))
+(define-fun back () W (bvsub w one))
+(define-fun lo () W (ite (bvslt i back) zero (bvsub i back)))
+(define-fun hi () W (bvadd i one))
+(define-fun inside () Bool (and (bvsle lo j) (bvslt j hi)))
+(define-fun keep () Bool (and (bvsle j i) (bvslt (bvsub i j) w) residual))")
+         (guard "(and (bvsge i zero) (bvslt i n) (bvsgt w zero))")
+         (domain (cat3 "(and " guard " (bvsge j zero) (bvslt j n))")))
+    (iv-proof qs "signed bounds and exact upper successor" defs guard
+      "(and (bvsge lo zero) (bvsle lo i) (bvsgt hi i) (bvsle hi n)
+            (= ((_ sign_extend 1) hi) (bvadd ((_ sign_extend 1) i) (_ bv1 65))))")
+    (iv-proof qs "exact distance, width decrement and lower endpoint" defs domain
+      "(and (= ((_ sign_extend 1) (bvsub i j)) (bvsub ((_ sign_extend 1) i) ((_ sign_extend 1) j)))
+            (= ((_ sign_extend 1) back) (bvsub ((_ sign_extend 1) w) (_ bv1 65)))
+            (= ((_ sign_extend 1) (bvsub i back)) (bvsub ((_ sign_extend 1) i) ((_ sign_extend 1) back))))")
+    (iv-proof qs "every accepted source index lies in the window" defs domain "(=> keep inside)")
+    (iv-proof qs "membership throughout the window keeps the residual" defs domain
+      "(= keep (and inside residual))")
+    (cat (join qs "\n") "\n")))
+
+; Independent source-to-role check. Only descend through conjuncts.
+; In particular a match inside an OR is not sufficient.
+(defun win-conjunct ((test node) (a node) (b node)) bool
+  (if (= (head test) "and")
+    (fold (k 1 (size test)) (ok false) (or ok (win-conjunct (at test k) a b)))
+    (or (iv-same test a) (iv-same test b))))
+(defun win-validate ((plan node) (out node)) unit
+  (let* ((x (at plan 0)) (row (at plan 1)) (w (at plan 2)) (r (at x 1)) (j (at r 0))
+         (n (at r 2)) (a (at (at x 2) 0)) (step (at x 3)) (test (at step 1))
+         (d (iv-bin "-" row j)) (zero (iv-num 0)) (one0 (iv-num 1))
+         (back (iv-bin "-" w one0)) (guard (at out 1)) (fast (at out 2)) (range (at fast 1))
+         (err "E_TRANSLATION: residual window changed"))
+    (require (and (iv-arity x "fold" 3) (= (get r 1) "0") (iv-arity step "if" 3)
+                  (= (get step 3) (tag a)) (/= (tag row) (tag a)) (/= (tag row) (tag j))
+                  (/= (tag w) (tag a)) (/= (tag w) (tag j))
+                  (win-conjunct test (iv-bin "<=" j row) (iv-bin ">=" row j))
+                  (win-conjunct test (iv-bin "<" d w) (iv-bin ">" w d))) err)
+    (require (and (iv-arity out "if" 3) (same-node? (at out 3) x)
+                  (iv-arity guard "and" 3) (iv-same (at guard 1) (iv-bin ">=" row zero))
+                  (iv-same (at guard 2) (iv-bin "<" row n)) (iv-same (at guard 3) (iv-bin ">" w zero))
+                  (iv-arity fast "fold" 3) (= (size range) 3) (same-node? (at range 0) j)
+                  (iv-same (at range 1) (iv-if (iv-bin "<" row back) zero (iv-bin "-" row back)))
+                  (iv-same (at range 2) (iv-bin "+" row one0))
+                  (same-node? (at fast 2) (at x 2)) (same-node? (at fast 3) step)) err)))
+(defun win-version ((plan node)) node
+  (let* ((x (at plan 0)) (i (at plan 1)) (w (at plan 2)) (r (at x 1))
+         (guard (add (iv-both (iv-bin ">=" i (iv-num 0)) (iv-bin "<" i (at r 2)))
+                     (iv-bin ">" w (iv-num 0))))
+         (back (iv-minus w (iv-num 1)))
+         (lo (iv-if (iv-bin "<" i back) (iv-num 0) (iv-bin "-" i back)))
+         (narrow (add (two "(" (at r 0) lo) (iv-bin "+" i (iv-num 1))))
+         (fast (copy x)))
+    (set-at! fast 1 narrow)
+    (let ((out (iv-if guard fast x))) (win-validate plan out) out)))
+(defun win-replace ((plans node) (x node) (changed node)) node
+  (let ((plan (win-plan plans x)))
+    (cond ((found plan) (tick changed) (win-version plan))
+          ((iv-arity x "fold" 3)
+           (let ((out (copy x))) (set-at! out 3 (win-replace plans (at x 3) changed)) out))
+          (else x))))
+(defun win-lower ((forms node) (op str) (opts node) (plans node)) str
+  (let ((out (copy forms)) (changed (iv-num 0)))
+    (fold (i 0 (size forms)) (k 0)
+      (let ((d (at forms i)))
+        (when (iv-arity d "defun" 4)
+          (let ((copy-d (copy d)))
+            (set-at! copy-d 4 (win-replace plans (at d 4) changed))
+            (set-at! out i copy-d))) 0))
+    (require (= (pos changed) (size plans)) "E_TRANSLATION: window plan not tied to its source")
+    (let* ((text (repl-source out)) (code (compile-file text out op (copy opts))))
+      (if (= op "optimize") text code))))
+; Per-request optimizer policy. The tag is a fresh report pathname.
+; Never extend compiler-options: its eighth slot conveys authority to
+; lower one particular checked loop to narrow arithmetic.
+(defun opt-policy () node
+  (add (add (add (two "" (node "") (node "")) (node "")) (node "")) (node "pending")))
+(defun opt-series ((rule str)) bool
+  (or (= rule "series.affine") (= rule "series.quadratic") (= rule "series.cubic")))
+(defun opt-known ((rule str)) bool
+  (or (= rule "interval.two-exclusions") (= rule "window.residual")
+      (= rule "interval.axis-cache") (= rule "bytes.table") (opt-series rule)))
+(defun opt-enabled ((policy node) (rule str)) bool
+  (found (lookup (at policy 0) rule)))
+(defun opt-select ((policy node) (flag str) (value str)) unit
+  (let* ((i (if (= flag "--opt-in") 0 1)) (list0 (at policy i)))
+    (require (not (found (lookup (at policy (- 1 i)) value))) "E_USAGE: conflicting rule selection")
+    (unless (found (lookup list0 value)) (put list0 value))))
+(defun opt-choice ((policy node) (flag str) (value str)) unit
+  (require (and (/= value "") (not (begins value "-")) (not (repl-contains value "\n"))
+                (not (repl-contains value "\r"))) "E_USAGE: invalid optimizer option value")
+  (if (= flag "--opt-report")
+    (progn (require (not (found policy)) "E_USAGE: duplicate --opt-report") (set-tag! policy value))
+    (progn
+      (require (opt-known value) (cat "E_USAGE: unknown optimization rule " value))
+      (opt-select policy flag value))))
+(defun opt-parent ((path str)) str
+  (let* ((start (fold (i 0 (bytes path)) (n 0) (if (= (peek path i) 47) (+ i 1) n)))
+         (parent (console "realpath" (if (= start 0) "." (slice path 0 start)))))
+    (require (and (< start (bytes path)) (/= parent "") (= (console "file-kind" parent) "directory"))
+             "E_USAGE: expected an existing output directory")
+    (lower (cat3 parent "/" (slice path start (bytes path))))))
+(defun opt-check ((policy node) (op str) (src str) (out str) (foreign bool) (mode str) (shared bool)) unit
+  (when (or (found policy) (> (size (at policy 0)) 0) (> (size (at policy 1)) 0))
+    (require (and (not foreign) (not (mlx-command?))
+                  (or (= op "build") (= op "run") (= op "emit-c") (= op "optimize")
+                      (= op "emit-proof") (= op "emit-kernel") (= op "emit-metal") (= op "emit-metal-host")))
+             "E_USAGE: optimizer options require a Lispect compilation or export")
+    (when (> (size (at policy 0)) 0)
+      (require (and (not shared) (/= mode "arm64"))
+               "E_USAGE: incompatible optimization mode")
+      (each (at policy 0) (lambda ((rule node)) unit
+        (if (or (opt-series (tag rule)) (= (tag rule) "bytes.table"))
+          (require (or (= mode "arm64-opt") (= mode "arm64-no-interval")
+                       (and (= op "emit-proof") (= (tag rule) "series.quadratic")))
+                   "E_USAGE: series selection requires optimized ARM64")
+          (require (and (/= mode "off") (/= mode "arm64-no-interval"))
+                   "E_USAGE: interval optimization is disabled"))))
+      (when (opt-enabled policy "interval.axis-cache")
+        (require (= mode "arm64-opt") "E_USAGE: interval.axis-cache requires optimized ARM64"))
+      (when (opt-enabled policy "window.residual")
+        (require (not (or (= op "emit-kernel") (begins op "emit-metal")))
+                 "E_USAGE: window.residual requires a CPU target")))
+    (when (found policy)
+      (let ((path (tag policy)))
+        (require (and (<= (bytes path) 4095) (/= path src) (= (console "file-kind" path) ""))
+                 "E_USAGE: --opt-report requires a new file, distinct from the source")
+        (let ((dest (opt-parent path)))
+          (require (or (/= op "build") (and (/= out "") (/= dest (opt-parent out))))
+                   "E_USAGE: report and build destinations must differ"))))))
+(defun opt-target ((op str) (opts node)) str
+  (cond ((begins (get opts 6) "arm64") "lispect/arm64")
+        ((or (= op "emit-metal") (= op "emit-metal-host") (= op "emit-kernel")) "lispect/metal")
+        ((= op "emit-proof") "lispect/smt")
+        ((= op "optimize") "lispect/source")
+        (else "lispect/c")))
+(defun opt-find-folds ((x node) (prefix str) (out node) (counter node)) unit
+  (when (and (group? x) (/= (head x) "quote"))
+    (when (and (= (head x) "fold") (>= (size x) 4))
+      (push! out (one (cat3 prefix "/fold-" (tag counter)) x)) (tick counter))
+    (each x (lambda ((term node)) unit (opt-find-folds term prefix out counter)))))
+(defun opt-regions ((forms node)) node
+  (let ((out (node "")) (index (iv-num 0)) (script (iv-num 0)))
+    (each forms (lambda ((form node)) unit
+      (if (= (head form) "defun")
+        (progn
+          (opt-find-folds (at form 4) (cat "function-" (tag index)) out (iv-num 0))
+          (tick index))
+        (opt-find-folds form "script" out script))))
+    (when (= (size out) 0) (put out "module"))
+    out))
+(defun opt-write ((policy node)) unit
+  (let ((rows (at policy 2)))
+    (require (> (size rows) 0) "E_TRANSLATION: empty optimization report")
+    (let ((json (cat3 "{\"schema\":1,\"regions\":[" (join rows ",") "]}\n")))
+      (require (= (console "write-text-new" (cat3 (tag policy) "\n" json)) (decimal (bytes json)))
+               "E_BUILD: cannot publish optimization report"))))
+
+; Each successful pair establishes that the premises are satisfiable
+; and the negated property is not. An exact byte comparison, including
+; the last newline, is the only authorization. Prefix counts are for
+; diagnostics and cannot grant permission.
+(defun iv-authorized ((answers str)) bool
+  (= answers (fold (i 0 9) (s "") (cat s "sat\nunsat\n"))))
+(defun opt-passed ((answers str) (required i64)) i64
+  (fold (i 0 required) (n 0)
+    (if (and (= i n) (>= (bytes answers) (* 10 (+ 1 i)))
+             (= (slice answers (* 10 i) (* 10 (+ 1 i))) "sat\nunsat\n")) (+ n 1) n)))
+(defun iv-refusal ((answers str) (n i64)) str
+  (let* ((offset (* n 10)) (rest (slice answers offset (bytes answers))))
+    (cond ((begins rest "sat\nsat\n") "counterexample")
+          ((begins rest "unsat\n") "inconsistent_premise")
+          ((repl-contains rest "unknown") "solver_unknown")
+          (else "invalid_solver_response"))))
+(defun iv-holes ((plan node)) i64
+  (if (/= (tag plan) "project") 0
+    (fold (i 0 (size (at plan 0))) (n 0) (+ n (if (= (get (at (at plan 0) i) 0) "out") 1 0)))))
+(defun iv-decision ((forms node) (op str) (opts node) (policy node) (arm bool) (strict bool) (export bool)) node
+  (let* ((mode (get opts 6))
+         (active (or strict (and (/= mode "off") (/= mode "arm64-no-interval") (/= mode "arm64")
+                           (or (= op "build") (= op "run") (= op "emit-c")))))
+         ; A report may identify a disabled form without authorizing
+         ; it. The gate below precedes proof generation and lowering.
+         (maximum (if (or (found policy) (opt-enabled policy "interval.two-exclusions")) 2 1))
+         (project (cond ((not active) (missing))
+                     ((not arm) (iv-candidate forms export maximum))
+                     ((and (> (size forms) 0) (<= (size forms) 2)
+                           (or (= (size forms) 1) (not (repl-definition? (at forms 1)))))
+                      (iv-candidate (one "(" (at forms 0)) false maximum))
+                     (else (missing))))
+         (plan (if (and active (not export) (not (found project))
+                        (or (found policy) (opt-enabled policy "window.residual")))
+                    (win-plans forms) project))
+         (window (= (tag plan) "windows"))
+         (rule (if window "window.residual" "interval.two-exclusions"))
+         (why (cond ((= mode "arm64") "reference") ((not active) "disabled")
+                    ((not (found plan)) "unsupported")
+                    ((and (or window (= (iv-holes plan) 2)) (not (opt-enabled policy rule)))
+                     (if (found (lookup (at policy 1) rule)) "disabled" "opt_in_required"))
+                    ((= op "emit-proof") "proof_requested") (else "check")))
+         (queries (if (or (= why "check") (= why "proof_requested"))
+                      (if window (win-queries) (iv-queries plan)) ""))
+         (answers (if (= why "check") (probe-z3 queries) ""))
+         (passed (opt-passed answers (if window 4 9)))
+         (reason (if (/= why "check") why
+                   (if (if window (= answers (fold (i 0 4) (s "") (cat s "sat\nunsat\n")))
+                                  (iv-authorized answers))
+                     "proved" (iv-refusal answers passed)))))
+    (add (two reason plan (iv-num passed)) (node queries))))
+(defun opt-status ((why str)) str
+  (cond ((= why "proved") "pass")
+        ((or (= why "counterexample") (= why "inconsistent_premise")) "fail")
+        ((or (= why "solver_unknown") (= why "invalid_solver_response")) "unknown")
+        (else "not_run")))
+(defun opt-record ((policy node) (region str) (path str) (rule str) (why str)
+                    (matched bool) (passed i64) (strict bool) (axis str)) unit
+  (let* ((cached (= axis "cached")) (projected (= why "proved"))
+         (ok (and projected (or (= axis "") cached)))
+         (proof (= why "proof_requested")) (window (= rule "window.residual"))
+         (status (opt-status why)) (decision (cond (ok "accepted") (proof "export")
+                          (strict "rejected") (else "fallback")))
+         (choice (cond (cached "axis-cache") (projected (if window "window" "interval"))
+                       (proof "proof") (strict "none") (else "original")))
+         (json (node "")))
+    (put json (cat3 "{\"rule\":" (va-quote (if (= axis "") rule "interval.axis-cache")) ",\"rule_version\":1"))
+    (when (/= axis "")
+      (put json (cat ",\"base_rule\":" (va-quote rule)))
+      (when cached (put json ",\"axis\":\"x\",\"table_bytes\":2048,\"minimum_side\":4")))
+    (put json (cat4 ",\"path\":" (va-quote path) ",\"region\":" (va-quote region)))
+    (put json (cat4 ",\"decision\":" (va-quote decision) ",\"reason\":"
+                    (va-quote (if (or cached (= axis "")) why axis))))
+    (put json (cat4 ",\"matched\":" (va-bool (and matched (or cached (= axis "")))) ",\"authorized\":" (va-bool ok)))
+    (put json (cat4 ",\"emitted\":" (va-bool ok) ",\"selected\":" (va-quote choice)))
+    (put json ",\"executed\":\"unknown\",\"numerics\":\"bitexact\",\"arithmetic\":\"i64-wrap\"")
+    (when matched (put json ",\"domain\":\"signed-half-open\",\"step\":1,\"order\":\"ascending\""))
+    (put json (if window ",\"guard\":{\"row\":\"0<=i<n\",\"width\":\"w>0\",\"residual\":\"original\"}"
+                        ",\"guard\":{\"bits\":[1,9],\"parameters\":[-256,256]}"))
+    (put json (cat4 ",\"obligations\":{\"expected\":" (if window "4" "9") ",\"passed\":" (cat (decimal passed) "}")))
+    (put json (cat3 ",\"checks\":[{\"scope\":\"source_to_plan\",\"method\":\"structural\",\"status\":"
+                    (va-quote (if matched "pass" "not_run")) "}"))
+    (put json (cat3 ",{\"scope\":\"application\",\"method\":\"smt\",\"status\":" (va-quote status) "}"))
+    (put json (cat3 ",{\"scope\":\"lowering\",\"method\":\"structural\",\"status\":"
+                    (va-quote (if ok "pass" "not_run")) "}"))
+    (put json ",{\"scope\":\"machine_code\",\"method\":\"tested\",\"status\":\"not_run\",\"reason\":\"compile_only\"}]")
+    (put json (cat3 ",\"trusted\":[\"source-recognizer\",\"range-analysis\",\"z3\","
+               (va-quote (cond ((= path "lispect/arm64") "arm64-emitter")
+                               ((= path "lispect/metal") "metal-emitter")
+                               (window "window-lowering") (else "interval-lowering"))) "]}"))
+    (put (at policy 2) (join json ""))))
+(defun iv-observe ((forms node) (op str) (opts node) (policy node) (decision node) (strict bool)) unit
+  (when (found policy)
+    (let* ((plan (at decision 0)) (path (opt-target op opts)) (window (= (tag plan) "windows"))
+           (rule (cond ((or window (and (not (found plan)) (opt-enabled policy "window.residual")))
+                        "window.residual")
+                       ((or (= (iv-holes plan) 2)
+                            (and (not (found plan)) (opt-enabled policy "interval.two-exclusions")))
+                        "interval.two-exclusions")
+                       (else "interval.projection"))))
+      (each (opt-regions forms) (lambda ((region node)) unit
+        (let* ((first (if window (found (win-plan plan (at region 0)))
+                           (or (not (found plan)) (= (tag region) "function-0/fold-0"))))
+               (series (if (and (not (and first (found plan))) (> (size region) 0))
+                         (ag-find policy (at (at region 0) 3)) (missing))))
+          (if (found series)
+            (if (= (tag series) "bytes.table")
+              (bp-report policy (tag region) path series)
+              (ag-report policy (tag region) path series))
+            (opt-record policy (tag region) path rule (if first (tag decision) "unsupported")
+                        (and first (found plan)) (if first (pos (at decision 1)) 0) strict
+                        (if (and first (> (size decision) 3)) (get decision 3) ""))))))
+      (opt-write policy))))
+(defun iv-dispatch ((src str) (forms node) (op str) (opts node) (policy node)) str
+  (if (and (= op "emit-proof") (opt-enabled policy "series.quadratic"))
+    (ag-export src forms opts policy)
+    (iv-source src forms op opts policy)))
+(defun iv-source ((src str) (forms node) (op str) (opts node) (policy node)) str
   (let* ((ordinary (compile-file src forms op opts))
          (export (or (= op "emit-metal") (= op "emit-metal-host") (= op "emit-kernel")))
          (strict (or export (= op "emit-proof") (= op "optimize")))
-         (plan (if (or strict (and (not (= (get opts 6) "off"))
-                         (or (= op "build") (= op "run") (= op "emit-c"))))
-                 (iv-candidate forms export) (missing))))
-    (if (not (found plan))
-      (progn (require (not strict) "E_UNSUPPORTED: no eligible pure interval reduction") ordinary)
-      (let* ((proofs (iv-queries plan)))
-        (cond ((= op "emit-proof") proofs)
-              ((not (iv-authorized proofs))
-               (require (not strict) "E_PROOF: interval rewrite not established") ordinary)
-              (export
-               (let* ((kernel (iv-kernel plan)) (code (gpu-compile (one "(" kernel) op opts)))
-                 (if (= op "emit-kernel") (iv-text kernel) code)))
-              (else
-               (let* ((optimized (copy-env forms)))
-                 (set-at! optimized 0 (iv-version plan))
-                 (let* ((text (join-forms optimized))
-                        (lower-opts (copy-env opts))
-                        (cleared (set-at! lower-opts 1 (node "no")))
-                        (version (at (at optimized 0) 4))
-                        (fast-fold (at (at version 2) 2))
-                        (authorized (push! lower-opts (at fast-fold 3)))
-                        (code (compile-file text optimized op lower-opts)))
-                   (if (= op "optimize") text code)))))))))
+         (decision (iv-decision forms op opts policy false strict export)) (plan (at decision 0))
+         (code (cond
+           ((= (tag decision) "proof_requested") (get decision 2))
+           ((/= (tag decision) "proved") ordinary)
+           ((= (tag plan) "windows") (win-lower forms op opts plan))
+           (export
+            (let* ((kernel (iv-kernel plan)) (text (gpu-compile (one "(" kernel) op opts)))
+              (if (= op "emit-kernel") (iv-text kernel) text)))
+           (else
+            (let* ((optimized (copy-env forms)))
+              (set-at! optimized 0 (iv-version plan))
+              (let* ((text (join-forms optimized)) (lower-opts (copy-env opts))
+                     (cleared (set-at! lower-opts 1 (node "no")))
+                     (version (at (at optimized 0) 4)) (fast-fold (at (at version 2) 2))
+                     (authorized (push! lower-opts (at fast-fold 3)))
+                     (text-code (compile-file text optimized op lower-opts)))
+                (if (= op "optimize") text text-code)))))))
+    (iv-observe forms op opts policy decision strict)
+    (when (and strict (/= (tag decision) "proved") (/= (tag decision) "proof_requested"))
+      (if (= (opt-status (tag decision)) "not_run")
+        (error "E_UNSUPPORTED: no eligible pure interval reduction")
+        (error "E_PROOF: interval rewrite not established")))
+    code))
 (defun join-forms ((forms node)) str
   (let ((lines (node "")))
     (each forms (lambda ((f node)) unit (put lines (iv-text f)))) (join lines "\n")))
@@ -549,9 +922,15 @@
         (require (iv-same (at (lookup values (tag t)) 0) (at g 2)) check)
         (require (= (iv-text (at (lookup values r) 0))
                     (cat3 "(isqrt (max 0 " (tag t) "))")) check) 0))
-    (let ((core (iv-core plan (node "side"))))
-      (require (iv-same (iv-recover (at step 2) temps)
-                        (if gpu core (iv-bin "+" (node "total") core))) check))
+    (let* ((core (iv-core plan (node "side"))) (actual (iv-recover (at step 2) temps)))
+      (if (and gpu (= (iv-holes plan) 2))
+        (progn
+          ; Recover and compare the operand before checking the
+          ; independently justified identity at the Metal boundary.
+          (require (and (iv-arity actual "max" 2) (= (get actual 1) "0")
+                        (iv-arity (at actual 2) "min" 2) (= (get (at actual 2) 1) "side")) check)
+          (require (iv-same (at (at actual 2) 2) core) check))
+        (require (iv-same actual (if gpu core (iv-bin "+" (node "total") core))) check)))
     step))
 
 
@@ -571,12 +950,15 @@
   (let* ((d (at plan 4)) (ps (at d 2)) (choice (at output 4)) (bounds (at choice 1))
          (fast (at choice 2)) (params (at fast 1)) (loop (at fast 2)) (r (at loop 1))
          (error-text "E_TRANSLATION: interval entry or fallback changed"))
-    (require (and (iv-arity choice "if" 3) (iv-same (at d 4) (at choice 3))
+    (require (and (iv-arity output "defun" 4) (= (get output 1) (get d 1))
+                  (iv-same (at output 2) ps) (= (get output 3) "i64")
+                  (iv-arity choice "if" 3) (iv-same (at d 4) (at choice 3))
                   (iv-arity bounds "and" (* 2 (size ps))) (iv-arity fast "let" 2)
                   (= (size params) (size ps)) (iv-arity loop "fold" 3)
                   (= (get r 0) "gid") (= (get r 1) "0") (= (iv-text (at loop 2)) "(total 0)"))
       error-text)
     (iv-check-grid plan (at r 2))
+    (iv-checked-step plan (at loop 3) false)
     (fold (i 0 (size ps)) (n 0)
       (let ((param (at (at ps i) 0)))
         (require (and (iv-same (at params i) (iv-binding (iv-var i) param))

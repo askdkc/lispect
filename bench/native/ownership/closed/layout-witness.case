@@ -1,0 +1,24 @@
+// FILE Layout.swift
+public func stride<T>(_ t:T.Type)->Int{MemoryLayout<T>.stride}
+public nonisolated(unsafe) var effects=0
+public func effectStride<T>(_ t:T.Type)->Int{effects += 1;return MemoryLayout<T>.stride}
+// FILE UseLayout.swift
+import Layout
+public func loop(_ n:Int)->Int{var s=0;for i in 0..<n{s &+= stride(Int.self) &+ i};return s}
+public func direct()->Int{stride(Int.self)}
+public func generic<T>(_ t:T.Type)->Int{stride(t)}
+public func effect()->Int{effectStride(Int.self)}
+public func other()->Int{stride(String.self)}
+// FILE Driver.swift
+import Layout
+import UseLayout
+import Dispatch
+struct Composite{let a:Int;let b:Bool}
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let z=MemoryLayout<Int>.stride
+  precondition(loop(n)==n*(n-1)/2+z*n && direct()==z && effect()==z && other()==MemoryLayout<String>.stride)
+  precondition(generic(Composite.self)==MemoryLayout<Composite>.stride && generic(Int8.self)==MemoryLayout<Int8>.stride)
+ };precondition(effects==1000);print("1000 concrete and unknown generic stride/effect checks pass")
+}else{let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==MemoryLayout<Int>.stride*n+n*(n-1)/2);print(r,e)}

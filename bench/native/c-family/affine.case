@@ -1,0 +1,35 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t lcg(uint64_t x,uint64_t a,uint64_t b,uint64_t n){for(uint64_t i=0;i<n;i++)x=a*x+b;return x;}
+uint64_t control(uint64_t x,uint64_t a,uint64_t b,uint64_t n){for(uint64_t i=0;i<n;i++)x=(a*x+b)^i;return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#ifdef __cplusplus
+extern "C" {
+#endif
+int marker(void){return 1;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t lcg(uint64_t,uint64_t,uint64_t,uint64_t),control(uint64_t,uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t a,uint64_t b,uint64_t n){for(uint64_t i=0;i<n;i++)x=a*x+b;return x;}
+static uint64_t ctl(uint64_t x,uint64_t a,uint64_t b,uint64_t n){for(uint64_t i=0;i<n;i++)x=(a*x+b)^i;return x;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=3;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t a=s^i,b=s>>9,n=i%121;assert(lcg(s,a,b,n)==ref(s,a,b,n));assert(control(s,a,b,n)==ctl(s,a,b,n));}puts("65536 arbitrary states/multipliers/offsets/iterations, zero-wrap and control");return 0;}if(argc==3){uint64_t n=UINT64_MAX;assert(lcg(7,1,5,n)==7+5*n);assert(lcg(7,0,9,n)==9);assert(lcg(7,UINT64_MAX,10,n)==3);assert(lcg(7,2,3,n)==UINT64_MAX-2);puts("UINT64_MAX exact closed forms");return 0;}uint64_t n=strtoull(argv[1],0,10),q=0,t=now();for(uint64_t i=0;i<10000;i++)q+=lcg(s+i,6364136223846793005ULL+i,1442695040888963407ULL+i,n+i);uint64_t e=now()-t;printf("%llu %llu\n",(unsigned long long)q,(unsigned long long)e);}

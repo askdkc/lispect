@@ -1,0 +1,16 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t reverse(uint64_t x){uint64_t r=0;for(unsigned i=0;i<64;i++){r=(r<<1)|(x&1);x>>=1;}return r;}
+uint64_t control(uint64_t x){uint64_t r=0;for(unsigned i=0;i<63;i++){r=(r<<1)|(x&1);x>>=1;}return r;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+extern uint64_t reverse(uint64_t),control(uint64_t);
+static uint64_t ref(uint64_t x,unsigned n){uint64_t r=0;for(unsigned i=0;i<n;i++){r=(r<<1)|(x&1);x>>=1;}return r;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=3;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(reverse(s)==ref(s,64)&&control(s)==ref(s,63));}for(int i=0;i<64;i++)assert(reverse(UINT64_C(1)<<i)==(UINT64_C(1)<<(63-i)));puts("65536 random +64 bit position cases, 63-bit control");return 0;}uint64_t n=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=reverse(s);}uint64_t e=now()-t;printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);}

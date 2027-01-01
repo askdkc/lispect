@@ -1,0 +1,19 @@
+// FILE Update.swift
+public var effects=0
+public func bump(_ value:inout Int,_ delta:Int) { value &+= delta }
+public func effectBump(_ value:inout Int,_ delta:Int) {effects += 1; value &+= delta}
+// FILE UseUpdate.swift
+import Update
+@inline(never) public func calc(_ n:Int,_ initial:Int)->Int {var x=initial;for i in 0..<n{bump(&x,i)};return x}
+@inline(never) public func effectCalc(_ n:Int,_ initial:Int)->Int {var x=initial;for i in 0..<n{effectBump(&x,i)};return x}
+public var globalValue=0
+@inline(never) public func updateGlobal(_ delta:Int)->Int {bump(&globalValue,delta);return globalValue}
+public final class Counter {public var value:Int;public init(_ v:Int){value=v}}
+@inline(never) public func updateProperty(_ c:Counter,_ delta:Int)->Int {bump(&c.value,delta);return c.value}
+// FILE Driver.swift
+import Update
+import UseUpdate
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check" {var calls=0;for i in 0..<1000 {let n=i%101;let initial=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i;var expected=initial;for j in 0..<n {expected &+= j};precondition(calc(n,initial)==expected && effectCalc(n,initial)==expected);calls += n;globalValue=initial;precondition(updateGlobal(n)==initial &+ n);let counter=Counter(initial);precondition(updateProperty(counter,n)==initial &+ n && counter.value==initial &+ n)};precondition(effects==calls); print("1000 wrapping outputs, inout mutation and effects pass")}
+else {let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7+n*(n-1)/2);print(r,elapsed)}

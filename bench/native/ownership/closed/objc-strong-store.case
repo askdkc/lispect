@@ -1,0 +1,23 @@
+// FILE provider.m
+__attribute__((noinline)) void assign(id __strong *slot,id value){*slot=value;}
+volatile unsigned effects;
+__attribute__((noinline)) void assignEffect(id __strong *slot,id value){++effects;*slot=value;}
+// FILE consumer.m
+#include <stdint.h>
+extern void assign(id __strong *,id),assignEffect(id __strong *,id);
+__attribute__((noinline)) void calc(id __strong *slot,id x,uint64_t n){for(uint64_t i=0;i<n;i++)assign(slot,x);}
+__attribute__((noinline)) void effectCalc(id __strong *slot,id x,uint64_t n){for(uint64_t i=0;i<n;i++)assignEffect(slot,x);}
+// FILE Driver.m
+#import "Test.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+extern void calc(id __strong*,id,uint64_t),effectCalc(id __strong*,id,uint64_t);extern volatile unsigned effects;extern id make_legacy(void) __attribute__((ns_returns_retained));extern unsigned legacy_retains,legacy_releases;
+static unsigned destroyed;
+@interface Box:Test @end
+@implementation Box
+-(void)dealloc{++destroyed;}
+@end
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
+int main(int argc,char **argv){@autoreleasepool{if(argc==1){unsigned e=0;for(unsigned i=0;i<1000;i++){uint64_t n=i%17;__weak id w;@autoreleasepool{__attribute__((objc_precise_lifetime)) id b=[Box new];id slot=nil;w=b;calc(&slot,b,n);if(slot!=(n?b:nil))return 1;effectCalc(&slot,b,n);e+=n;if(slot!=(n?b:nil))return 2;calc(&slot,nil,1);if(slot||!w)return 3;}if(w||destroyed!=i+1)return 4;}if(effects!=e)return 5;id legacy=make_legacy();id slot=legacy;legacy_retains=legacy_releases=0;calc(&slot,legacy,10);printf("1000 strong updates nil/weak/dealloc/effects pass; custom %u %u\n",legacy_retains,legacy_releases);return 0;}uint64_t n=strtoull(argv[1],0,10);__attribute__((objc_precise_lifetime)) id b=[Box new];id slot=nil;uint64_t t=now();calc(&slot,b,n);uint64_t z=now();if(slot!=(n?b:nil))return 6;printf("%llu %llu\n",(unsigned long long)n,(unsigned long long)(z-t));return 0;}}

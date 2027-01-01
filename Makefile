@@ -382,12 +382,21 @@ test-go: $(ARM_OUT)/lispect
 .PHONY: test-swift test-apple test-ir-rewrite test-native-ir test-c-family
 test-c-family: $(ARM_OUT)/lispect-unit
 	python3 -B tests/c-family.py "$(ARM_OUT)/lispect"
+	python3 -B tests/c-closed.py "$(ARM_OUT)/lispect" "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/c-loop-contracts.py "$(ARM_OUT)/lispect-unit"
 	python3 -B tests/native-frontend.py "$(ARM_OUT)/lispect"
+	python3 -B tests/native-byte-reductions.py "$(ARM_OUT)/lispect"
 
 test-native-ir: test-ir-rewrite
 	python3 -B tests/shared-arm64.py "$(ARM_OUT)/lispect"
+	python3 -B tests/optimizer-series.py "$(ARM_OUT)/lispect" "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/optimizer-copy.py "$(ARM_OUT)/lispect-unit"
 	python3 -B tests/native-ir.py "$(ARM_OUT)/lispect"
 	python3 -B tests/native-llvm.py "$(ARM_OUT)/lispect"
+	python3 -B tests/native-neon.py "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/native-unwind.py "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/native-wide.py "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/native-conditional.py "$(ARM_OUT)/lispect-unit"
 
 # Replay a saved, checked 181-unit IR corpus without a host code generator.
 .PHONY: test-emacs-direct-ir
@@ -411,8 +420,11 @@ test-swift: $(ARM_OUT)/lispect-unit
 
 test-apple: test-swift
 	python3 -B tests/apple-compile.py "$(ARM_OUT)/lispect"
+	python3 -B tests/closed-ownership.py "$(ARM_OUT)/lispect" "$(ARM_OUT)/lispect-unit"
 
 test-arm64: arm64 check-kernel test-emacs-tools test-apple test-native-ir test-c-family
+	python3 -B tests/optimizer-axis.py "$(ARM_OUT)/lispect"
+	python3 -B tests/optimizer-bytes.py "$(ARM_OUT)/lispect"
 	$(call run_suite,tests/harness.lisp tests/arm64.lisp,$(ARM_OUT)/lispect)
 
 stress-gc-arm64: arm64
@@ -549,6 +561,7 @@ test-emacs-tools: emacs-module emacs-core
 	python3 -B tests/emacs-dump.py
 	python3 tests/emacs-unit.py "$(ARM_OUT)/lispect-unit"
 	python3 tests/emacs-rebuild.py "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/emacs-hotpaths.py "$(ARM_OUT)/lispect-core" "$(ARM_OUT)/lispect-unit"
 	python3 bench/emacs/core/flow-check.py
 	python3 bench/emacs/core/memory-check.py $(ARM_OUT)/lispect-core
 	python3 bench/emacs/core/timsort-check.py $(ARM_OUT)/lispect-core
@@ -564,13 +577,13 @@ test-emacs-tools: emacs-module emacs-core
 emacs-core: $(ARM_OUT)/lispect-core $(ARM_OUT)/lispect-unit
 
 DARWIN_OBJECT_SOURCES = compiler/emacs-macho.lisp compiler/emacs-object.lisp compiler/emacs-asm.lisp compiler/emacs-stack-validation.lisp
-$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect $(DARWIN_OBJECT_SOURCES) compiler/emacs-ssa-arm64.lisp compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-rewrite.lisp compiler/ir-arm64.lisp compiler/emacs-import.lisp compiler/emacs-unit.lisp compiler/emacs-link.lisp compiler/ir-c-family.lisp compiler/ir-cli.lisp $(SOURCE)
+$(ARM_OUT)/lispect-unit: $(ARM_OUT)/lispect $(DARWIN_OBJECT_SOURCES) compiler/emacs-ssa-arm64.lisp compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-rewrite.lisp compiler/ir-arm64.lisp compiler/emacs-import.lisp compiler/emacs-unit.lisp compiler/emacs-link.lisp compiler/ir-c-family.lisp compiler/ir-c-reductions.lisp compiler/ir-c-words.lisp compiler/ir-c-effects.lisp compiler/ir-c-loops.lisp compiler/ir-cli.lisp $(SOURCE)
 	set -eo pipefail; { \
 	  sed '$$d' $(SOURCE); \
 	  cat compiler/llvm-import.lisp compiler/native-ir.lisp compiler/ir-rewrite.lisp compiler/ir-arm64.lisp compiler/emacs-import.lisp compiler/emacs-unit.lisp $(DARWIN_OBJECT_SOURCES); \
 	  sed '$$d' compiler/emacs-ssa-arm64.lisp; \
 	  sed '$$d' compiler/emacs-link.lisp; \
-	  cat compiler/ir-c-family.lisp compiler/ir-cli.lisp; \
+	  cat compiler/ir-c-family.lisp compiler/ir-c-reductions.lisp compiler/ir-c-words.lisp compiler/ir-c-effects.lisp compiler/ir-c-loops.lisp compiler/ir-cli.lisp; \
 	} | $(ARM_OUT)/lispect build --arm64 - -o "$@.tmp"; mv -f "$@.tmp" "$@"
 
 # The comparison harness also builds small programs from this source.
@@ -1214,6 +1227,13 @@ sync-validation:
 .PHONY: test-validation-tools
 test-validation-tools: arm64
 	python3 tests/validation_tools.py "$(ARM_OUT)/lispect"
+	python3 -B tests/groonga-report.py
+	python3 -B tests/optimizer-selection.py
+	python3 -B tests/optimizer-proposals.py "$(ARM_OUT)/lispect"
+	@set -eu; dest=$$(mktemp -d "$(abspath $(ARM_OUT))/mask.XXXXXXXX"); \
+	trap 'rm -f "$$dest/check"; rmdir "$$dest"' EXIT; \
+	clang++ -std=c++20 -O2 -Icompiler tests/attention-mask.cpp -o "$$dest/check"; \
+	"$$dest/check"
 
 # Focused checks for the pinned SBCL sources. No ANSI suite runs here.
 .PHONY: sbcl-port-map check-sbcl-map test-sbcl-early test-sbcl-host test-sbcl-views bootstrap-sbcl

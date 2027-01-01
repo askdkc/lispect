@@ -14,6 +14,13 @@
            (take (bytes) (native-call "@dp_pool_take" bytes))
            (invalid (fn &rest args) (assert (eq :invalid (catch 'fault (apply fn args))))))
     (reset)
+    (dolist (start '(-1 257)) (invalid #'dp_pool_next start))
+    (assert (= 256 (dp_pool_next 256) (dp_pool_next 0)))
+    (dolist (k '(0 1 63 64 127 128 254 255))
+      (store (+ *pool-bins* (* k 8)) 1)
+      (assert (= k (dp_pool_next 0) (dp_pool_next k)))
+      (assert (= 256 (dp_pool_next (1+ k))))
+      (reset))
     (loop for bytes from 16 to 4088 by 8 do
       (assert (= (min 255 (- (floor bytes 8) 2)) (lp_dp_pool_index bytes))))
     (dolist (size '(0 8 15 17 2041 2048 4096)) (invalid #'take size))

@@ -1,0 +1,36 @@
+// FILE Setter.swift
+public final class Box {
+ public var value:Int
+ public var observed:Int {didSet{observations += 1}}
+ public init(_ x:Int){value=x;observed=x}
+ deinit{deaths += 1}
+}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var observations=0
+public nonisolated(unsafe) var effects=0
+public func write(_ x:Box,_ k:ReferenceWritableKeyPath<Box,Int>,_ v:Int){x[keyPath:k]=v}
+public func effectWrite(_ x:Box,_ k:ReferenceWritableKeyPath<Box,Int>,_ v:Int){effects += 1;x[keyPath:k]=v}
+// FILE UseSetter.swift
+import Setter
+public func loop(_ x:Box,_ n:Int)->Int{for i in 0..<n{write(x,\.value,i)};return x.value}
+public func direct(_ x:Box,_ v:Int){write(x,\.value,v)}
+public func observed(_ x:Box,_ v:Int){write(x,\.observed,v)}
+public func unknown(_ x:Box,_ k:ReferenceWritableKeyPath<Box,Int>,_ v:Int){write(x,k,v)}
+public func effect(_ x:Box,_ v:Int){effectWrite(x,\.value,v)}
+// FILE Driver.swift
+import Setter
+import UseSetter
+import Dispatch
+@inline(never) func conflict(_ x:inout Int,_ b:Box){direct(b,3); x &+= 1}
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000 {let n=i%100;weak var w:Box?
+  do{let b=Box(i);w=b
+   precondition(loop(b,n)==(n==0 ? i:n-1));direct(b,Int.max &- i);precondition(b.value==Int.max &- i)
+   observed(b,i+1);precondition(b.observed==i+1 && observations==i+1)
+   unknown(b,\.value,i-1);precondition(b.value==i-1)
+   effect(b,i+2);precondition(b.value==i+2 && effects==i+1 && w===b)
+  };precondition(w==nil && deaths==i+1)
+ };print("1000 writes, didSet, dynamic keypath, weak/deinit and effects pass")
+}else if arg=="conflict"{let b=Box(7);conflict(&b.value,b);print(b.value)}
+else{let n=Int(arg)!;let b=Box(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(b,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==(n==0 ? 7:n-1));print(r,e)}

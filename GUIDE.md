@@ -296,6 +296,14 @@ checks. Weakening a claim changes what the build guarantees.
 
 ## Benchmarks
 
+The [verified optimizer guide](docs/verified-optimizer.ja.md) includes
+per-rule opt-ins, fallback conditions and offline replay instructions.
+
+See the [application measurements](docs/application-performance.ja.md) for
+Emacs and Groonga execution times, direct ARM64 and checked LLVM results,
+and comparisons with C11 and C++20. The [validation guide](docs/validation.md#application-benchmarks)
+links the raw samples and reproduction commands.
+
 ### Text processing on repository files
 
 These are same-source comparisons with the previous Lispect build

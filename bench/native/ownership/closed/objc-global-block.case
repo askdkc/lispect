@@ -1,0 +1,34 @@
+// FILE provider.m
+#include <stdint.h>
+typedef uint64_t (^Block)(uint64_t);
+__attribute__((ns_returns_retained)) Block copyGlobal(Block b){return b;}
+__attribute__((ns_returns_retained)) Block effectCopy(Block b){extern volatile uint64_t effects; effects++;return b;}
+volatile uint64_t effects;
+// FILE consumer.m
+#include <stdint.h>
+typedef uint64_t (^Block)(uint64_t);
+extern Block copyGlobal(Block) __attribute__((ns_returns_retained));
+extern Block effectCopy(Block) __attribute__((ns_returns_retained));
+uint64_t loop(uint64_t n){uint64_t s=0;for(uint64_t i=0;i<n;i++){Block b=copyGlobal(^uint64_t(uint64_t v){return v+3;});s+=b(i);}return s;}
+Block escape(void){return copyGlobal(^uint64_t(uint64_t v){return v+3;});}
+Block unknown(Block b){return copyGlobal(b);}
+Block effect(void){return effectCopy(^uint64_t(uint64_t v){return v+3;});}
+// FILE Driver.m
+#import "Test.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+typedef uint64_t (^Block)(uint64_t);
+extern uint64_t loop(uint64_t);extern Block escape(void),unknown(Block),effect(void);extern volatile uint64_t effects;
+static unsigned destroyed;
+@interface Sentinel:Test @end
+@implementation Sentinel
+-(void)dealloc{++destroyed;}
+@end
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
+int main(int argc,char**argv){@autoreleasepool{
+ if(argc==1){for(unsigned i=0;i<1000;i++){uint64_t n=i%97;if(loop(n)!=n*(n-1)/2+3*n)return 1;Block escaped;@autoreleasepool{escaped=escape();if(escaped(i)!=i+3)return 2;}if(escaped(i)!=i+3||effect()(i)!=i+3)return 3;
+ __weak Sentinel *w;Block captured;@autoreleasepool{Sentinel *s=[Sentinel new];w=s;captured=unknown(^uint64_t(uint64_t j){return s?j+i:0;});if(captured(3)!=i+3)return 4;}if(!w||captured(5)!=i+5)return 5;captured=0;if(w||destroyed!=i+1)return 6;}
+ if(effects!=1000)return 7;puts("1000 global escaping/captured weak/dealloc/effect checks pass");return 0;}
+ uint64_t n=strtoull(argv[1],0,10),t=now(),r=loop(n),z=now();if(r!=n*(n-1)/2+3*n)return 8;printf("%llu %llu\n",(unsigned long long)r,(unsigned long long)(z-t));return 0;}}

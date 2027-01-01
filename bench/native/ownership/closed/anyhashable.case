@@ -1,0 +1,22 @@
+// FILE HashBox.swift
+public func wrap(_ x:Int)->AnyHashable {AnyHashable(x)}
+public func same(_ x:AnyHashable,_ y:AnyHashable)->Bool {x==y}
+// FILE UseHashBox.swift
+import HashBox
+@inline(never) public func exact(_ x:Int,_ y:Int)->Bool {same(wrap(x),wrap(y))}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {if same(wrap(i&7),wrap(3)){z &+= i}};return z}
+@inline(never) public func unknown(_ a:AnyHashable,_ b:AnyHashable)->Bool {same(a,b)}
+@inline(never) public func escaped(_ x:Int)->AnyHashable {wrap(x)}
+// FILE Driver.swift
+import HashBox
+import UseHashBox
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ let edge=[Int.min,Int.max,-1,0,1,Int(1)<<53,(Int(1)<<53)+1]
+ var state:UInt64=123
+ for i in 0..<65536{state=state &* 6364136223846793005 &+ 1;let x=Int(bitPattern:UInt(state));let y=i%2==0 ? x : (i%3==0 ? x &+ 1 : edge[i%edge.count]);precondition(exact(x,y)==(AnyHashable(x)==AnyHashable(y)) && escaped(x)==AnyHashable(x))}
+ for x in edge{for y in edge{precondition(exact(x,y)==(x==y))}}
+ precondition(unknown(AnyHashable(1),AnyHashable(Int8(1))) && !unknown(AnyHashable("1"),AnyHashable(1)))
+ print("65536 arbitrary Int pairs, 49 boundaries, unlike dynamic types, escape")
+}else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;let k=(n+4)/8;precondition(r==3*k+4*k*(k-1));print(r,e)}

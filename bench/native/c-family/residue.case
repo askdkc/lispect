@@ -1,0 +1,33 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t residue(uint64_t n,uint64_t d){if(!d)return n;while(n>=d)n-=d;return n;}
+uint64_t control(uint64_t n,uint64_t d){if(!d)return n;while(n>=d)n-=d;return n^d;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#ifdef __cplusplus
+extern "C" {
+#endif
+int marker(void){return 1;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t residue(uint64_t,uint64_t),control(uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t d=s|1,n=s^(s>>10);assert(residue(n,d)==n%d);assert(control(n,d)==((n%d)^d));}for(unsigned i=0;i<1000;i++){assert(residue(i,0)==i);assert(residue(i,1)==0);assert(residue(i,7)==i%7);}assert(residue(UINT64_MAX,UINT64_MAX)==0);puts("65536 arbitrary values and 3000 edges");return 0;}uint64_t n=strtoull(argv[1],0,10),sum=0,t=now();for(uint64_t i=0;i<n;i++){uint64_t d=(i%63)+1;sum+=residue(1000*d+(i%73),d);}printf("%llu %llu\n",(unsigned long long)sum,(unsigned long long)(now()-t));}

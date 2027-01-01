@@ -1,0 +1,31 @@
+// FILE Counter.swift
+public protocol Counter {mutating func advance(_ x:Int)}
+public struct Value:Counter {
+ public var total:Int
+ public init(_ x:Int){total=x}
+ public mutating func advance(_ x:Int){total &+= x}
+}
+public nonisolated(unsafe) var effects=0
+public struct Effect:Counter{
+ public var total:Int
+ public init(_ x:Int){total=x}
+ public mutating func advance(_ x:Int){effects+=1;total &+= x}
+}
+public func update<T:Counter>(_ c:inout T,_ x:Int){c.advance(x)}
+// FILE UseCounter.swift
+import Counter
+public func loop(_ n:Int)->Int{var c=Value(7);for i in 0..<n{update(&c,i)};return c.total}
+public func direct(_ c:inout Value,_ x:Int){update(&c,x)}
+public func effect(_ c:inout Effect,_ x:Int){update(&c,x)}
+public func generic<T:Counter>(_ c:inout T,_ x:Int){update(&c,x)}
+// FILE Driver.swift
+import Counter
+import UseCounter
+import Dispatch
+struct Other:Counter{var total:Int;mutating func advance(_ x:Int){total &-= x}}
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var c=Value(x);var e=Effect(x);var o=Other(total:x)
+  direct(&c,i);effect(&e,i);generic(&o,i);precondition(c.total==x &+ i && e.total==x &+ i && o.total==x &- i && loop(n)==7+n*(n-1)/2)
+ };precondition(effects==1000);print("1000 mutating witness/other conformance/effects/overflow checks pass")
+}else{let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7+n*(n-1)/2);print(r,e)}

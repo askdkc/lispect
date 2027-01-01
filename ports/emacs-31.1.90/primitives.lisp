@@ -287,3 +287,143 @@
 (defun lp_dp_export_ftreesit_parser_p ((object item)) item (if (/= (lp_dp_ts_parserp object) 0) (dp_true) (dp_nil)))
 (defun lp_dp_export_ftreesit_node_p ((object item)) item (if (/= (lp_dp_ts_nodep object) 0) (dp_true) (dp_nil)))
 (defun lp_dp_export_ftreesit_compiled_query_p ((object item)) item (if (/= (lp_dp_ts_compiled_query_p object) 0) (dp_true) (dp_nil)))
+
+; Bounded specialization of ordinary lexical while forms. Only direct
+; primitive bindings get an opcode. No callee receives a raw form to
+; execute. Only a list-producing loop allocates observable cells.
+; Opcodes 1..10 denote <, setq, let, +, -, *, 1+, logand, logior, logxor.
+; Opcodes 11 and 12 are cons and mod.
+(defun lp_dp_loop_arity ((args item) (n i64)) i64
+  (if (= n 0) (lp_dp_nilp args)
+    (if (= (lp_dp_consp args) 0) 0 (lp_dp_loop_arity (dp_rest args) (- n 1)))))
+
+(defun lp_dp_loop_op ((form item) (n i64)) i64
+  (if (and (/= (lp_dp_consp form) 0) (/= (lp_dp_loop_arity (dp_rest form) n) 0))
+    (dp_loop_op form) 0))
+
+(defun lp_dp_loop_arg ((form item)) item (dp_first (dp_rest form)))
+(defun lp_dp_loop_other ((form item)) item (dp_first (dp_rest (dp_rest form))))
+
+; Lookup without interning, following aliases, or calling the evaluator.
+(defun lp_dp_loop_cell ((sym item) (env item) (n i64)) item
+  (if (or (= n 0) (= (lp_dp_consp env) 0) (= (lp_dp_bare_symbol_p sym) 0))
+    (dp_nil)
+    (let* ((binding (dp_first env)))
+      (if (and (/= (lp_dp_consp binding) 0) (= (dp_first binding) sym))
+        binding
+        (lp_dp_loop_cell sym (dp_rest env) (- n 1))))))
+
+(defun lp_dp_loop_local ((name item) (env item) (n i64)) i64
+  (if (= env 0) 1
+    (if (or (= n 0) (= (lp_dp_consp env) 0) (= (dp_first env) name)) 0
+      (lp_dp_loop_local name (dp_rest env) (- n 1)))))
+
+; Peel at most two constant arithmetic steps from the outside in.
+; Each literal fits 16 magnitude bits. With a 24-bit induction value
+; all intermediate products and sums fit a fixnum, even when a later
+; operation cancels an earlier one. Encode two signed 25-bit fields.
+(defun lp_dp_loop_linear ((term item) (index item) (scale i64) (bias i64) (fuel i64)) i64
+  (if (= term index)
+    (if (or (< scale -16777216) (>= scale 16777216) (< bias -16777216) (>= bias 16777216))
+      -1 (+ (* (+ scale 16777216) 33554432) (+ bias 16777216)))
+    (if (= fuel 0) -1
+      (let* ((op (lp_dp_loop_op term 2)))
+        (if (or (< op 4) (> op 6)) -1
+          (let* ((a (lp_dp_loop_arg term)) (b (lp_dp_loop_other term))
+                 (reverse (and (/= op 5) (/= (lp_dp_fixnump a) 0)))
+                 (arg (if reverse a b)) (inner (if reverse b a)))
+            (if (= (lp_dp_fixnump arg) 0) -1
+              (let* ((k (dp_fix arg)))
+                (if (or (<= k -65536) (>= k 65536)) -1
+                  (lp_dp_loop_linear inner index (if (= op 6) (* scale k) scale)
+                    (if (= op 6) bias (+ bias (* scale (if (= op 5) (- 0 k) k))))
+                    (- fuel 1)))))))))))
+
+(defun lp_dp_loop_plan ((term item) (index item) (counter item) (total item) (limit i64)) i64
+  (let* ((op (lp_dp_loop_op term 2)) (logic (and (>= op 8) (<= op 10)))
+         (bits (if logic (lp_dp_loop_other term) (dp_nil)))
+         (base (if logic (lp_dp_loop_arg term) term)))
+    (if (and logic (= (lp_dp_fixnump bits) 0)) 0
+      (let* ((mask (if logic (dp_fix bits) 0))
+             (coefficients (lp_dp_loop_linear base index 1 0 2)))
+        (if (or (< coefficients 0) (< mask -562949953421312) (>= mask 562949953421312)) 0
+          (let* ((scale (- (shr coefficients 25) 16777216))
+                 (bias (- (logand coefficients 33554431) 16777216))
+                 (pass (if (= op 8) mask (if (= op 9) (- -1 mask) -1)))
+                 (toggle (if (or (= op 9) (= op 10)) mask 0)))
+            (dp_loop_apply counter total limit scale bias pass toggle)))))))
+
+(defun lp_dp_loop_sum ((form item) (index item) (counter item) (bound item)
+                      (limit i64) (env item)) i64
+  (if (/= (lp_dp_loop_op form 2) 2) 0
+    (let* ((name (lp_dp_loop_arg form)) (rhs (lp_dp_loop_other form)))
+      (if (or (= name index) (/= (lp_dp_loop_op rhs 2) 4)) 0
+        (let* ((a (lp_dp_loop_arg rhs)) (b (lp_dp_loop_other rhs))
+               (total (lp_dp_loop_cell name env 16)))
+          (if (or (and (/= name a) (/= name b)) (= total 0)
+                  (= total counter) (= total bound)) 0
+            (lp_dp_loop_plan (if (= name a) b a) index counter total limit)))))))
+
+; dotimes expands to a lexical let followed by a counter update. The
+; temporary index cannot escape a body containing only the checked sum.
+(defun lp_dp_loop_body ((form item) (index item) (counter item) (bound item)
+                       (limit i64) (env item)) i64
+  (if (/= (lp_dp_loop_op form 2) 3)
+    (lp_dp_loop_sum form index counter bound limit env)
+    (let* ((vars (lp_dp_loop_arg form)))
+      (if (or (= (lp_dp_loop_arity vars 1) 0) (= (lp_dp_loop_arity (dp_first vars) 2) 0)) 0
+        (let* ((binding (dp_first vars)) (name (dp_first binding)))
+          (if (and (= (dp_first (dp_rest binding)) index)
+                   (/= (lp_dp_bare_symbol_p name) 0)
+                   (/= (dp_loop_lexical name) 0)
+                   (/= (lp_dp_loop_local name env 16) 0))
+            (lp_dp_loop_sum (lp_dp_loop_other form) name counter bound limit env)
+            0))))))
+
+(defun lp_dp_loop_increment ((step item) (name item)) i64
+  (if (or (/= (lp_dp_loop_op step 2) 2) (/= (lp_dp_loop_arg step) name)) 0
+    (let* ((rhs (lp_dp_loop_other step)))
+      (if (= (lp_dp_loop_op rhs 1) 7)
+        (if (= (lp_dp_loop_arg rhs) name) 1 0)
+        (if (and (= (lp_dp_loop_op rhs 2) 4) (= (lp_dp_loop_arg rhs) name)
+                 (= (lp_dp_fixnump (lp_dp_loop_other rhs)) 1)
+                 (= (dp_fix (lp_dp_loop_other rhs)) 1)) 1 0)))))
+
+; A list-producing loop publishes real cells, unlike an integer
+; reduction. Reject a lexical destination embedded in the expression
+; tree or in the environment spine: changing its cdr could then change
+; the next operation. Bounded lookahead also rejects cycles.
+(defun lp_dp_loop_spine ((env item) (dest item) (fuel i64)) i64
+  (if (= env 0) 1
+    (if (or (= fuel 0) (= env dest) (= (lp_dp_consp env) 0)) 0
+      (lp_dp_loop_spine (dp_rest env) dest (- fuel 1)))))
+
+(defun lp_dp_loop_collect ((test item) (body item) (index item) (counter item)
+                          (bound item) (limit i64) (env item)) i64
+  (let* ((form (dp_first body)))
+    (if (/= (lp_dp_loop_op form 2) 2) 0
+      (let* ((rhs (lp_dp_loop_other form)) (name (lp_dp_loop_arg form)))
+        (if (or (/= (lp_dp_loop_op rhs 2) 11) (/= name (lp_dp_loop_other rhs))) 0
+          (let* ((dest (lp_dp_loop_cell name env 16))
+                 (term (lp_dp_loop_arg rhs)) (modulo (= (lp_dp_loop_op term 2) 12))
+                 (divisor (if modulo (dp_fix (lp_dp_loop_other term)) 0))
+                 (base (if modulo (lp_dp_loop_arg term) term))
+                 (coefficients (lp_dp_loop_linear base index 1 0 2)))
+            (if (or (= dest 0) (= dest counter) (= dest bound) (< coefficients 0)
+                    (and modulo (< divisor 1))
+                    (= (lp_dp_loop_spine env counter 64) 0)
+                    (= (lp_dp_loop_spine env dest 64) 0)) 0
+              (dp_loop_collect counter dest limit (- (shr coefficients 25) 16777216)
+                (- (logand coefficients 33554431) 16777216) divisor test body))))))))
+
+(defun lp_dp_loop_try ((test item) (body item) (env item)) i64
+  (if (or (= (lp_dp_loop_arity body 2) 0) (/= (lp_dp_loop_op test 2) 1)) 0
+    (let* ((name (lp_dp_loop_arg test)) (end (lp_dp_loop_other test))
+           (counter (lp_dp_loop_cell name env 16))
+           (bound (lp_dp_loop_cell end env 16))
+           (last (if (= bound 0) end (dp_rest bound))))
+      (if (or (= counter 0) (= counter bound) (= (lp_dp_fixnump last) 0)
+              (= (lp_dp_loop_increment (dp_first (dp_rest body)) name) 0)) 0
+        (let* ((ran (lp_dp_loop_body (dp_first body) name counter bound (dp_fix last) env)))
+          (if (/= ran 0) ran
+            (lp_dp_loop_collect test body name counter bound (dp_fix last) env)))))))

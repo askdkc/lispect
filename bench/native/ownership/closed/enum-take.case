@@ -1,0 +1,25 @@
+// FILE Take.swift
+public final class Ref{public let value:Int;public init(_ x:Int){value=x};deinit{deaths += 1}}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public func unwrap<T>(_ x:consuming T?)->T{x!}
+public func effectUnwrap<T>(_ x:consuming T?)->T{effects += 1;return x!}
+// FILE UseTake.swift
+import Take
+public func loop(_ x:Ref,_ n:Int)->Int{var s=0;for i in 0..<n{s &+= unwrap(Optional.some(x)).value &+ i};return s}
+public func direct(_ x:Ref?)->Ref{unwrap(x)}
+public func effect(_ x:Ref?)->Ref{effectUnwrap(x)}
+public func generic<T>(_ x:T?)->T{unwrap(x)}
+// FILE Driver.swift
+import Take
+import UseTake
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000 {let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;let n=i%100;var e=0;for j in 0..<n{e &+= x &+ j}
+  weak var w:Ref?;var keep:Ref?
+  do{let a=Ref(x);w=a;precondition(loop(a,n)==e && direct(a)===a && effect(a)===a && generic(String(i))==String(i));keep=direct(a)}
+  precondition(w != nil && deaths==i && keep?.value==x);keep=nil;precondition(w==nil && deaths==i+1)
+ };precondition(effects==1000);print("1000 consuming enum payloads, escape, weak/deinit and effects pass")
+}else if arg=="trap"{print(direct(nil))}
+else{let n=Int(arg)!;let x=Ref(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(x,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

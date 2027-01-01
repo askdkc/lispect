@@ -104,7 +104,9 @@ def register_pressure():
             body.append(f'(bind {index} ({expr}))')
             return index
 
-        values = [bind("i64", f'binary add "" "{base}" "{i}"') for i in range(9)]
+        # A call-free block can keep eight more live values in x0..x7.
+        # Fill that bank too so @other still exercises all nine saved GPRs.
+        values = [bind("i64", f'binary add "" "{base}" "{i}"') for i in range(9 if nested else 17)]
         if nested:
             total = bind("i64", 'invoke "" "" "" "@other" ""')
         else:
@@ -117,7 +119,7 @@ def register_pressure():
         if nested:
             # Include both sums and exercise a small leaf defined after the caller.
             result = bind("i64", f'invoke "" "" "" "@small" "" (i64 "" {total})')
-            expect = (7 * (sum(range(base, base + 9)) + sum(range(100, 109))) + 5) ^ 127
+            expect = (7 * (sum(range(base, base + 9)) + sum(range(100, 117))) + 5) ^ 127
             ok = bind("i1", f'compare icmp "eq" i64 {result} "{expect}"')
             total = bind("i32", f'choose i1 {ok} "0" "1"')
         blocks.append(f'(block "sum" () {" ".join(body)} (return {total}))')
@@ -371,14 +373,31 @@ def packed_values():
                     match = bind("i1", f'compare icmp "eq" {ty} {actual} "{signed(operation(x, y))}"')
                     ok = bind("i1", f'binary and "" {ok} {match}')
                     count += 1
-        for kind in (["add", "umax"] if bits < 64 else ["add"]):
+        for kind in ("add", "umax", "umin", "smax", "smin"):
             name = f"@llvm.vector.reduce.{kind}.v{lanes}{ty}"
             externs.append(f'(extern "{name}" {ty} "" "" ({vector} ""))')
             result = bind(ty, f'invoke "" "" "" "{name}" "" ({vector} "" {left})')
-            expected = signed(sum(a) if kind == "add" else max(x % mod for x in a))
+            if kind == "add":
+                expected = signed(sum(a))
+            else:
+                extreme = min if kind.endswith("min") else max
+                expected = signed(extreme(x % mod if kind.startswith("u") else x for x in a))
             match = bind("i1", f'compare icmp "eq" {ty} {result} "{expected}"')
             ok = bind("i1", f'binary and "" {ok} {match}')
             count += 1
+    for ty, suffix in (("float", "f32"), ("double", "f64")):
+        vector = f'"<2 x {ty}>"'
+        for op in ("fmuladd", "fma"):
+            name = f"@llvm.{op}.v2{suffix}"
+            externs.append(f'(extern "{name}" {vector} "" ""' + f' ({vector} "")' * 3 + ')')
+            factor = bind(vector, f'freeze "<{ty} 2.000000e+00, {ty} -4.000000e+00>"')
+            value = bind(vector, f'invoke "" "" "" "{name}" "" ({vector} "" {factor}) '
+                         f'({vector} "" "<{ty} -3.000000e+00, {ty} 5.000000e+00>") ({vector} "" "splat ({ty} 2.000000e+00)")')
+            for lane, expected in enumerate((-4, -18)):
+                actual = bind(ty, f'extractelement {vector} {value} (i64 "{lane}")')
+                match = bind("i1", f'compare fcmp "oeq" {ty} {actual} "{expected}.000000e+00"')
+                ok = bind("i1", f'binary and "" {ok} {match}')
+                count += 1
     ret = bind("i32", f'choose i1 {ok} "0" "1"')
     return ('(native-module 1)\n' + '\n'.join(externs) +
             f'\n(native ("@main" (abi "" "")) i32 0 ({" ".join(slots)})\n'

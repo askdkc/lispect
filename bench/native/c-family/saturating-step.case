@@ -1,0 +1,31 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t satstep(uint64_t x,uint64_t step,uint64_t n){while(n--){if(x>UINT64_MAX-step)x=UINT64_MAX;else x+=step;}return x;}
+uint64_t satstep_ctl(uint64_t x,uint64_t step,uint64_t n){while(n--){if(x>UINT64_MAX-step)x=0;else x+=step;}return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t satstep(uint64_t,uint64_t,uint64_t),satstep_ctl(uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t x,uint64_t s,uint64_t n){while(n--)x=x>UINT64_MAX-s?UINT64_MAX:x+s;return x;}
+static uint64_t ctl(uint64_t x,uint64_t s,uint64_t n){while(n--)x=x>UINT64_MAX-s?0:x+s;return x;}
+static uint64_t oracle(uint64_t x,uint64_t s,uint64_t n){__uint128_t p=(__uint128_t)s*n;return p>UINT64_MAX-x?UINT64_MAX:x+(uint64_t)p;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){for(unsigned j=0;j<65536;j++){s=s*6364136223846793005ULL+1;uint64_t x=s;s=s*6364136223846793005ULL+1;uint64_t step=s;s=s*6364136223846793005ULL+1;uint64_t n=s;assert(satstep(x,step,n)==oracle(x,step,n));}uint64_t a[]={0,1,2,UINT64_MAX-1,UINT64_MAX,1ULL<<63};for(unsigned i=0;i<6;i++)for(unsigned j=0;j<6;j++)for(unsigned k=0;k<6;k++)assert(satstep(a[i],a[j],a[k])==oracle(a[i],a[j],a[k]));puts("65536 full width and 216 boundary");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t x=s;s=s*6364136223846793005ULL+1;uint64_t step=i&1?s:s%4096,n=i%257;assert(satstep(x,step,n)==ref(x,step,n));assert(satstep_ctl(x,step,n)==ctl(x,step,n));}puts("65536 random and reset control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=satstep(s,i%2?s:s%4096,256+(i&127));}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

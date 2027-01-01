@@ -50,6 +50,7 @@ def main():
     cases = {
         "escape-html": ("compiler/lispect.lisp", lambda s: html.escape(s, quote=False)),
         "escape-json": ("bench/sbcl/ansi.tsv", lambda s: json.dumps(s, ensure_ascii=False)),
+        "hex": ("compiler/lispect.lisp", lambda s: s.encode("utf-8").hex()),
         "percent-encode": ("compiler/lispect.lisp", lambda s: quote(s, safe="")),
         "report-csv": ("bench/sbcl/ansi.tsv", report_csv),
     }

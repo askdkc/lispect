@@ -40,6 +40,26 @@ with tempfile.TemporaryDirectory(prefix="Typed IR ") as tmp:
     generated = native["checked_llvm"](unit, program)
     assert "call void @__lispect_span(ptr @table," in generated
     assert "call void @__lispect_callee(ptr %op)" in generated
+    checked = subprocess.check_output([unit, "--clang-llvm", "clang", "-O2", src], text=True)
+    assert "call void @__lispect_span(ptr @table," in checked
+    assert "call void @__lispect_callee(ptr %op)" in checked
+    # Clang leaves the entry label implicit in some C++ support functions.
+    # Arguments and blocks share a numeric namespace, including phi sources.
+    implicit = b"""define i64 @pick(i64 %0, i1 %flag) {
+  %2 = add i64 %0, 1
+  br i1 %flag, label %yes, label %end
+yes:
+  br label %end
+end:
+  %value = phi i64 [ %2, %1 ], [ %0, %yes ]
+  ret i64 %value
+}
+"""
+    imported = subprocess.check_output([unit, "--import"], input=implicit)
+    regenerated = subprocess.check_output([unit, "-"], input=imported)
+    assert b"\n1:\n" in regenerated
+    subprocess.run(["clang", "-x", "ir", "-Wno-override-module", "-c", "-", "-o", work / "pick.o"],
+                   input=regenerated, check=True)
     for path in (src, lir):
         compile_file(path)
         for n, expected in enumerate((23, 1089, 45, 12)):

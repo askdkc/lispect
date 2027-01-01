@@ -1,0 +1,33 @@
+// FILE Classes.swift
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+open class Base{
+ public let value:Int
+ public init(_ x:Int){value=x}
+ open func score(_ n:Int)->Int{value &+ n}
+ open func effect(_ n:Int)->Int{effects += 1;return value &+ n}
+ deinit{deaths += 1}
+}
+// FILE UseClass.swift
+import Classes
+public func loop(_ n:Int)->Int{let b=Base(7);var s=0;for i in 0..<n{s &+= b.score(i)};return s}
+public func direct(_ x:Int)->Int{let b=Base(x);return b.score(3)}
+public func dynamic(_ b:Base,_ x:Int)->Int{b.score(x)}
+public func effectLoop(_ n:Int)->Int{let b=Base(7);var s=0;for i in 0..<n{s &+= b.effect(i)};return s}
+// FILE Driver.swift
+import Classes
+import UseClass
+import Dispatch
+final class Derived:Base{override func score(_ n:Int)->Int{value &- n}}
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ var expectedEffects=0
+ for i in 0..<1000{
+  let old=deaths;let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i
+  precondition(loop(n)==7*n+n*(n-1)/2 && direct(x)==x &+ 3 && effectLoop(n)==7*n+n*(n-1)/2)
+  expectedEffects+=n
+  weak var w:Base?
+  do{let d=Derived(x);w=d;precondition(dynamic(d,i)==x &- i && w===d)}
+  precondition(w==nil && deaths==old+4)
+ };precondition(effects==expectedEffects);print("1000 exact class, virtual override, effects, weak and deinit checks pass")
+}else{let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2 && effects==0 && deaths==1);print(r,e)}

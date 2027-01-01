@@ -1,0 +1,33 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t meet_bytes(const uint8_t*p,uint64_t n){uint64_t z=255;for(uint64_t i=0;i<n;++i)z&=p[i];return z;}
+uint64_t meet_ctl(const uint8_t*p,uint64_t n){uint64_t z=255;for(uint64_t i=0;i<n;++i)z^=p[i];return z;}
+uint64_t meet_volatile(const volatile uint8_t*p,uint64_t n){uint64_t z=255;for(uint64_t i=0;i<n;++i)z&=p[i];return z;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t meet_bytes(const uint8_t*,uint64_t),meet_ctl(const uint8_t*,uint64_t),meet_volatile(const volatile uint8_t*,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(const uint8_t*p,uint64_t n,int ctl){uint64_t z=255;for(uint64_t i=0;i<n;i++){if(ctl)z^=p[i];else z&=p[i];}return z;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7,z=0;long pg=sysconf(_SC_PAGESIZE);size_t cap=pg*16;uint8_t*p=(uint8_t*)mmap(0,cap+pg,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect(p+cap,pg,PROT_NONE));if(argc==1){uint8_t a[513];for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;unsigned n=s%513;for(unsigned j=0;j<n;j++){s=s*6364136223846793005ULL+1;a[j]=(uint8_t)(s>>24);}assert(meet_bytes(a,n)==ref(a,n,0));assert(meet_ctl(a,n)==ref(a,n,1));assert(meet_volatile(a,n)==ref(a,n,0));}memset(p,255,cap);for(unsigned n=0;n<=pg;n++){assert(meet_bytes(p+cap-n,n)==255);if(n){p[cap-1]=0;assert(meet_bytes(p+cap-n,n)==0);p[cap-1]=255;}}for(unsigned i=0;i<256;i++){memset(p,i,cap);assert(meet_bytes(p,cap)==i);}assert(meet_bytes(NULL,0)==255);puts("65536 random, XOR/volatile, all guard suffixes/all byte values");return 0;}
+uint64_t n=strtoull(argv[1],0,10);int mode=argc>2?atoi(argv[2]):0;memset(p,255,cap);uint64_t t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;unsigned pos=(mode==0)?(unsigned)(s&63):(mode==1)?(unsigned)(cap-1-(s&63)):(unsigned)(s%cap);p[pos]=(mode==2)?(uint8_t)(0x80+(i&127)):0;z+=meet_bytes(p,cap);p[pos]=255;}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

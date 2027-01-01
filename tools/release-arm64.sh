@@ -22,7 +22,7 @@ cp docs/macos-install.md "$dir/README.md"
 cp docs/arm64.md docs/emacs-macos.ja.md "$dir/docs/"
 cp LICENSE "$dir/"
 cp compiler/lispect.h compiler/lispect-metal.h "$dir/compiler/"
-cp compiler/lispect-mlx.h compiler/jpeg.lisp "$dir/compiler/"
+cp compiler/lispect-mlx.h compiler/lispect-window.h compiler/jpeg.lisp "$dir/compiler/"
 cp tools/lispect-mlx tools/lispect-suite "$dir/tools/"
 # The signed CLI dispatches to tools/lispect next to it. Compile the Emacs
 # tools on demand with that CLI, without bootstrapping from a checkout.
@@ -44,13 +44,20 @@ elif [ "${1-}" != --cross ] && [ "${1-}" != --ad-hoc ]; then
     "$host" run --arm64 tools/emacs-prepare.lisp runtime "$host" "$tmp/emacs-runtime"
     "$tmp/emacs-runtime" package ports/emacs-31.1.90/libraries "$dir/emacs-libs"
 fi
-cp tools/lispect tools/compile-file tools/go-compile.go tools/php-compile.py tools/apple-compile.py tools/native-unit.py tools/emacs-* "$dir/tools/"
+cp tools/lispect tools/compile-file tools/go-compile.go tools/php-compile.py tools/apple-compile.py tools/swift-ownership.py tools/native-unit.py tools/emacs-* "$dir/tools/"
+cp tools/ownership-build.py tools/objc-closed.py tools/closed_link.py tools/c-family-closed.py tools/closed_vtable.py "$dir/tools/"
+mkdir -p "$dir/tools/lispect_sil"
+cp tools/lispect_sil/*.py "$dir/tools/lispect_sil/"
+mkdir -p "$dir/tools/lispect_optimizer" "$dir/bench/native"
+cp tools/lispect-autotune "$dir/tools/"
+cp tools/lispect_optimizer/*.py "$dir/tools/lispect_optimizer/"
+cp bench/native/optimizer_stats.py "$dir/bench/native/"
 cp bench/emacs/editor.lisp bench/emacs/verify.lisp "$dir/bench/emacs/"
 cp bench/emacs/core/*.awk bench/emacs/core/*.c bench/emacs/core/*.h \
    bench/emacs/core/*.el bench/emacs/core/*.lisp bench/emacs/core/*.ll \
    bench/emacs/core/*.py bench/emacs/core/source.sha256 "$dir/bench/emacs/core/"
 cp tests/emacs-* "$dir/tests/"
-cp tests/vision.lisp tests/vision.json "$dir/tests/"
+cp tests/vision.lisp tests/vision.json tests/attention.lisp "$dir/tests/"
 cp docs/mlx.md docs/reasoning.md docs/validation.md "$dir/docs/"
 mkdir -p "$dir/skills"
 cp -R skills/lispect-reasoning "$dir/skills/"
@@ -96,12 +103,14 @@ esac
         export LISPECT_RUNTIME_DIR="$PWD/compiler"
         test "$("$runner" ./lispect --version)" = "lispect $version"
         "$runner" ./lispect check-mlx tests/vision.lisp
+        "$runner" ./lispect check-mlx tests/attention.lisp
         test "$("$runner" ./lispect eval '(+ 20 22)')" = 42
         "$runner" ./lispect emit-c compiler/lispect.lisp > compiler.c
         cmp compiler.c "$tmp/../../x86_64/bootstrap.c"
     else
         codesign --verify --strict ./lispect
         test "$(./lispect --version)" = "lispect $version"
+        tools/lispect-autotune --help >/dev/null
         printf '(quit)\n:help\n' | ./lispect > "$tmp/repl.log" 2>&1
         test ! -s "$tmp/repl.log"
         # Exercise both entry points outside the archive without a checkout.
@@ -140,12 +149,19 @@ esac
         )
         unset LISPECT_MLX_COMPILER
         tools/lispect-mlx check tests/vision.lisp
+        tools/lispect-mlx check tests/attention.lisp
         PATH=/nonexistent ./lispect build compiler/lispect.lisp -o second
         PATH=/nonexistent ./second build compiler/lispect.lisp -o third
         PATH=/nonexistent ./lispect build --arm64-reference compiler/lispect.lisp -o reference
         cmp second third
-        cmp second reference
+        # Match the two independent fixed points exercised by tests/arm64.lisp.
+        # Each compiler must reproduce the other backend's bytes as well.
+        PATH=/nonexistent ./reference build --arm64 compiler/lispect.lisp -o from-reference
+        PATH=/nonexistent ./second build --arm64-reference compiler/lispect.lisp -o from-second
+        cmp second from-reference
+        cmp reference from-second
         codesign --verify --strict second
+        codesign --verify --strict reference
         test "$(printf '(print (* 6 7))\n' | PATH=/nonexistent ./third run -)" = 42
     fi
     cd "$tmp"

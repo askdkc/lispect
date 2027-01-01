@@ -1,0 +1,16 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t factorial(uint64_t n){uint64_t r=1;for(uint64_t i=1;i<=n;i++)r*=i;return r;}
+uint64_t control(uint64_t n){uint64_t r=1;for(uint64_t i=1;i<=n;i++)r*=i+1;return r;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+extern uint64_t factorial(uint64_t),control(uint64_t);
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t ref(uint64_t n){uint64_t r=1;for(uint64_t i=1;i<=n;i++)r*=i;return r;}
+int main(int argc,char**argv){if(argc==1){for(uint64_t i=0;i<5000;i++){uint64_t n=i%200;assert(factorial(n)==ref(n)&&control(n)==ref(n+1));}assert(factorial(65)!=0&&factorial(66)==0);puts("5000 cases, 65/66 boundary, unaffected shifted control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now(),r=factorial(n),e=now()-t;assert(r==0);printf("%llu %llu\n",(unsigned long long)r,(unsigned long long)e);}

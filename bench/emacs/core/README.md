@@ -67,8 +67,11 @@ interface before emitting LLVM. The only values that can be written into
 the input sequence and key array are Lisp objects. An index cannot serve
 as an object or a sort frame.
 
-Default ordering with no key function and at least 256 elements
-first checks for a sequence of immediate integers. Ordered inputs can
+For at least 256 elements and no key function, the sort checks for a
+sequence of immediate integers when the order is the default or the
+resolved predicate is the built-in `<` or `>`. It checks the subr tag
+and function pointer, so replacing the symbol's definition with Lisp
+code still selects the callback path. Ordered inputs can
 stay in place or use a single reversal. The other integer cases use
 stable seven-bit radix passes, with offsets from the smallest value.
 The largest possible difference fits in 62 bits. The first non-fixnum

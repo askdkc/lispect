@@ -1,4 +1,5 @@
-; Helper and optional input predicate. No postcondition is imported.
+; Helper and optional input predicate. A prove clause is an obligation
+; on the extracted definition, including its nonrecursive base case.
 (cat3)
 (cat4)
 (add (< (size xs) 9223372036854775807))
@@ -29,7 +30,16 @@
 
 (delimiter)
 (peek (>= i 0))
-(scan (and (>= i 0) (<= i (bytes s))))
+; Contracts only allow primitive observers. Spell out the delimiter
+; set here. scanner-bounds independently calls the actual delimiter.
+(scan (and (>= i 0) (<= i (bytes s)))
+  (prove (and (>= result i) (<= result (bytes s))
+              (or (= result (bytes s))
+                  (if comment (= (byte-at s result) 10)
+                    (or (<= (byte-at s result) 32) (= (byte-at s result) 40)
+                        (= (byte-at s result) 41) (= (byte-at s result) 34)
+                        (= (byte-at s result) 59) (= (byte-at s result) 39)
+                        (= (byte-at s result) 96) (= (byte-at s result) 44)))))))
 ; A third element is an exact stdout obligation.
 (publish (and (/= src "") (/= src dest) (/= dest "") (/= code "")))
 (run-code (and (>= offset 0) (<= offset (argc)) (/= code "")))

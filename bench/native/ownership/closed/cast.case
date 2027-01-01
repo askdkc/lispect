@@ -1,0 +1,30 @@
+// FILE Cast.swift
+public func getInt(_ x: Any) -> Int? { x as? Int }
+public nonisolated(unsafe) var effects = 0
+public func effectCast(_ x: Any) -> Int? { effects += 1; return x as? Int }
+// FILE UseCast.swift
+import Cast
+public func sum(_ n:Int)->Int { var s=0; for i in 0..<n { s &+= getInt(i)! };return s }
+public func direct(_ x:Int)->Int? { getInt(x) }
+public func wrong(_ x:String)->Int? { getInt(x) }
+public func unknown(_ x:Any)->Int? { getInt(x) }
+public func effect(_ x:Int)->Int? { effectCast(x) }
+// FILE Driver.swift
+import Cast
+import UseCast
+import Dispatch
+final class Obj { deinit { destroyed += 1 } }
+nonisolated(unsafe) var destroyed=0
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000 {
+  let x=i.isMultiple(of:2) ? Int.max &- i : Int.min &+ i
+  precondition(direct(x)==x && unknown(x)==x && wrong(String(x))==nil && effect(x)==x)
+  weak var w:Obj?
+  do {let o=Obj();w=o;precondition(unknown(o)==nil && w != nil)}
+  precondition(w==nil && destroyed==i+1)
+  precondition(sum(i%100)==(i%100)*(i%100-1)/2)
+ }
+ precondition(effects==1000)
+ print("1000 known and unknown casts, effects, weak and deinit pass")
+} else { let n=Int(arg)!; let t=DispatchTime.now().uptimeNanoseconds;let r=sum(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

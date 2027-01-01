@@ -1,0 +1,43 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t mark_return(volatile uint64_t*p,uint64_t x){*p=x;return 7;}
+uint64_t mark_ctl(volatile uint64_t*p,uint64_t x){*p=x;return x;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t mark_return(volatile uint64_t*,uint64_t),mark_ctl(volatile uint64_t*,uint64_t);
+uint64_t consume(volatile uint64_t*p,size_t n){uint64_t z=0;for(size_t i=0;i<n;i++){z+=mark_return(p+i,i)*i;}return z;}
+uint64_t control(volatile uint64_t*p,size_t n){uint64_t z=0;for(size_t i=0;i<n;i++){z+=mark_ctl(p+i,i)*i;}return z;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <string.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t consume(volatile uint64_t*,size_t),control(volatile uint64_t*,size_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t z=0;long ps=sysconf(_SC_PAGESIZE);uint64_t*d=(uint64_t*)mmap(0,ps*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(d!=MAP_FAILED);assert(!mprotect((char*)d+ps,ps,PROT_NONE));size_t n=ps/sizeof(uint64_t);
+ if(argc==1){for(size_t k=0;k<=n;k++){memset(d,0xff,ps);uint64_t a=consume(d+n-k,k);assert(a==7*k*(k-1)/2);for(size_t j=0;j<k;j++)assert(d[n-k+j]==j);if(k<n)assert(d[n-k-1]==UINT64_MAX);}assert(consume(NULL,0)==0);for(size_t k=0;k<=n;k++){uint64_t r=0;for(size_t j=0;j<k;j++)r+=j*j;assert(control(d+n-k,k)==r);}puts("all guard-page suffixes, zero/null, exact volatile writes, variable return control");return 0;}
+ uint64_t r=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<r;i++){z+=consume(d,n);z+=d[i%n];}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

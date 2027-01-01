@@ -1,0 +1,26 @@
+// FILE ClassCast.swift
+public class Base { public init() {} }
+public final class Kid: Base { public let value:Int; public init(_ n:Int){value=n;super.init()} }
+public final class Other: Base {}
+public func convert(_ x:Base)->Kid? { x as? Kid }
+@inline(never) public func effect(_ x:Base,_ n:inout Int)->Kid? { n &+= 1;return x as? Kid }
+// FILE UseClassCast.swift
+import ClassCast
+@inline(never) public func known(_ x:Kid)->Kid? {convert(x)}
+@inline(never) public func unknown(_ x:Base)->Kid? {convert(x)}
+@inline(never) public func loop(_ n:Int,_ x:Kid)->Int {var r=0;for i in 0..<n {if let y=convert(x){r &+= y.value &+ i}};return r}
+// FILE Driver.swift
+import ClassCast
+import UseClassCast
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ var effects=0
+ for i in 0..<1000 {
+  weak var w:Kid?
+  var result:Kid?
+  do {let x=Kid(i);w=x;result=known(x);precondition(result===x && unknown(x)===x && unknown(Other())==nil && effect(x,&effects)===x && loop(10,x)==10*i+45)}
+  precondition(w===result);result=nil;precondition(w==nil)
+ }
+ precondition(effects==1000);print("1000 positive/negative casts, ownership, weak and effect checks pass")
+}else{let n=Int(a)!;let x=Kid(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n,x);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*7+n*(n-1)/2);print(r,e)}

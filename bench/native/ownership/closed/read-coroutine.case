@@ -1,0 +1,26 @@
+// FILE ReadCoroutine.swift
+public final class Ref {public let value:Int;public init(_ n:Int){value=n}}
+public final class Holder {public var storage:Ref;public init(_ x:Ref){storage=x}
+ public var item:Ref { _read {yield storage} }
+}
+public func inspect(_ x:borrowing Ref)->Int {x.value}
+// FILE UseReadCoroutine.swift
+import ReadCoroutine
+@inline(never) public func get(_ h:Holder)->Ref {h.item}
+@inline(never) public func loop(_ n:Int,_ h:Holder)->Int {var z=0;for i in 0..<n {z &+= inspect(h.item) &+ i};return z}
+// FILE Driver.swift
+import ReadCoroutine
+import UseReadCoroutine
+import Dispatch
+@inline(never) func conflict(_ h:Holder,_ x:inout Ref){ _=loop(1,h);x=Ref(0) }
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000 {
+  weak var weakRef:Ref?
+  let h=Holder(Ref(i));weakRef=h.storage;var escaped:Ref?=get(h)
+  precondition(escaped===weakRef && loop(10,h)==i*10+45)
+  h.storage=Ref(i+1);precondition(escaped===weakRef && loop(10,h)==(i+1)*10+45);escaped=nil;precondition(weakRef==nil)
+ }
+ print("1000 mutable holder, escaped ref, weak lifetime cases")
+}else if a=="trap"{let h=Holder(Ref(1));conflict(h,&h.storage);fatalError("overlap not caught")}
+else{let n=Int(a)!;let h=Holder(Ref(7));let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n,h);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

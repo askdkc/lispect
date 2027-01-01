@@ -1,0 +1,16 @@
+// FILE provider.c
+#include <stdint.h>
+uint64_t bit_width(uint64_t x){uint64_t n=0;while(x){n++;x>>=1;}return n;}
+uint64_t count_control(uint64_t x){uint64_t n=0;while(x){n+=x&1;x>>=1;}return n;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <time.h>
+#include <assert.h>
+extern uint64_t count_control(uint64_t),bit_width(uint64_t);
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t expected(uint64_t s){return __builtin_popcountll(s);}
+int main(int argc,char**argv){uint64_t s=3;if(argc==1){for(uint64_t i=0;i<65536;i++){s=s*6364136223846793005ULL+1;assert(count_control(s)==expected(s));assert(bit_width(s)==(s?64-__builtin_clzll(s):0));}assert(count_control(0)==0&&count_control(UINT64_MAX)==64);puts("65536 values, zero/max, width control");return 0;}uint64_t n=strtoull(argv[1],0,10),z=0,t=now();for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;z+=count_control(s);}uint64_t e=now()-t,r=0;s=3;for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;r+=expected(s);}assert(z==r);printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);}

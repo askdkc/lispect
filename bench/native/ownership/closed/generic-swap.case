@@ -1,0 +1,21 @@
+// FILE Generic.swift
+public func exchange<T>(_ a:inout T,_ b:inout T){let t=a;a=b;b=t}
+public var effects=0
+public func effectExchange<T>(_ a:inout T,_ b:inout T){effects += 1;exchange(&a,&b)}
+// FILE UseGeneric.swift
+import Generic
+@inline(never) public func calc(_ n:Int,_ seed:Int)->Int{var a=seed;var b=seed &+ 17;for _ in 0..<n{exchange(&a,&b)};return a &- b}
+@inline(never) public func effectCalc(_ n:Int,_ seed:Int)->Int{var a=seed;var b=seed &+ 17;for _ in 0..<n{effectExchange(&a,&b)};return a &- b}
+public var destroyed=0
+public final class Box {public let n:Int;public init(_ n:Int){self.n=n};deinit{destroyed += 1}}
+@inline(never) public func referenceSwap(_ a:Box,_ b:Box)->(Box,Box){var x=a;var y=b;exchange(&x,&y);return (x,y)}
+public var first=0
+public var second=0
+@inline(never) public func globals(_ a:Int,_ b:Int)->(Int,Int){first=a;second=b;exchange(&first,&second);return(first,second)}
+// FILE Driver.swift
+import Generic
+import UseGeneric
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{var calls=0;for i in 0..<1000{let n=i%101;let seed=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;let expected=n.isMultiple(of:2) ? -17:17;precondition(calc(n,seed)==expected && effectCalc(n,seed)==expected);calls += n;let g=globals(seed,i);precondition(g.0==i && g.1==seed);weak var w:Box?;do{let x=Box(seed);let y=Box(i);w=x;let r=referenceSwap(x,y);precondition(r.0===y && r.1===x && w===x)};precondition(w==nil && destroyed==2*(i+1))};precondition(effects==calls); print("1000 generic Int/refs/dynamic access/lifetime/effect checks pass")}
+else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let v=calc(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-t;precondition(v==(n.isMultiple(of:2) ? -17:17));print(v,elapsed)}

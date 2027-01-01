@@ -24,6 +24,8 @@ WORKLOADS = [
 EXTENDED = [
     ("series", "bench/native/series.lisp", ["-512", "10000000000", "357", "1023", "7"],
      b"-6448254905892324601\n", False),
+    ("squared-error", "bench/native/squared-error.lisp", ["-512", "10000000000", "357", "1023", "7"],
+     b"-3039039305462952697\n", False),
     ("list", "bench/native/list.lisp", ["500000"], b"124999750000\n", False),
 ]
 

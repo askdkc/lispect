@@ -1,0 +1,52 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t crcstep(uint32_t c,uint8_t b){
+ c^=b;
+ for(unsigned j=0;j<8;j++) c=(c>>1)^((0u-(c&1u))&0xedb88320u);
+ return c;
+}
+uint32_t crcseven(uint32_t c,uint8_t b){
+ c^=b;
+ for(unsigned j=0;j<7;j++) c=(c>>1)^((0u-(c&1u))&0xedb88320u);
+ return c;
+}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t crcstep(uint32_t,uint8_t);
+uint32_t chain(uint64_t n,uint32_t seed){
+ for(uint64_t i=0;i<n;i++) seed=crcstep(seed,(uint8_t)(i*13));
+ return seed;
+}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint32_t crcstep(uint32_t,uint8_t),crcseven(uint32_t,uint8_t),chain(uint64_t,uint32_t);
+#ifdef __cplusplus
+}
+#endif
+static uint32_t ref(uint32_t c,uint8_t b,unsigned n){c^=b;while(n--)c=(c>>1)^((0u-(c&1u))&0xedb88320u);return c;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){
+ if(argc==1){uint32_t s=17;for(unsigned i=0;i<65536;i++){s=s*1664525u+1013904223u;assert(crcstep(s,(uint8_t)i)==ref(s,(uint8_t)i,8));assert(crcseven(s,(uint8_t)i)==ref(s,(uint8_t)i,7));}
+ for(unsigned b=0;b<256;b++)for(unsigned j=0;j<32;j++){assert(crcstep(1u<<j,b)==ref(1u<<j,b,8));}
+ uint32_t z=1;for(unsigned i=0;i<12345;i++)z=ref(z,(uint8_t)(i*13),8);assert(chain(12345,1)==z);puts("65536 random, all bytes x32 basis, control, chain");return 0;}
+ uint64_t n=strtoull(argv[1],0,10),t=now();uint32_t z=chain(n,123);uint64_t e=now()-t;printf("%u %llu\n",z,(unsigned long long)e);
+}

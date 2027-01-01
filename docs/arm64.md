@@ -262,8 +262,19 @@ projection, use `--arm64 --no-interval`.
   scaling by loop invariants. For `lo < hi`, let `n = hi - lo` as an
   unsigned word. The sum of indices is `n*lo + floor(n/2)*(n-1+(n&1))`
   modulo 2⁶⁴. Halving before multiplying preserves the result across
-  overflow. Empty ranges keep the seed. Nonlinear steps, effects and
-  partial reads keep their existing paths.
+  overflow. Empty ranges keep the seed.
+* **Quadratic and cubic sums.** For a step of the form `acc + p(i)`,
+  the compiler tracks polynomial degree through addition, subtraction
+  and multiplication. It samples the contribution at three or four
+  consecutive indices starting at `lo` and computes forward differences.
+  The sum over `n` indices is the sum of each difference of order `j`
+  multiplied by `choose(n, j+1)`, including the original value at order
+  zero. This takes constant time even with runtime coefficients.
+  To compute `choose(n,4)`, let `k = floor(n/2)` and `u = n-1+(n&1)`.
+  The encoder uses `choose(k,2) * u * (u-2) / 3`. All factors of two
+  are removed before multiplication, and division by three uses its
+  inverse modulo 2⁶⁴. Higher degrees, effects, partial reads and products
+  involving the accumulator keep their existing paths.
 * **SIMD.** An additive reduction can use four independent groups of four
   32-bit lanes when the contribution is known to be zero-extended. The
   encoder distinguishes operations preserving only the low word from
@@ -280,7 +291,8 @@ projection, use `--arm64 --no-interval`.
 The ordinary lowering is retained for unsupported expressions and register
 pressure. The translation checker validates the corresponding C and the
 solver checks the projection. The [arithmetic laws](../proof/semantics.lisp)
-check the empty, even and odd cases of the series recurrence over 64-bit
+check the affine recurrence and the polynomial recurrence for the empty
+range and all four residues of the trip count modulo four over 64-bit
 words. The machine instructions, register allocation
 and recurrence rule are tested by differential execution, outside the scope
 of these proofs. Run `make test-arm64` with Z3 and `timeout` installed to exercise both
@@ -299,9 +311,11 @@ The optimized ARM64 encoder also recognizes a complete traversal from zero
 to `(bytes text)` starting with an empty string. It evaluates an eligible
 pure step for all 256 possible byte values. Each case must preserve the
 prefix and either skip a byte, copy it, or append at most 255 known bytes.
-The evaluator handles single bindings, branches, comparisons, Boolean
-operators, simple integer arithmetic, masks, shifts and checked slices of
-constant strings. Unsupported expressions keep the ordinary loop.
+The evaluator handles parallel `let` and sequential `let*` bindings,
+including the [hex encoder](../bench/native/hex.lisp). Every initializer
+must be supported, even if its value is unused. The evaluator also handles
+branches, comparisons, Boolean operators, simple integer arithmetic,
+masks, shifts and checked slices of constant strings. Unsupported expressions keep the ordinary loop.
 The encoder builds a 256-entry substitution table. The runtime sizes the result once
 and checks remaining capacity during the copy. See the
 [HTML](../bench/native/escape-html.lisp) and

@@ -5,7 +5,14 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 unit="$root/target/arm64/lispect-unit"
 native=
-if [ "${1-}" = --no-clang ]; then native=yes; shift; fi
+llvm=
+profile=
+lto=
+level=-O0
+case "${1-}" in
+    --no-clang) native=yes; shift ;;
+    --llvm) llvm=yes; shift ;;
+esac
 case "${1##*/}" in clang|clang++) ;; *) echo 'lispect-cc: expected clang or clang++' >&2; exit 2 ;; esac
 driver=$1
 shift
@@ -31,6 +38,17 @@ for flag do
             -MT) expect=target; continue ;;
             -D|-I) expect=value ;;
             -O[0123]|-Os|-fPIC|-fpic|-g0) continue ;;
+        esac
+    fi
+    # Instrument and optimize the checked IR only. Leave target flags
+    # and dependency generation on the source frontend.
+    if [ -n "$llvm" ]; then
+        case "$flag" in
+            -O|-O[0123sgz]|-Ofast) level=$flag ;;
+            -flto|-flto=thin|-flto=full) lto=$flag; continue ;;
+            -fprofile-generate|-fprofile-generate=*|-fprofile-use=*)
+                if [ -n "$profile" ]; then echo 'lispect-cc: conflicting profile flags' >&2; exit 2; fi
+                profile=$flag; continue ;;
         esac
     fi
     case "$flag" in
@@ -64,6 +82,12 @@ trap 'exit 1' HUP INT TERM
 if [ -n "$native" ]; then
     "$unit" --compile-c "$stage" "$source" --no-clang -c "$@"
     if [ -n "$dep" ]; then /bin/mv -f "$stage/deps" "$dep"; fi
+elif [ -n "$llvm" ]; then
+    "$unit" --clang-llvm "$driver" "$@" > "$stage/checked.ll"
+    set -- "$level" -Xclang -llvm-verify-each -x ir -c
+    if [ -n "$lto" ]; then set -- "$@" "$lto"; fi
+    if [ -n "$profile" ]; then set -- "$@" "$profile"; fi
+    "$driver" "$@" "$stage/checked.ll" -o "$stage/program"
 else
     if ! "$unit" --clang-object "$stage/program" "$driver" "$@"; then
         echo "lispect-cc: failed to compile $source" >&2

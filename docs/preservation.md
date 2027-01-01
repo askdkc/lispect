@@ -5,7 +5,7 @@
 There is **no end-to-end universal proof** that every Lispect program compiles to a semantically equivalent native executable. Three distinct results are available.
 
 1. The standalone compiler now requires a derivation for the actual C emitted on every successful compilation. The compiler fails before returning C to the driver on a mismatch. This check covers the optimized worker and launcher as well as sequential functions.
-2. A [Lispect proof program](../proof/semantics.lisp) sends verification conditions and constrained Horn clauses to Z3. There are 55 symbolic local checks and one unbounded reachability check. Each local premise must be satisfiable and the negation of its conclusion must be unsatisfiable under that premise. The Horn query also demands a reachable buffered state.
+2. A [Lispect proof program](../proof/semantics.lisp) sends verification conditions and constrained Horn clauses to Z3. There are 63 symbolic local checks and one unbounded reachability check. Each local premise must be satisfiable and the negation of its conclusion must be unsatisfiable under that premise. The Horn query also demands a reachable buffered state.
 3. The [compiler-specific proof unit](self-verification.md) separately discharges 222 obligations over extracted helper definitions.
 
 A complete result would have to establish the connection between the first two items for arbitrary source and C executions. Translation validation checks the syntax of a derivation. It does not mechanically establish soundness of that derivation system against C semantics.

@@ -60,3 +60,21 @@
           (cl-assert (equal (sort v :lessp #'value< :key #'identity :reverse rev)
                             expected)))))))
 (princ "Fixnum thresholds, extrema and late mixed-number fallback passed\n")
+
+;; Numeric shortcuts require the resolved built-in, including through
+;; aliases. An advised or rebound comparison must still get every call.
+(let* ((data (vconcat (cl-loop for i below 1024 collect (- (mod (* i 997) 117) 58))))
+       (expected (sort (copy-sequence data) :lessp (lambda (a b) (< a b))))
+       (descending (reverse expected))
+       (alias (make-symbol "lp-less"))
+       (calls 0))
+  (fset alias '<)
+  (dolist (fn (list alias '< (symbol-function '<)))
+    (cl-assert (equal expected (sort (copy-sequence data) fn)))
+    (cl-assert (equal descending (sort data :lessp fn :reverse t))))
+  (cl-assert (equal descending (sort (copy-sequence data) #'>)))
+  (cl-assert (equal expected (sort data :lessp #'> :reverse t)))
+  (fset alias (lambda (a b) (cl-incf calls) (> a b)))
+  (cl-assert (equal descending (sort (copy-sequence data) alias)))
+  (cl-assert (> calls 0)))
+(princ "Built-in numeric predicates, aliases and rebound comparison passed\n")

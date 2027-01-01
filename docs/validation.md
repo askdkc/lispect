@@ -108,13 +108,14 @@ separate run. Batch times cover 256 models. The default failure threshold is a
 5% increase in median time on any workload. Set `--max-slowdown` to select
 another fraction. Host load affects short timings even for identical binaries.
 
-Add `--extended` to include two more workloads. The arithmetic series
-uses runtime bounds, coefficients and seed. Its 10,000,000,512 iterations
-make a scalar baseline expensive, so start with `--runs 9`. The list test
+Add `--extended` to include three more workloads. The arithmetic series and
+[sum of squared residuals](../bench/native/squared-error.lisp) use runtime
+bounds, coefficients and seed. Their 10,000,000,512 iterations make a
+scalar baseline expensive, so start with `--runs 9`. The list test
 builds 500,000 cells, forces a collection with the complete list live and
 then sums every element. Compare `peak_kib` as well as elapsed time.
-The series can use a constant-time formula, so its speedup grows with the
-range and does not predict the performance of other folds.
+Both sums can use constant-time formulas, so their speedups grow with the
+range and do not predict the performance of other folds.
 
 For real text inputs, compare against a compiler saved before the string
 optimizations. The older compiler can spend several seconds copying the
@@ -124,14 +125,103 @@ growing prefix on each run.
 python3 bench/native/text.py ./old-lispect target/arm64/lispect --runs 5 > text-times.json
 ```
 
-The runner escapes the compiler source for an HTML text node, percent-encodes
-it as a URI component, encodes the ANSI report as a JSON string and converts
-the report from TSV to quoted CSV. To time just percent encoding and CSV,
-add `--workloads percent-encode report-csv`. It checks every byte against Python's
+The runner escapes compiler source for HTML, encodes it as lowercase hex
+and percent-encodes it as a URI component. It also encodes the ANSI report
+as a JSON string and converts the report from TSV to quoted CSV. To time
+only hex encoding, add `--workloads hex`. It checks every byte against Python's
 standard library. Times include file reads, process startup and output.
 Compilation and oracle generation are outside the measurements. The
 runner alternates order after one warmup and reports raw samples and
 medians. Speedups are specific to these transformations and file sizes.
+
+### ARM64 fold measurements
+
+On macOS 27.3.1 ARM64, both compilers built the same sources with
+`--arm64`. The baseline compiler was rebuilt from `e26b8c1`. The
+[raw samples](../bench/native/fold-results.json) include compiler hashes.
+Each median includes process startup and output, excluding compilation.
+
+| Workload | Measured runs | Baseline | Updated | Speedup |
+| --- | ---: | ---: | ---: | ---: |
+| Sum squared residuals over 10,000,000,512 indices | 9 | 2,879.70 ms | 2.76 ms | 1,043× |
+| Hex encode 532,031 bytes of compiler source | 5 | 6,166.18 ms | 3.19 ms | 1,934× |
+
+The first loop now uses a constant-time formula. The second replaces
+repeated prefix copies with a single allocation. All twelve other workloads
+in the two runners produced byte-identical executables across builds.
+
+### Application benchmarks
+
+The [application report](application-performance.ja.md) compares the
+updated native emitter and editor port on the original workloads below.
+The measurements separate two native backends. Lispect either generates
+ARM64 directly or emits guarded LLVM IR for Clang to compile. Both Groonga
+paths start from Clang's C and C++ frontend. Profile generation, compilation
+and proof checking are outside the timed regions.
+
+* [Emacs samples](../bench/emacs/native/optimized-runtime.json) include
+  startup, per-task times, results, executable and library hashes, and
+  the median of the in-process totals across rounds.
+  The [editor builder](../bench/emacs/native/rebuild.py) reuses a completed
+  Lispect Emacs 31.1.90 work directory. It applies the same lazy library
+  bindings as the application bundle after dumping.
+* [Groonga comparisons](native-ir.md#profile-guided-groonga-comparison)
+  measure CLI and server time separately and rotate fresh database loads.
+  Use a private local corpus and report only aggregate figures.
+* [C and C++ samples](../bench/native/cxx-results.json) include a second
+  checksum comparison with the explicit NEON implementation.
+
+Use fresh output directories for the two editor builds. For subsequent
+measurements, reuse the binaries and run just the timing command.
+
+```sh
+make -s arm64 target/arm64/lispect-unit
+python3 -B bench/emacs/native/rebuild.py "$EMACS_CACHE" target/editor-arm64
+python3 -B bench/emacs/native/rebuild.py "$EMACS_CACHE" target/editor-llvm --llvm
+python3 -B bench/emacs/native/whole-runtime.py "$GNU_EMACS" target/editor-arm64/bin/emacs \
+  --before "$OLD_EMACS" --llvm target/editor-llvm/bin/emacs --rounds 24
+python3 -B bench/native/run.py --cxx
+```
+
+Omit `--before "$OLD_EMACS"` if only the current editors are available.
+Each round rotates the order. The timing script checks results on every
+run. Verify the native library cache with `tests/emacs-library.el` and
+`tests/emacs-preload.el` before interpreting speed differences. The cache
+is the completed working directory from `lispect compile . --work ...`
+for the pinned source and port, including `library-patches` and the
+precompiled native Lisp tree.
+
+### Emacs and Groonga execution after the fold changes
+
+This earlier experiment isolates the two fold changes before any
+application or shared backend work. Both Lispect
+builds used the same Darwin emitter sources apart from the fold changes.
+All 182 Emacs objects and 220 Groonga objects matched byte for byte, as did
+the Emacs executable and the Groonga shared library. The following medians
+are in milliseconds on macOS 27.3.1 ARM64. Compilation is excluded.
+
+| Workload | Reference | Previous Lispect | Updated Lispect |
+| --- | ---: | ---: | ---: |
+| Emacs startup through exit | 80.65 | 54.68 | 54.71 |
+| Emacs, 13 in-process tasks | 55.87 | 139.12 | 139.00 |
+| Groonga load, index and flush | 829.85 | 1,461.67 | 1,454.43 |
+| Groonga, 42 uncached queries | 18.01 | 26.40 | 26.54 |
+
+The [Emacs samples](../bench/emacs/native/fold-runtime.json) compare
+installed GNU Emacs 31.1.90 with two rebuilt native editors sharing the
+same precompiled Lisp libraries and using separate startup dumps. Each
+of 12 rounds timed startup separately from the batch tasks. Results,
+buffer hashes and cursor positions matched. GUI redisplay was excluded.
+
+The Groonga comparison used a Japanese dictionary sample and the
+[same frontend flags](../tests/groonga-build.sh) in both Lispect builds.
+Each workload gives the median of paired round totals. Keep the input
+and raw output outside the repository.
+
+```sh
+python3 bench/emacs/native/whole-runtime.py "$GNU_EMACS" "$NEW_EMACS" --before "$OLD_EMACS" --rounds 12
+python3 bench/native/groonga-search.py "$GROONGA_BENCH_DATA" "$CLANG_BUILD" "$NEW_BUILD" --before "$OLD_BUILD" --rounds 24 --load-rounds 6
+```
 
 ## ARM64 stack and control-flow checks for native modules
 

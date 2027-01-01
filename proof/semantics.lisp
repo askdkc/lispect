@@ -129,6 +129,68 @@
     (lemma "series/empty" d "true" "(= (e (_ bv0 64)) seed)")
     (lemma "series/even to odd" d "true" "(= (step (e k) (even k)) (o k))")
     (lemma "series/odd to even" d "true" "(= (step (o k) (odd k)) (e (bvadd k one)))")))
+; For an unsigned half-open range, m is the number of indices below p.
+; The triangular term follows series-laws with slope one. Check both
+; the clamping step and the correction in the wrapping word ring.
+(defun distance-laws () unit
+  (let* ((d "(define-sort W () (_ BitVec 64))
+             (declare-const lo W) (declare-const hi W) (declare-const p W)
+             (declare-const n W) (declare-const k W) (declare-const tri W) (declare-const seed W)
+             (define-fun z () W (_ bv0 64))
+             (define-fun u () W (_ bv1 64))
+             (define-fun d () W (bvsub p lo))
+             (define-fun count ((end W)) W
+               (ite (bvugt p end) (bvsub end lo) (ite (bvult p lo) z d)))
+             (define-fun total ((len W) (prefix W) (pairs W)) W
+               (bvadd seed (bvsub pairs (bvmul len d))
+                      (bvmul prefix (bvadd (bvsub (bvadd d d) prefix) u))))")
+         (valid "(and (bvule lo hi) (bvult hi #xffffffffffffffff))"))
+    (lemma "distance/empty" d "true" "(and (= (count lo) z) (= (total z z z) seed))")
+    (lemma "distance/clamp" d valid
+      "(ite (bvult hi p)
+          (and (= (count hi) (bvsub hi lo)) (= (count (bvadd hi u)) (bvadd (count hi) u)))
+          (= (count (bvadd hi u)) (count hi)))")
+    (lemma "distance/below pivot" d "true"
+      "(= (total (bvadd n u) (bvadd n u) (bvadd tri n))
+          (bvadd (total n n tri) (bvsub p (bvadd lo n))))")
+    (lemma "distance/at or above pivot" d "true"
+      "(= (total (bvadd n u) k (bvadd tri n))
+          (bvadd (total n k tri) (bvsub (bvadd lo n) p)))")))
+; Let p(j) be the contribution at lo+j. Its four coefficients are
+; arbitrary words. Split n=4k+r so both halvings are explicit polynomials.
+(defun polynomial-laws () unit
+  (let ((d "(define-sort W () (_ BitVec 64))
+    (declare-const a W) (declare-const b W) (declare-const c W) (declare-const d W)
+    (declare-const seed W) (declare-const k W)
+    (define-fun z () W (_ bv0 64))
+    (define-fun u () W (_ bv1 64))
+    (define-fun two () W (_ bv2 64))
+    (define-fun third () W #xaaaaaaaaaaaaaaab)
+    (define-fun p ((j W)) W
+      (bvadd a (bvmul j (bvadd b (bvmul j (bvadd c (bvmul j d)))))))
+    (define-fun f ((j W)) W (bvsub (p (bvadd j u)) (p j)))
+    (define-fun g ((j W)) W (bvsub (f (bvadd j u)) (f j)))
+    (define-fun total ((n W) (half W) (odd W) (tri-half W)) W
+      (let ((c2 (bvmul half odd)))
+        (let ((c3 (bvmul c2 (bvsub n two) third))
+              (c4 (bvmul tri-half odd (bvsub odd two) third)))
+          (bvadd seed (bvmul n (p z)) (bvmul c2 (f z)) (bvmul c3 (g z))
+                 (bvmul c4 (bvsub (g u) (g z)))))))
+    (define-fun h ((j W)) W (bvadd j j))
+    (define-fun n ((j W)) W (h (h j)))
+    (define-fun s0 ((j W)) W
+      (total (n j) (h j) (bvsub (n j) u) (bvmul j (bvsub (h j) u))))
+    (define-fun s1 ((j W)) W
+      (total (bvadd (n j) u) (h j) (bvadd (n j) u) (bvmul j (bvsub (h j) u))))
+    (define-fun s2 ((j W)) W
+      (total (bvadd (n j) two) (bvadd (h j) u) (bvadd (n j) u) (bvmul j (bvadd (h j) u))))
+    (define-fun s3 ((j W)) W
+      (total (bvadd (n j) two u) (bvadd (h j) u) (bvadd (n j) two u) (bvmul j (bvadd (h j) u))))"))
+    (lemma "polynomial/empty" d "true" "(= (s0 z) seed)")
+    (lemma "polynomial/4k" d "true" "(= (bvadd (s0 k) (p (n k))) (s1 k))")
+    (lemma "polynomial/4k+1" d "true" "(= (bvadd (s1 k) (p (bvadd (n k) u))) (s2 k))")
+    (lemma "polynomial/4k+2" d "true" "(= (bvadd (s2 k) (p (bvadd (n k) two))) (s3 k))")
+    (lemma "polynomial/4k+3" d "true" "(= (bvadd (s3 k) (p (bvadd (n k) two u))) (s0 (bvadd k u)))")))
 (defun partition-laws () unit
   (let* ((d "(declare-const n Int) (declare-const count Int)
              (declare-const q Int) (declare-const r Int) (declare-const j Int)
@@ -271,10 +333,131 @@
       "(and (= trace commit) (= targetRequest msg))"
       "(= (environment trace msg) (environment commit targetRequest))")))
 
+; Byte sequences here count octets, not Unicode scalars. The encoder
+; separately checks all 256 pieces and the packed read-only descriptors.
+(defun byte-map-laws () unit
+  (let ((defs "(define-sort Bytes () (Seq (_ BitVec 8)))
+                (declare-const keep Bytes) (declare-const written Bytes)
+                (declare-const part Bytes) (declare-const tail Bytes)"))
+    (lemma "byte-map/initial empty prefix" defs
+           "(= written (as seq.empty Bytes))"
+           "(= (seq.++ written tail) tail)")
+    (lemma "byte-map/append preserves order and prior alias" defs
+           "(and (= keep written) (<= (seq.len part) 255))"
+           "(and (= (seq.++ keep (seq.++ part tail)) (seq.++ (seq.++ written part) tail))
+                 (= (seq.len (seq.++ written part)) (+ (seq.len keep) (seq.len part)))
+                 (= (seq.extract (seq.++ written part) 0 (seq.len keep)) keep))"))
+  (let ((d "(declare-const n Int) (declare-const i Int)
+            (declare-const used Int) (declare-const k Int)
+            (declare-const capacity Int)"))
+    (lemma "byte-map/size and header cannot wrap" d
+      "(and (<= 0 i) (< i n) (<= n 36170086419038336)
+            (<= 0 used) (<= used (* 255 i)) (<= 0 k) (<= k 255))"
+      "(and (<= (+ used k) (* 255 (+ i 1))) (<= (+ used k 97) 9223372036854775807))")
+    (lemma "byte-map/remaining capacity before stores" d
+      "(and (<= 0 used) (<= used capacity) (<= capacity 9223372036854775710)
+            (<= 0 k) (<= k 255))"
+      "(and (= (<= k (- capacity used)) (<= (+ used k) capacity))
+            (=> (<= k (- capacity used)) (= (- (- capacity used) k) (- capacity (+ used k))))
+            (=> (< (- capacity used) k) (> (+ used k) capacity)))")))
+
+(defun private-transfer-laws () unit
+  (let* ((d "(define-sort Bytes () (Array Int (_ BitVec 8)))
+             (declare-const old Bytes) (declare-const word Bytes)
+             (declare-const s Int) (declare-const d Int) (declare-const n Int) (declare-const p Int)
+             (define-fun contains ((base Int) (i Int)) Bool (and (<= base i) (< i (+ base n))))
+             (define-fun initialized ((i Int)) (_ BitVec 8)
+               (ite (contains s i) (select word (- i s)) (select old i)))
+             (define-fun copied ((i Int)) (_ BitVec 8)
+               (ite (contains d i) (initialized (+ s (- i d))) (initialized i)))
+             (define-fun forwarded ((i Int)) (_ BitVec 8)
+               (ite (contains d i) (select word (- i d)) (initialized i)))")
+         (pre "(and (or (= n 4) (= n 8)) (or (<= (+ s n) d) (<= (+ d n) s)))"))
+    (lemma "copy/full-width scalar store equals every copied byte" d pre
+           "(= (copied p) (forwarded p))")
+    (lemma "copy/disjoint source and other storage retained" d pre
+           "(and (=> (contains s p) (= (forwarded p) (select word (- p s))))
+                 (=> (and (not (contains s p)) (not (contains d p))) (= (forwarded p) (select old p))))")))
+
+(defun mask-laws () unit
+  (let* ((d "(set-logic QF_LIA)
+             (declare-const p Int) (declare-const s Int) (declare-const i Int) (declare-const w Int)
+             (define-fun lo ((k Int)) Int (ite (< k (- w 1)) 0 (- k (- w 1))))")
+         (domain "(and (<= 0 p) (< p s) (<= s i) (> w 0))"))
+    (lemma "mask/earlier run outside the whole causal window" d domain
+      "(=> (>= (- s p) w) (< p (lo i)))")
+    (lemma "mask/reappearing ID needs the previous run" d domain
+      "(=> (< (- s p) w) (and (<= (lo s) p) (<= p s)))")))
+
+; Loop-independent laws for the two byte and word reduction schedules.
+; Integer addition and multiplication are in the wrapping word ring.
+(defun vector-reduction-laws () unit
+  (let ((d "(define-sort W () (_ BitVec 64))
+            (declare-const a W) (declare-const b W) (declare-const x W)
+            (declare-const j W) (declare-const c W) (declare-const d W)
+            (define-fun two () W (_ bv2 64))
+            (define-fun eight () W (_ bv8 64))
+            (define-fun total ((p W) (s W)) W (bvsub (bvmul eight s) (bvmul j p)))
+            (define-fun suffix () W (bvadd d (bvadd c d) (bvadd b c d)))
+            (define-fun w ((i W) (off W)) W (bvadd (bvmul two i) off))"))
+    ; The previous prefix contributes to all eight rows. A new word
+    ; in lane j contributes exactly to the last 8-j rows.
+    (lemma "prefix/zero" d "true" "(= (total (_ bv0 64) (_ bv0 64)) (_ bv0 64))")
+    (lemma "prefix/advance one block" d "(bvult j eight)"
+      "(= (total (bvadd a x) (bvadd b a x))
+          (bvadd (total a b) (bvmul eight a) (bvmul (bvsub eight j) x)))")
+    (lemma "prefix/even and odd lane weights" d "(bvult j two)"
+      "(= (bvadd (bvmul two suffix) (bvmul j (bvadd a b c d)))
+          (bvadd (bvmul j a) (bvmul (w (_ bv1 64) j) b) (bvmul (w two j) c)
+                 (bvmul (w (_ bv3 64) j) d)))"))
+  (let ((d "(define-sort B () (_ BitVec 8))
+            (declare-const x B) (declare-const y B) (declare-const tail B)
+            (declare-const r (_ BitVec 64))
+            (define-fun low ((n (_ BitVec 64))) B ((_ extract 7 0) n))
+            (define-fun h ((n (_ BitVec 64)) (s (_ BitVec 64))) (_ BitVec 64)
+              (bvand n (bvlshr n s)))"))
+    (lemma "byte-and/absorbing zero" d "(= (ite (bvult x y) x y) #x00)"
+      "(= (bvand x y tail) #x00)")
+    (lemma "byte-and/horizontal reduction" d "true"
+      "(= (low (h (h (h r (_ bv32 64)) (_ bv16 64)) (_ bv8 64)))
+          (bvand ((_ extract 7 0) r) ((_ extract 15 8) r) ((_ extract 23 16) r)
+                 ((_ extract 31 24) r) ((_ extract 39 32) r) ((_ extract 47 40) r)
+                 ((_ extract 55 48) r) ((_ extract 63 56) r)))")))
+
+; Ordinary wrapping W and X instructions. d has a single set bit.
+; The emitter checks that its TST clears just this bit, and that the
+; unshifted and shifted points correspond to both original compares.
+(defun conditional-laws ((bits str)) unit
+  (let* ((d (cat (around "(define-sort W () (_ BitVec " bits "))\n")
+                 "(declare-const a W) (declare-const b W) (declare-const d W)
+                  (declare-const x W) (declare-const take Bool)
+                  (define-fun z () W (bvxor a a))
+                  (define-fun one () W (bvneg (bvnot z)))
+                  (define-fun delta () W (bvsub x a))
+                  (define-fun arg () W (ite take b z))")))
+    (lemma (cat "conditional/two points i" bits) d
+      "(and (distinct d z) (= (bvand d (bvsub d one)) z))"
+      "(= (= (bvand delta (bvnot d)) z) (or (= x a) (= x (bvadd a d))))")
+    (lemma (cat "conditional/identity i" bits) d "true"
+      "(and (= (bvadd x arg) (ite take (bvadd x b) x))
+            (= (bvsub x arg) (ite take (bvsub x b) x))
+            (= (bvor x arg) (ite take (bvor x b) x))
+            (= (bvxor x arg) (ite take (bvxor x b) x)))")
+    (lemma (cat "conditional/second step i" bits) d "true"
+      "(= (bvadd (bvadd x a) b) (bvadd x (bvadd a b)))")))
+
 (frame-laws)
 (control-laws)
 (partition-laws)
 (series-laws)
+(distance-laws)
+(polynomial-laws)
+(byte-map-laws)
+(private-transfer-laws)
+(mask-laws)
+(vector-reduction-laws)
+(conditional-laws "32")
+(conditional-laws "64")
 (reductions "bvadd" "(_ bv0 64)")
 (reductions "bvmul" "(_ bv1 64)")
 (reductions "bvand" "#xffffffffffffffff")

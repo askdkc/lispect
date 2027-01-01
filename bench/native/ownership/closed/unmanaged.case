@@ -1,0 +1,24 @@
+// FILE UnmanagedPass.swift
+public final class Ref { public let value:Int;public init(_ i:Int){value=i} }
+public func wrap(_ x:Ref)->Unmanaged<Ref> {Unmanaged.passRetained(x)}
+public func take(_ p:Unmanaged<Ref>)->Ref {p.takeRetainedValue()}
+public func borrow(_ p:Unmanaged<Ref>)->Ref {p.takeUnretainedValue()}
+// FILE UseUnmanaged.swift
+import UnmanagedPass
+@inline(never) public func round(_ x:Ref)->Ref {take(wrap(x))}
+@inline(never) public func loop(_ n:Int,_ x:Ref)->Int {var z=0;for i in 0..<n {z &+= take(wrap(x)).value &+ i};return z}
+@inline(never) public func escape(_ x:Ref)->Unmanaged<Ref> {wrap(x)}
+// FILE Driver.swift
+import UnmanagedPass
+import UseUnmanaged
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000 {
+  weak var w:Ref?
+  var result:Ref?
+  do{let x=Ref(i);w=x;result=round(x);precondition(result===x && loop(10,x)==10*i+45);let p=escape(x);precondition(borrow(p)===x && take(p)===x)}
+  precondition(w===result);result=nil;precondition(w==nil)
+ }
+ print("1000 owned raw handle roundtrip, escape, weak and lifetime cases")
+}else{let n=Int(a)!;let x=Ref(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n,x);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

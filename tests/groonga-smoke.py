@@ -1,43 +1,70 @@
 """Check the CMake launcher, emitted objects, loader and a disk-backed index."""
 from collections import Counter
+import argparse
 import json
 import os
 from pathlib import Path
 import shlex
 import subprocess
-import sys
 import tempfile
 
 
-def check_build(build, raw=False):
-    launcher = Path(__file__).resolve().parents[1] / "tools/lispect-cc"
+def check_build(build, mode, launcher=None):
+    # The incremental builder calls this before touching any inputs.
+    # The inventory checks must also be enforced by python -O.
+    def require(ok, reason):
+        if not ok:
+            raise ValueError(f"invalid Groonga build at {build}: {reason}")
+
+    build = build.resolve(strict=True)
+    raw = mode == "--raw"
+    profiled = mode == "--profiled"
+    optimized = mode in ("--optimized", "--llvm", "--direct-pgo", "--profiled")
+    launcher = launcher or Path(__file__).resolve().parents[1] / "tools/lispect-cc"
+    require(launcher.is_absolute() and launcher.name == "lispect-cc"
+            and launcher.is_file() and os.access(launcher, os.X_OK), "missing expected launcher")
+    require((launcher.parent.parent / "target/arm64/lispect-unit").is_file(),
+            "missing launcher-local compiler")
     commands = subprocess.check_output(["ninja", "-C", build, "-t", "commands"], text=True)
     outputs = {}
     for line in commands.splitlines():
         if str(launcher) not in line:
             continue
         argv = shlex.split(line)
-        assert argv[0] == str(launcher) and "-c" in argv
-        output = build / argv[argv.index("-o") + 1]
-        assert output not in outputs
-        assert ("-disable-llvm-passes" in argv) == raw
+        require(argv[0] == str(launcher) and "-c" in argv and "-o" in argv, "unexpected launcher")
+        require(("--llvm" in argv) == (profiled or mode == "--llvm"), "backend mismatch")
+        require(("-flto=thin" in argv) == profiled, "LTO mismatch")
+        require(any(flag.startswith("-fprofile-use=") for flag in argv) ==
+                (profiled or mode == "--direct-pgo"), "profile mismatch")
+        output = (build / argv[argv.index("-o") + 1]).resolve(strict=True)
+        require(build in output.parents and output not in outputs, f"unexpected object {output}")
+        require(("-disable-llvm-passes" in argv) == raw, "optimization pipeline mismatch")
         if raw:
-            assert "-disable-O0-optnone" in argv
-        outputs[output] = [arg for arg in argv if arg.startswith("-O")][-1]
+            require("-disable-O0-optnone" in argv, "unexpected optnone")
+        levels = [arg for arg in argv if arg.startswith("-O")]
+        require(levels, f"no optimization level for {output}")
+        outputs[output] = levels[-1]
     counts = Counter()
+    opt = "-O3" if optimized else "-O1"
     for entry in json.loads((build / "compile_commands.json").read_text()):
         src = Path(entry["file"])
-        output = build / entry["output"]
-        level = outputs.pop(output)
-        assert level == ("-O0" if raw or src.name == "db_wal_recover.cpp" else "-O1"), src
+        # macOS can spell the same temporary path /var/... or /private/var/...
+        output = (build / entry["output"]).resolve(strict=True)
+        level = outputs.pop(output, None)
+        require(level == ("-O0" if raw or src.name == "db_wal_recover.cpp" else opt),
+                f"missing object or unexpected flags for {src}")
         with output.open("rb") as obj:
             # Mach-O 64-bit magic, ARM64 CPU type and MH_OBJECT.
             header = obj.read(16)
-            assert header[:8].hex() == "cffaedfe0c000001" and header[12:] == bytes([1, 0, 0, 0])
+            if profiled:
+                require(header[:4].hex() == "dec0170b", "expected wrapped LLVM bitcode")
+            else:
+                require(header[:8].hex() == "cffaedfe0c000001" and header[12:] == bytes([1, 0, 0, 0]),
+                        f"expected ARM64 MH_OBJECT at {output}")
         counts[src.suffix, level] += 1
     expected = ({(".c", "-O0"): 191, (".cpp", "-O0"): 29} if raw else
-                {(".c", "-O1"): 191, (".cpp", "-O1"): 28, (".cpp", "-O0"): 1})
-    assert not outputs and counts == expected, counts
+                {(".c", opt): 191, (".cpp", opt): 28, (".cpp", "-O0"): 1})
+    require(not outputs and counts == expected, f"unexpected object inventory {counts}")
     return {f"{ext} {level}": count for (ext, level), count in sorted(counts.items())}
 
 
@@ -82,8 +109,16 @@ select Books --match_columns body --query 検索 --output_columns _key --sort_ke
 
 
 if __name__ == "__main__":
-    build = Path(sys.argv[1]).resolve(strict=True)
-    objects = check_build(build, raw=sys.argv[2:] == ["--raw"])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    parser.add_argument("--launcher", type=Path)
+    modes = parser.add_mutually_exclusive_group()
+    for flag in ("--raw", "--optimized", "--direct-pgo", "--llvm", "--profiled"):
+        modes.add_argument(flag, action="store_const", dest="mode", const=flag)
+    args = parser.parse_args()
+    build, mode = args.build.resolve(strict=True), args.mode or ""
+    objects = check_build(build, mode, args.launcher)
     with tempfile.TemporaryDirectory() as tmp:
-        print(json.dumps(dict(arm64_objects=objects, **smoke(build, Path(tmp))),
+        key = "thinlto_objects" if mode == "--profiled" else "arm64_objects"
+        print(json.dumps({key: objects, **smoke(build, Path(tmp))},
                          indent=2, ensure_ascii=False))

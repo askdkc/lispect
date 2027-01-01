@@ -1,0 +1,33 @@
+// FILE Assign.swift
+public final class Ref{public let value:Int;public init(_ x:Int){value=x};deinit{deaths &+= value}}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public func assign<T>(_ slot:inout T,_ value:T){slot=value}
+public func effectAssign<T>(_ slot:inout T,_ value:T){effects += 1;slot=value}
+// FILE UseAssign.swift
+import Assign
+public func loop(_ a:Ref,_ b:Ref,_ n:Int)->Int {var x=a;for i in 0..<n {assign(&x,i.isMultiple(of:2) ? a:b)};return x.value}
+public func direct(_ a:Ref,_ b:Ref)->Ref{var x=a;assign(&x,b);return x}
+public func effect(_ a:Ref,_ b:Ref)->Ref{var x=a;effectAssign(&x,b);return x}
+public func generic<T>(_ a:T,_ b:T)->T{var x=a;assign(&x,b);return x}
+public func replaceFresh(_ i:Int,_ b:Ref)->Ref {var x=Ref(i);assign(&x,b);return x}
+// FILE Driver.swift
+import Assign
+import UseAssign
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000{
+  let old=deaths;weak var wa:Ref?;weak var wb:Ref?
+  do {let a=Ref(i);let b=Ref(i+1);wa=a;wb=b
+   let n=i%100
+   precondition(loop(a,b,n)==((n==0 || n%2==1) ? i:i+1))
+   precondition(loop(a,a,n)==i && direct(a,b)===b && direct(a,a)===a && effect(a,b)===b)
+   precondition(generic(String(i),String(i+1))==String(i+1))
+   precondition(wa===a && wb===b && deaths==old)
+  }
+  precondition(wa==nil && wb==nil && deaths==old+i+i+1)
+ }
+ for i in 0..<1000{let old=deaths;do{let b=Ref(i+1);precondition(replaceFresh(i,b)===b && deaths==old+i)};precondition(deaths==old+i+i+1)}
+ precondition(effects==1000);print("1000 overwrites, identity/self-assignment, generic, weak/deinit pass")
+} else {let n=Int(arg)!;let a=Ref(7);let b=Ref(11);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(a,b,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==((n==0 || n%2==1) ? 7:11));print(r,e)}

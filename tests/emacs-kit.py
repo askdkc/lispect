@@ -728,6 +728,11 @@ def audit(kit, work, reference=None):
                   build / 'libraries.tsv', cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-loop-memory.el',
                   cwd=tmp, text=True).strip())
+        print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-native-runtime.el',
+                  cwd=tmp, text=True).strip())
+        for suite in ('emacs-direct.el', 'emacs-scalar-loops.el', 'emacs-parser-cases.el'):
+            print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests' / suite,
+                      cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-expanded.el',
                   '--forms', driver["hook_source"](build, "library-forms.el"), cwd=tmp, text=True).strip())
         print(run(exe, '-Q', '--batch', '-l', ROOT / 'tests/emacs-special.el',

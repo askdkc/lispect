@@ -1,0 +1,30 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+int equal_fixed(const unsigned char (&a)[4096],const unsigned char (&b)[4096])
+#else
+int equal_fixed(const unsigned char a[static 4096],const unsigned char b[static 4096])
+#endif
+{for(uint64_t i=0;i<4096;i++)if(a[i]!=b[i])return 0;return 1;}
+int control(const unsigned char*a,const unsigned char*b){for(uint64_t i=0;i<4096;i++)if(a[i]!=b[i])return 0;return 1;}
+// FILE consumer.c
+int unrelated(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdlib.h>
+#include <stdio.h>
+#include <string.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern int equal_fixed(const unsigned char(&)[4096],const unsigned char(&)[4096]);
+#define CHECK(a,b) equal_fixed(*(const unsigned char(*)[4096])(a),*(const unsigned char(*)[4096])(b))
+#else
+extern int equal_fixed(const unsigned char[static 4096],const unsigned char[static 4096]);
+#define CHECK(a,b) equal_fixed((a),(b))
+#endif
+extern int control(const unsigned char*,const unsigned char*);
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){long page=sysconf(_SC_PAGESIZE);assert(page>=4096);unsigned char*a=(unsigned char*)mmap(0,page*4,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(a!=MAP_FAILED&&mprotect(a+page,page,PROT_NONE)==0&&mprotect(a+3*page,page,PROT_NONE)==0);a+=page-4096;unsigned char*b=a+2*page;memset(a,0x80,4096);memset(b,0x80,4096);if(argc==1){assert(CHECK(a,b)&&CHECK(a,a));for(int i=0;i<4096;i++){b[i]=255;assert(!CHECK(a,b)&&!control(a,b));b[i]=128;}puts("4096 mismatches, equality/self overlap, guard pages, control");}else{uint64_t n=strtoull(argv[1],0,10),t=now(),s=0;for(uint64_t i=0;i<n;i++){b[4095]=(i&1)?255:128;s+=CHECK(a,b);}uint64_t e=now()-t;assert(s==(n+1)/2);printf("%llu %llu\n",(unsigned long long)s,(unsigned long long)e);}munmap(a-(page-4096),page*4);}

@@ -1,0 +1,40 @@
+// FILE Interior.swift
+public final class Child {
+ public let value:Int
+ public init(_ x:Int){value=x}
+ deinit{childDeaths += 1}
+}
+public final class Parent {
+ public let child:Child
+ public init(_ x:Child){child=x}
+ deinit{parentDeaths += 1}
+}
+public nonisolated(unsafe) var childDeaths=0
+public nonisolated(unsafe) var parentDeaths=0
+public nonisolated(unsafe) var effects=0
+public func get(_ p:Parent)->Child{p.child}
+public func effectGet(_ p:Parent)->Child{effects += 1;return p.child}
+// FILE UseInterior.swift
+import Interior
+public func loop(_ p:Parent,_ n:Int)->Int{var s=0;for i in 0..<n{s &+= get(p).value &+ i};return s}
+public func direct(_ p:Parent)->Int{get(p).value}
+public func escape(_ p:Parent)->Child{get(p)}
+public func effect(_ p:Parent)->Int{effectGet(p).value}
+// FILE Driver.swift
+import Interior
+import UseInterior
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var expected=0;for j in 0..<n{expected &+= x &+ j}
+  weak var w:Child?;weak var wp:Parent?;var retained:Child?
+  do{let p=Parent(Child(x));wp=p;w=p.child
+   precondition(loop(p,n)==expected && direct(p)==x && effect(p)==x && w===p.child)
+   retained=escape(p);precondition(retained===p.child)
+  }
+  precondition(wp==nil && parentDeaths==i+1 && w != nil && childDeaths==i)
+  precondition(retained?.value==x)
+  retained=nil;precondition(w==nil && childDeaths==i+1)
+ };precondition(effects==1000);print("1000 interior borrow, owned escape and parent/child lifetime checks pass")
+}else{let n=Int(arg)!;let p=Parent(Child(7));let t=DispatchTime.now().uptimeNanoseconds;let r=loop(p,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

@@ -1,0 +1,44 @@
+// FILE Reader.swift
+public final class Payload {
+ public let n: Int
+ @inlinable public init(_ n: Int) { self.n = n }
+}
+public func read(_ value: Payload) -> Int { value.n }
+public var saved: Payload?
+public func escape(_ value: Payload) -> Int { saved = value; return value.n }
+public var destroyed = 0
+public final class Tracked {
+ public let n: Int
+ @inlinable public init(_ n: Int) { self.n = n }
+ deinit { destroyed += 1 }
+}
+public func trackRead(_ value: Tracked) -> Int { value.n }
+// FILE Consume.swift
+import Reader
+@inline(never) public func readLoop(_ rounds: Int, _ seed: Int) -> Int {
+ var sum = seed
+ for i in 0..<rounds { let q = Payload(seed &+ i); sum &+= read(q) }
+ return sum
+}
+@inline(never) public func escaping(_ seed: Int) -> Int { let q = Payload(seed); return escape(q) }
+@inline(never) public func tracked(_ seed: Int) -> Int { let q = Tracked(seed); return trackRead(q) }
+// FILE Driver.swift
+import Reader
+import Consume
+import Dispatch
+let a = CommandLine.arguments.dropFirst().first ?? "check"
+if a == "check" {
+ for i in 0..<1000 {
+  let seed = i.isMultiple(of: 2) ? Int.max &- i : Int.min &+ i
+  let n = i%97; var expected = seed
+  for j in 0..<n { expected &+= seed &+ j }
+  precondition(readLoop(n,seed)==expected)
+  precondition(escaping(seed)==seed && saved?.n==seed)
+  weak var w = saved; precondition(w != nil); saved = nil; precondition(w == nil)
+  precondition(tracked(seed)==seed && destroyed == i+1)
+ }
+ print("1000 wrap/escape/weak/destruction checks pass")
+} else {
+ let n=Int(a)!;let start=DispatchTime.now().uptimeNanoseconds;let v=readLoop(n,7);let elapsed=DispatchTime.now().uptimeNanoseconds-start
+ precondition(v==7+7*n+n*(n-1)/2);print(v,elapsed)
+}

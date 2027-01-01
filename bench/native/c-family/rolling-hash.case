@@ -1,0 +1,37 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t rolling(const uint8_t *p,uint64_t n,uint64_t a,uint64_t seed){for(uint64_t i=0;i<n;i++)seed=seed*a+p[i];return seed;}
+uint64_t rolling_ctl(const uint8_t *p,uint64_t n,uint64_t a,uint64_t seed){for(uint64_t i=0;i<n;i++)seed=(seed*a)^p[i];return seed;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#ifdef __cplusplus
+extern "C" {
+#endif
+int marker(void){return 1;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#define _GNU_SOURCE
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t rolling(const uint8_t*,uint64_t,uint64_t,uint64_t),rolling_ctl(const uint8_t*,uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(const uint8_t*p,uint64_t n,uint64_t a,uint64_t x,int ctl){for(uint64_t i=0;i<n;i++)x=ctl?(x*a)^p[i]:x*a+p[i];return x;}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){uint64_t s=7;if(argc==1){long pg=sysconf(_SC_PAGESIZE);uint8_t*p=(uint8_t*)mmap(0,pg*2,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);assert(p!=MAP_FAILED);assert(!mprotect(p+pg,pg,PROT_NONE));for(long i=0;i<pg;i++){s=s*6364136223846793005ULL+1;p[i]=s>>32;}for(unsigned i=0;i<65536;i++){s=s*6364136223846793005ULL+1;uint64_t n=s%257,a=s^(s>>17),x=s<<3;assert(rolling(p+pg-n,n,a,x)==ref(p+pg-n,n,a,x,0));assert(rolling_ctl(p+pg-n,n,a,x)==ref(p+pg-n,n,a,x,1));}for(long n=0;n<=pg;n++)assert(rolling(p+pg-n,n,33,5381)==ref(p+pg-n,n,33,5381,0));assert(rolling(0,0,33,77)==77);munmap(p,pg*2);puts("65536 arbitrary multipliers+seed, every guard page suffix, XOR control");return 0;}uint64_t n=strtoull(argv[1],0,10),a=strtoull(argv[2],0,10);uint8_t*p=(uint8_t*)malloc(n);assert(p);for(uint64_t i=0;i<n;i++){s=s*6364136223846793005ULL+1;p[i]=s>>32;}uint64_t t=now(),z=rolling(p,n,a,7),e=now()-t;assert(z==ref(p,n,a,7,0));printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)e);free(p);}

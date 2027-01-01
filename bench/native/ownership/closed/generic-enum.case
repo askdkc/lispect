@@ -1,0 +1,26 @@
+// FILE Option.swift
+public final class Ref{public let value:Int;public init(_ x:Int){value=x};deinit{deaths += 1}}
+public nonisolated(unsafe) var deaths=0
+public nonisolated(unsafe) var effects=0
+public func some<T>(_ x:T)->T?{.some(x)}
+public func effectSome<T>(_ x:T)->T?{effects += 1;return .some(x)}
+// FILE UseOption.swift
+import Option
+public func loop(_ x:Ref,_ n:Int)->Int{var s=0;for i in 0..<n{if let v=some(x){s &+= v.value &+ i}};return s}
+public func direct(_ x:Ref)->Ref?{some(x)}
+public func effect(_ x:Ref)->Ref?{effectSome(x)}
+public func generic<T>(_ x:T)->T?{some(x)}
+// FILE Driver.swift
+import Option
+import UseOption
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i;var expected=0;for j in 0..<n{expected &+= x &+ j}
+  weak var w:Ref?;var keep:Ref?
+  do{let r=Ref(x);w=r;precondition(loop(r,n)==expected && direct(r)===r && effect(r)===r);keep=direct(r)}
+  precondition(w != nil && deaths==i && keep?.value==x);keep=nil;precondition(w==nil && deaths==i+1)
+  precondition(generic(String(i))==String(i))
+ };precondition(effects==1000);print("1000 enum ownership/escape/effect and overflow checks pass")
+}else{let n=Int(arg)!;let x=Ref(7);let t=DispatchTime.now().uptimeNanoseconds;let r=loop(x,n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==7*n+n*(n-1)/2);print(r,e)}

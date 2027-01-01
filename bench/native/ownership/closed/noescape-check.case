@@ -1,0 +1,22 @@
+// FILE NoescapeCheck.swift
+public func run(_ f: ()->Int)->Int { withoutActuallyEscaping(f){g in g()} }
+public func keep(_ f: @escaping ()->Int)->()->Int {f}
+nonisolated(unsafe) public var saved:(()->Int)?
+public func bad(_ f:()->Int)->Int {withoutActuallyEscaping(f){g in saved=g;return g()}}
+// FILE UseNoescapeCheck.swift
+import NoescapeCheck
+@inline(never) public func direct(_ x:Int)->Int {run{x &+ 1}}
+@inline(never) public func loop(_ n:Int)->Int {var z=0;for i in 0..<n {z &+= run{i &+ 1}};return z}
+@inline(never) public func effects(_ f:()->Int)->Int {run(f)}
+@inline(never) public func trap(_ x:Int)->Int {bad{x &+ 1}}
+// FILE Driver.swift
+import NoescapeCheck
+import UseNoescapeCheck
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ var count=0
+ for i in 0..<1000 {precondition(direct(i)==i+1 && loop(i%10)==(i%10)*(i%10+1)/2 && effects{count+=1;return i}==i)}
+ precondition(count==1000);print("1000 arbitrary closure/capture/effect calls")
+}else if a=="trap"{print(trap(1));fatalError("escape not caught")}
+else{let n=Int(a)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n+1)/2);print(r,e)}

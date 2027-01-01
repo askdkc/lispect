@@ -1,0 +1,50 @@
+// FILE provider.m
+__attribute__((noinline)) void *borrowed_identity(__unsafe_unretained id o) { return (__bridge void *)o; }
+__attribute__((noinline,ns_returns_retained)) id owned_identity(id o) { return o; }
+__attribute__((noinline)) id normal_identity(id o) {return o;}
+volatile unsigned effects;
+__attribute__((noinline)) void *effect_identity(__unsafe_unretained id o) {++effects;return (__bridge void*)o;}
+__attribute__((noinline)) void *throwing_identity(__unsafe_unretained id o,int should){if(should)@throw o;return (__bridge void*)o;}
+// FILE consumer.m
+#include <stdint.h>
+extern void *borrowed_identity(__unsafe_unretained id);
+extern void *effect_identity(__unsafe_unretained id);
+extern id owned_identity(id) __attribute__((ns_returns_retained));
+extern id normal_identity(id);
+__attribute__((noinline)) uint64_t borrowed_count(id box,uint64_t n){uint64_t c=0;for(uint64_t i=0;i<n;i++)c+=(borrowed_identity(box)==(__bridge void*)box);return c;}
+__attribute__((noinline)) uint64_t effect_count(id box,uint64_t n){uint64_t c=0;for(uint64_t i=0;i<n;i++)c+=(effect_identity(box)==(__bridge void*)box);return c;}
+__attribute__((noinline)) uint64_t owned_count(id box,uint64_t n){uint64_t c=0;for(uint64_t i=0;i<n;i++)c+=(owned_identity(box)==box);return c;}
+__attribute__((noinline)) uint64_t normal_count(id box,uint64_t n){uint64_t c=0;for(uint64_t i=0;i<n;i++)c+=(normal_identity(box)==box);return c;}
+// FILE Driver.m
+#import "Test.h"
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+extern uint64_t borrowed_count(id,uint64_t),effect_count(id,uint64_t),owned_count(id,uint64_t),normal_count(id,uint64_t);
+extern volatile unsigned effects;
+extern void *throwing_identity(__unsafe_unretained id,int);
+static unsigned destroyed;
+@interface Box : Test @end
+@implementation Box
+- (void)dealloc {++destroyed;}
+@end
+extern id make_legacy(void) __attribute__((ns_returns_retained));
+extern unsigned legacy_retains, legacy_releases;
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return (uint64_t)t.tv_sec*1000000000+t.tv_nsec;}
+int main(int argc,char **argv){@autoreleasepool{
+ if(argc==1){
+  for(uint64_t i=0;i<1000;i++) { __weak id weak;
+   @autoreleasepool { id x=[Box new];weak=x;uint64_t n=i%37;
+    if(borrowed_count(x,n)!=n||owned_count(x,n)!=n||normal_count(x,n)!=n||effect_count(x,n)!=n||weak!=x)return 1;
+   }
+   if(weak||destroyed!=i+1)return 2;
+  }
+  if(borrowed_count(nil,0)!=0||borrowed_count(nil,9)!=9)return 6;
+  id exc=[Box new];@try {if(throwing_identity(exc,0)!=(__bridge void*)exc)return 7;throwing_identity(exc,1);return 8;}@catch(id e){if(e!=exc)return 9;}
+  unsigned expected=0;for(unsigned i=0;i<1000;i++)expected+=i%37;if(effects!=expected)return 3;
+  id legacy=make_legacy();legacy_retains=legacy_releases=0; if(owned_count(legacy,10)!=10)return 4;
+  printf("1000 weak/dealloc/effects %u %u; custom ownership %u %u; nil, exception pass\n",destroyed,effects,legacy_retains,legacy_releases);return 0;
+ }
+ uint64_t n=strtoull(argv[1],0,10);id box=[Box new];uint64_t t=now();uint64_t a=borrowed_count(box,n);uint64_t end=now();if(a!=n)return 5;printf("%llu %llu\n",(unsigned long long)a,(unsigned long long)(end-t));return 0;
+}}

@@ -1,0 +1,18 @@
+// FILE Lazy.swift
+public func orElse(_ enabled:Bool,_ fallback:@autoclosure ()->Int)->Int { if enabled { return fallback() };return 17 }
+public func altered(_ enabled:Bool,_ fallback:@autoclosure ()->Int)->Int { if enabled { return fallback() };return 19 }
+public final class Counter { public var n:Int=0;public init(){};public func next()->Int { n &+= 1;return n } }
+// FILE UseLazy.swift
+import Lazy
+@inline(never) public func disabled(_ x:Counter)->Int {orElse(false,x.next())}
+@inline(never) public func dynamic(_ flag:Bool,_ x:Counter)->Int {orElse(flag,x.next())}
+@inline(never) public func loop(_ n:Int,_ x:Counter)->Int {var r=0;for i in 0..<n {r &+= orElse(false,x.next()) &+ i};return r}
+// FILE Driver.swift
+import Lazy
+import UseLazy
+import Dispatch
+let a=CommandLine.arguments.dropFirst().first ?? "check"
+if a=="check"{
+ for i in 0..<1000 { let x=Counter();precondition(disabled(x)==17 && x.n==0 && dynamic(false,x)==17 && x.n==0 && loop(i%10,x)==17*(i%10)+(i%10)*(i%10-1)/2 && x.n==0); precondition(dynamic(true,x)==1 && x.n==1)}
+ print("1000 false/true/unknown closure and side-effect checks")
+}else{let n=Int(a)!;let x=Counter();let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n,x);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(x.n==0 && r==17*n+n*(n-1)/2);print(r,e)}

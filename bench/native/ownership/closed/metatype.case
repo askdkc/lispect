@@ -1,0 +1,35 @@
+// FILE Meta.swift
+public struct Large {
+ public let a,b,c,d,e,f,g,h:Int
+ public init(_ x:Int){a=x;b=x;c=x;d=x;e=x;f=x;g=x;h=x}
+}
+public func metadata(_ x:Any)->Any.Type {type(of:x)}
+public nonisolated(unsafe) var effects=0
+public func effectMetadata(_ x:Any)->Any.Type {effects += 1;return type(of:x)}
+// FILE UseMeta.swift
+import Meta
+public func sum(_ n:Int)->Int {var s=0;for i in 0..<n {if metadata(Large(i)) == Large.self {s &+= i}};return s}
+public func direct(_ x:Large)->Any.Type {metadata(x)}
+public func unknown(_ x:Any)->Any.Type {metadata(x)}
+public func effect(_ x:Large)->Any.Type {effectMetadata(x)}
+public func literal()->Any.Type {Large.self}
+// FILE Driver.swift
+import Meta
+import UseMeta
+import Dispatch
+class Parent {deinit {deaths += 1}}
+final class Child:Parent {}
+nonisolated(unsafe) var deaths=0
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check" {
+ for i in 0..<1000 {
+  let x=Large(i)
+  precondition(direct(x)==Large.self && literal()==Large.self && unknown(i)==Int.self && effect(x)==Large.self)
+  weak var w:Parent?
+  do {let v:Parent=Child();w=v;precondition(unknown(v)==Child.self && w != nil)}
+  precondition(w==nil && deaths==i+1)
+  let n=i%100;precondition(sum(n)==n*(n-1)/2)
+ }
+ precondition(effects==1000)
+ print("1000 metadata, subclass dynamic type, effects, weak/deinit pass")
+} else {let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=sum(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2);print(r,e)}

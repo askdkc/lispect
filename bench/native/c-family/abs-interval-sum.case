@@ -1,0 +1,32 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t abs_interval(uint64_t lo,uint64_t hi,uint64_t p){uint64_t s=0;for(uint64_t i=lo;i<hi;++i)s+=i>=p?i-p:p-i;return s;}
+uint64_t abs_ctl(uint64_t lo,uint64_t hi,uint64_t p){uint64_t s=0;for(uint64_t i=lo;i<hi;++i)s^=i>=p?i-p:p-i;return s;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+int unused(void){return 0;}
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <assert.h>
+#include <time.h>
+#include <string.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t abs_interval(uint64_t,uint64_t,uint64_t),abs_ctl(uint64_t,uint64_t,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t ref(uint64_t lo,uint64_t hi,uint64_t p,int ctl){uint64_t s=0;for(uint64_t i=lo;i<hi;i++){uint64_t d=i>=p?i-p:p-i;if(ctl)s^=d;else s+=d;}return s;}
+static __uint128_t halfproduct(__uint128_t a,__uint128_t b){return (a&1)?a*(b/2):(a/2)*b;}
+static uint64_t oracle(uint64_t lo,uint64_t hi,uint64_t p){if(lo>=hi)return 0;__uint128_t n=hi-lo; if(p<=lo)return(uint64_t)(halfproduct(n,(__uint128_t)lo+hi-1-2*(__uint128_t)p));if(p>=hi)return(uint64_t)(halfproduct(n,2*(__uint128_t)p-lo-hi+1)); __uint128_t a=p-lo,b=hi-p;return(uint64_t)(a*(a+1)/2+b*(b-1)/2);}
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+static uint64_t roll(uint64_t*p){return *p=*p*6364136223846793005ULL+1;}
+int main(int argc,char**argv){uint64_t s=7,z=0;if(argc==2&&!strcmp(argv[1],"edge")){uint64_t v[]={0,1,2,127,128,UINT64_MAX-1,UINT64_MAX,1ULL<<63};for(unsigned i=0;i<8;i++)for(unsigned j=0;j<8;j++)for(unsigned k=0;k<8;k++)assert(abs_interval(v[i],v[j],v[k])==oracle(v[i],v[j],v[k]));for(unsigned i=0;i<65536;i++){uint64_t lo=roll(&s),hi=roll(&s),p=roll(&s);assert(abs_interval(lo,hi,p)==oracle(lo,hi,p));}puts("65536 full-width +512 boundary oracle");return 0;}if(argc==1){for(unsigned i=0;i<65536;i++){uint64_t lo=roll(&s)%1024,hi=roll(&s)%1024,p=roll(&s);if(i&1)p%=1024;assert(abs_interval(lo,hi,p)==ref(lo,hi,p,0));assert(abs_ctl(lo,hi,p)==ref(lo,hi,p,1));}puts("65536 random and XOR control");return 0;}uint64_t n=strtoull(argv[1],0,10),t=now();for(uint64_t i=0;i<n;i++){uint64_t lo=roll(&s)%65536,hi=lo+262144+(s&127),p=roll(&s)%524288;z+=abs_interval(lo,hi,p);}printf("%llu %llu\n",(unsigned long long)z,(unsigned long long)(now()-t));}

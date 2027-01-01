@@ -57,7 +57,10 @@ expected = {
                                 "emacs-macho", "emacs-object", "emacs-asm", "emacs-stack-validation"))
             + read("compiler/emacs-ssa-arm64.lisp").removesuffix(b"(ea-main)\n")
             + read("compiler/emacs-link.lisp").removesuffix(b"(lk-main)\n")
-            + read("compiler/ir-c-family.lisp") + read("compiler/ir-cli.lisp"),
+            + read("compiler/ir-c-family.lisp") + read("compiler/ir-c-reductions.lisp")
+            + read("compiler/ir-c-words.lisp")
+            + read("compiler/ir-c-effects.lisp") + read("compiler/ir-c-loops.lisp")
+            + read("compiler/ir-cli.lisp"),
     "core": prefix + runtime[:-len(b"(rt-bootstrap)\n")]
             + embedded("hp-source", ["compiler/emacs-heap.lisp"])
             + embedded("hp-memory-source", ["compiler/emacs-memory.lisp"])

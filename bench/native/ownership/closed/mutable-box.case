@@ -1,0 +1,21 @@
+// FILE Apply.swift
+public func once(_ f:@escaping ()->Int)->Int{f()}
+public nonisolated(unsafe) var saved:(()->Int)?
+public func escape(_ f:@escaping ()->Int)->Int{saved=f;return f()}
+// FILE UseApply.swift
+import Apply
+public func loop(_ n:Int)->Int{var sum=0;for i in 0..<n{var x=i;sum &+= once{ x &+= 3;return x }};return sum}
+public func direct(_ x:Int)->Int{var v=x;let r=once{v &+= 3;return v};return r &+ v}
+public func escaped(_ x:Int)->Int{var v=x;return escape{v &+= 3;return v}}
+// FILE Driver.swift
+import Apply
+import UseApply
+import Dispatch
+let arg=CommandLine.arguments.dropFirst().first ?? "check"
+if arg=="check"{
+ for i in 0..<1000{
+  let n=i%100;let x=i.isMultiple(of:2) ? Int.max &- i:Int.min &+ i
+  precondition(loop(n)==n*(n-1)/2+3*n && direct(x)==(x &+ 3) &* 2)
+  precondition(escaped(x)==x &+ 3 && saved!()==x &+ 6 && saved!()==x &+ 9);saved=nil
+ };print("1000 mutable capture/escape/overflow checks pass")
+}else{let n=Int(arg)!;let t=DispatchTime.now().uptimeNanoseconds;let r=loop(n);let e=DispatchTime.now().uptimeNanoseconds-t;precondition(r==n*(n-1)/2+3*n);print(r,e)}

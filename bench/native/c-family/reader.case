@@ -1,0 +1,36 @@
+// FILE provider.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t fetch(const uint64_t *p){return *p;}
+uint64_t volatile_fetch(volatile const uint64_t *p){return *p;}
+#ifdef __cplusplus
+}
+#endif
+// FILE consumer.c
+#include <stdint.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+extern uint64_t fetch(const uint64_t *);
+uint64_t total(const uint64_t *__restrict p,uint64_t *__restrict out,uint64_t n){uint64_t sum=0;for(uint64_t i=0;i<n;i++){out[i]=i^17;sum+=fetch(p);}return sum;}
+uint64_t alias_total(const uint64_t *p,uint64_t *out,uint64_t n){uint64_t sum=0;for(uint64_t i=0;i<n;i++){out[i]=i^17;sum+=fetch(p);}return sum;}
+#ifdef __cplusplus
+}
+#endif
+// FILE driver.c
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+#include <assert.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+uint64_t total(const uint64_t *,uint64_t *,uint64_t),alias_total(const uint64_t *,uint64_t *,uint64_t);
+#ifdef __cplusplus
+}
+#endif
+static uint64_t now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return(uint64_t)t.tv_sec*1000000000ULL+t.tv_nsec;}
+int main(int argc,char**argv){if(argc==1){uint64_t a[257],v=4;for(unsigned n=0;n<256;n++){assert(total(&v,a,n)==n*v);for(unsigned i=0;i<n;i++)assert(a[i]==(i^17));for(unsigned pos=0;pos<257;pos++){for(unsigned i=0;i<257;i++)a[i]=i+1000;uint64_t exp=0,cur=a[pos];for(unsigned i=0;i<n;i++){if(i==pos)cur=i^17;exp+=cur;}assert(alias_total(a+pos,a,n)==exp);}}puts("65536 alias and noalias cases");return 0;}uint64_t n=strtoull(argv[1],0,10),*a=(uint64_t*)malloc(n*8),v=7;assert(a);for(uint64_t i=0;i<n;i+=512)((volatile uint64_t*)a)[i]=0;uint64_t t=now(),s=total(&v,a,n),e=now()-t;for(uint64_t i=0;i<n;i++)assert(a[i]==(i^17));printf("%llu %llu\n",(unsigned long long)s,(unsigned long long)e);free(a);}
