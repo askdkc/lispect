@@ -784,3 +784,55 @@ median times was 0.996. This small difference is within the observed
 run-to-run variation. The ratio relative to the installed reference
 was 2.817. GUI replay produced a ratio of 1.714 across 14 conditions.
 All batch results and GUI buffer hashes matched the previous run.
+
+### Forward sexp motion across repeated lists
+
+[The syntax port](../../../ports/emacs-31.1.90/core/syntax.lisp) reuses the
+syntax entry for the class and flags of the same character. After scanning
+a complete forward list, it can also compare adjacent runs of bytes against
+the verified prefix. This requires an ordinary closing delimiter, the same
+math state and a single syntax interval. Comparisons stop before the gap,
+narrowing limit, property update or quit poll. The scanner advances both
+byte and character positions, the quit counter and the last good position.
+It keeps no data between commands.
+
+[Raw samples](sexp-runs.json) include three separate comparisons on Apple
+silicon. The signed applications ran the unmodified [batch workload](whole-runtime.el)
+with one warmup and 12 rotated trials. Median times in milliseconds follow.
+
+| Task | Installed GNU Emacs | Signed build 30 | Signed candidate |
+|---|---:|---:|---:|
+| Startup through exit | 81.431 | 55.832 | 53.458 |
+| Lisp mode setup and first forward-sexp | 1.1475 | 9.102 | 0.9045 |
+
+The candidate includes other work since build 30. To isolate the syntax
+change, the 24-round comparison used the same direct ARM64 toolchain,
+bytecode and ELNs in two cache builds. The first scan fell from 3.322 to
+0.918 ms (3.62×). Startup measured 52.745 and 52.740 ms. All batch results,
+buffer digests and points matched. In the JSON, the signed run uses
+`before` for build 30. The isolated run uses `standard` for build 30 and
+`before` for the working tree immediately before the syntax change.
+
+The separate [warm workload](sexp-runs.el) sets up Lisp mode and performs
+one complete scan before timing 16 repetitions of goto-char and forward-sexp
+per buffer. It checks point on every repetition and compares buffer digests
+across executables. The table gives median milliseconds per operation over
+12 rotated trials. The repeated case uses the original 4,000 identical
+definitions. The distinct case varies the function names and constants.
+
+| Warm input | Build 30 | Before syntax change | Signed candidate |
+|---|---:|---:|---:|
+| Repeated | 7.95956 | 2.43059 | 0.00525 |
+| Distinct | 9.72663 | 2.82475 | 2.12563 |
+
+The 1,516× speedup over build 30 applies only to warm motion over the
+repeated input. With distinct definitions the speedup was 4.58×. The
+original first scan improved by 10.06×. The [regression tests](../../../tests/emacs-sexp-runs.el)
+compare grouped scans with single steps, including edits, changing syntax,
+partial lists, long comments, gap positions and narrowing.
+
+```sh
+python3 -B bench/emacs/native/whole-runtime.py "$GNU_EMACS" "$CANDIDATE" --before "$BUILD30" --rounds 12
+python3 -B bench/emacs/native/sexp-runs.py "$BUILD30" "$CANDIDATE" --before "$PRE_SYNTAX" --rounds 12
+"$CANDIDATE" -Q --batch -l tests/emacs-sexp-runs.el -f ert-run-tests-batch-and-exit
+```
