@@ -37,7 +37,7 @@ build() {
 }
 # Only reuse a trusted local core that already passed check-emacs-apps.
 # A pre-fix core still contains the old font lookup, even with new ELNs.
-core_version=0.15.2
+core_version=0.16.0
 can_resume() {
   local dir check
   [[ -O "$work" && ! -L "$work_arg" && -x "$exe" && ! -L "$work/Lispect.app" ]] || return 1

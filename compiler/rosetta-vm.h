@@ -132,8 +132,8 @@ static void execute_image(U entry_pc, U end) {
         case 27: x[d] = test_cc(k, f->left, f->right); break;
         case 28: x[d] = test_cc(k, f->left, f->right) ? lhs : rhs; break;
         case 29: x[d] = lhs >> k; break;
-        case 30: x[d] = lhs & 1; break;
-        case 31: x[d] = lhs ^ 1; break;
+        case 30: x[d] = lhs & k; break;
+        case 31: x[d] = lhs ^ k; break;
         case 32: x[d] = sdiv64(lhs, rhs); break;
         case 33: x[d] = lhs << (rhs & 63); break;
         case 34: x[d] = (I)lhs >> (rhs & 63); break;
@@ -148,6 +148,8 @@ static void execute_image(U entry_pc, U end) {
             if (!f->vectors) die("out of memory");
             vm_vector(w, d, a, b, x, f->vectors);
             break;
+        case 42: x[d] = lhs | k; break;
+        case 43: x[d] = lhs << k; break;
         default: die("invalid instruction boundary");
         }
     }
@@ -201,7 +203,7 @@ static V p_step(V op, V arg1, V arg2) {
         free(file_data);
         return num(0);
     default: {
-        if (a >= word_count || op.n < 1 || op.n > 41) die("invalid instruction");
+        if (a >= word_count || op.n < 1 || op.n > 43) die("invalid instruction");
         uint32_t w = words[a];
         code[a] = (Instruction){op.n, w & 31, (w >> 5) & 31, (w >> 16) & 31, w, b};
         return num(0);

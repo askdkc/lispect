@@ -83,6 +83,17 @@
 (defun predicate ((cc i64)) i64
   (check-image (or (< cc 2) (and (>= cc 10) (<= cc 13))) "unsupported condition")
   cc)
+; Decode N:immr:imms once. Each power-of-two lane is a rotated run
+; of ones. Testing source bits avoids signed shifts of the high bit.
+(defun logical-mask ((w i64)) i64
+  (let* ((s (bits w 10 63)) (r (bits w 16 63))
+         (sizes (+ (* 64 (bits w 22 1)) (logxor 63 s)))
+         (width (fold (i 1 7) (n 0) (if (>= sizes (shl 1 i)) (shl 1 i) n)))
+         (lane (- width 1)) (last (logand s lane)))
+    (check-image (and (> width 0) (< last lane) (/= (logand w 31) 31))
+                 "invalid logical immediate or stack destination")
+    (fold (i 0 64) (mask 0)
+      (if (<= (logand (+ i r) lane) last) (logior mask (shl 1 i)) mask))))
 (defun scalar ((pc i64) (w i64)) i64
   (let ((op (logand w 4292934656)) (kind (logand w 4286578688))
         (shift (bits w 10 63)))
@@ -100,8 +111,11 @@
       ((= (logand w 4294905824) 2594113504) (emit 27 pc (predicate (logxor (bits w 12 15) 1))))
       ((= (logand w 4292873216) 2592079872) (emit 28 pc (predicate (bits w 12 15))))
       ((= (logand w 4290837504) 3544251392) (emit 29 pc (bits w 16 63))) ; lsr
-      ((= (logand w 4294966272) 2453667840) (emit 30 pc 0))
-      ((= (logand w 4294966272) 3527409664) (emit 31 pc 0))
+      ((and (= (logand w 4290772992) 3544186880) (= (bits w 16 63) (+ shift 1)))
+       (emit 43 pc (- 63 shift))) ; lsl alias of ubfm
+      ((= kind 2449473536) (emit 30 pc (logical-mask w)))
+      ((= kind 3523215360) (emit 31 pc (logical-mask w)))
+      ((= kind 2986344448) (emit 42 pc (logical-mask w)))
       ((= op 2596277248) (emit 32 pc 0)) ; sdiv
       ((= op 2596282368) (emit 33 pc 0))
       ((= op 2596284416) (emit 34 pc 0))

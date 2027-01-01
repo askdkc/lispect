@@ -25,6 +25,14 @@ MATH = """
   (print (/ a b)) (print (rem a b)))
 (math (arg-int 0) (arg-int 1))
 """
+MASKS = """
+(defun masks ((x i64)) i64
+  (logior (* (logand x 524287) 8)
+          (logxor (logand x -16) 71777214294589695)))
+(defun alternate ((x i64)) i64 (logior (* x 4) 6148914691236517205))
+(print (masks (arg-int 0)))
+(print (alternate (arg-int 0)))
+"""
 
 
 def check_services():
@@ -32,6 +40,23 @@ def check_services():
     names = ' '.join(re.findall(r'\(read-all "([^"]+)"', source.split('(defun arm-word')[0])).split()
     assert names == [('p_' if i >= 6 else '') + slot.split(':')[0]
                      for i, slot in enumerate(rosetta.SERVICES)]
+
+
+def check_masks():
+    # Exhaust N:immr:imms with a bit-by-bit, independently rotated lane.
+    for field in range(8192):
+        s, rot = field & 63, field >> 6 & 63
+        w = 0x92000000 | field << 10
+        width = 64 if field & 4096 else next(
+            (1 << i for i in range(5, 0, -1) if not s >> i & 1), 0)
+        if not width or s % width == width - 1:
+            try:
+                rosetta.logical_mask(w)
+            except ValueError:
+                continue
+            raise AssertionError(f'accepted reserved immediate {w:#x}')
+        expected = sum(1 << i for i in range(64) if (i + rot) % width <= s % width)
+        assert rosetta.logical_mask(w) == expected, hex(w)
 
 
 def check_pe(path):
@@ -75,6 +100,7 @@ def run(work, mode):
     if mode == 'vm-blink':
         shutil.copy2(WINDOWS/'runner-linux', work/'runner')
     (work/'math.lisp').write_text(MATH)
+    (work/'masks.lisp').write_text(MASKS)
     (work/'input').write_text('abcあ<& >"\n')
     cases = [('examples/' + f + '.lisp', ['']) for f in
              'closures collector borrow graphs script higher-order safe fold lists macros ownership while'.split()]
@@ -83,6 +109,7 @@ def run(work, mode):
               ('bench/native/series.lisp', ['-33 14 3 -7 100']),
               ('bench/mix.lisp', ['0', '15', '16', '17', '100003']),
               ('bench/solid/volume.lisp', ['6 24 5']),
+              (work/'masks.lisp', ['0', '-1', '524288', '-317', '-9223372036854775808']),
               (work/'math.lisp', ['-9223372036854775808 -1', '-7 3', '7 -3', '33 65', '1 0'])]
     cases += [('bench/native/' + name + '.lisp', ['input']) for name in
               ('escape-html', 'escape-json', 'percent-encode', 'report-csv')]
@@ -132,5 +159,6 @@ if __name__ == '__main__':
     parser.add_argument('mode', choices=['build', 'native', 'linux-build', 'linux-blink',
                                          'windows', 'vm-blink'])
     check_services()
+    check_masks()
     with tempfile.TemporaryDirectory(dir=ROOT/'target') as temp:
         run(Path(temp), parser.parse_args().mode)

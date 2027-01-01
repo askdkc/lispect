@@ -138,6 +138,22 @@ def reg(i):
     return f'x[{i}]' if i != 31 else '0ULL'
 
 
+def logical_mask(w):
+    """Decode the replicated, rotated ARM64 logical immediate."""
+    s = w >> 10 & 63
+    length = ((w >> 22 & 1) << 6 | (63 ^ s)).bit_length() - 1
+    if length < 1 or w & 31 == 31:
+        raise ValueError('invalid logical immediate or stack destination')
+    width = 1 << length
+    ones = (s & (width - 1)) + 1
+    if ones == width:
+        raise ValueError('reserved logical immediate')
+    rot = (w >> 16 & 63) % width
+    run = (1 << ones) - 1
+    lane = ((run >> rot) | (run << (width - rot))) & ((1 << width) - 1)
+    return sum(lane << i for i in range(0, 64, width))
+
+
 def scalar(w, d, a, b):
     dst, lhs, rhs = reg(d), reg(a), reg(b)
     op = w & 0xffe0fc00
@@ -166,8 +182,11 @@ def scalar(w, d, a, b):
         expr = f'{condition(w >> 12 & 15)} ? {lhs} : {rhs}'
     elif w & 0xffc0fc00 == 0xd340fc00:
         expr = f'{lhs} >> {w >> 16 & 63}'
-    elif w & 0xfffffc00 in (0x92400000, 0xd2400000):
-        expr = lhs + (' & 1' if w >> 24 == 0x92 else ' ^ 1')
+    elif w & 0xffc00000 == 0xd3400000 and w >> 16 & 63 == (w >> 10 & 63) + 1:
+        expr = f'{lhs} << {64 - (w >> 16 & 63)}'
+    elif w & 0xff800000 in (0x92000000, 0xb2000000, 0xd2000000):
+        sign = {0x92: '&', 0xb2: '|', 0xd2: '^'}[w >> 24]
+        expr = f'{lhs} {sign} {logical_mask(w)}ULL'
     elif op in (0x9ac00c00, 0x9ac02000, 0x9ac02800):
         expr = {0x9ac00c00: f'sdiv64({lhs}, {rhs})', 0x9ac02000: f'{lhs} << ({rhs} & 63)',
                 0x9ac02800: f'(I){lhs} >> ({rhs} & 63)'}[op]
