@@ -325,16 +325,16 @@ and [reproduction instructions](docs/validation.md#runtime-regression-measuremen
 
 ### Direct ARM64 vs. hand-written C
 
-We ran the current source build on an Apple M6 with macOS 27.2.1. Both
+We ran Lispect 0.16.0 (`771536b`) on an Apple M6 with macOS 27.3.1. Both
 programs used one CPU thread. Lispect generated ARM64 directly with
-`--arm64`. Apple Clang 21 compiled the C code with `-O3 -march=native`.
+`--arm64`. Apple Clang 21.0.0 compiled the C code with `-O3 -march=native`.
 
-| Workload | Lispect | C | C time ÷ Lispect time |
+| Workload | Lispect median (min–max), ms | C median (min–max), ms | C time ÷ Lispect time |
 | --- | ---: | ---: | ---: |
-| Checksum of 100 million integers | 7.195 ms | 14.097 ms | 1.96× |
-| 256³ volume, voxel scan in both sources | 1.762 ms | 12.913 ms | 7.33× |
-| Recursive Fibonacci(32) | 1.792 ms | 4.577 ms | 2.55× |
-| 512³ volume, C tuned to count columns, per model | 0.122 ms | 0.178 ms | 1.46× |
+| Checksum of 100 million integers | 6.993 (6.682–10.159) | 13.545 (13.261–23.869) | 1.94× |
+| 256³ volume, voxel scan in both sources | 1.720 (1.486–2.814) | 12.465 (12.295–21.332) | 7.25× |
+| Recursive Fibonacci(32) | 1.734 (1.583–4.381) | 4.336 (4.013–12.562) | 2.50× |
+| 512³ volume, C tuned to count columns, per model | 0.117 (0.116–0.119) | 0.171 (0.170–0.174) | 1.47× |
 
 The two volume rows show why the algorithm matters. Lispect used Z3 to
 [verify a rewrite from voxels to columns](docs/intervals.md). The last
@@ -342,11 +342,11 @@ row compares it with C that already uses the column algorithm. Both
 Fibonacci sources use two recursive calls. Lispect recognizes this
 recurrence and computes consecutive terms together.
 
-Each entry is the median of 21 runs after one warmup, alternating
-execution order. Times include startup and output and exclude compilation
-and proofs. The last row divides each process time by 256 models. All
-outputs matched. These results apply to the [tested programs](bench/native/)
-and inputs.
+We measured 21 fresh processes per implementation after one warmup,
+alternating execution order. Times include startup and output and exclude
+compilation and proofs. For the last row, each process evaluated 16 models
+16 times each, and we divided the elapsed time by 256. All outputs matched.
+These results apply to the [tested programs](bench/native/) and inputs.
 
 To reproduce the [recorded measurements](bench/native/results.json), run
 the following from the repository root with Python 3, Clang and Z3 on
@@ -363,15 +363,15 @@ The [checksum benchmark](bench/bench.py) applies the same bitwise operations to
 100 million integers and prints the sum. Every implementation returned
 `214747980183327845` on every run.
 
-| Implementation | Threads | Median elapsed time |
-| --- | ---: | ---: |
-| Lispect 0.13.3 (direct ARM64) | 1 | 7.347 ms |
-| Lispect 0.13.3 `--c` (Clang) | 1 | 14.219 ms |
-| Lispect 0.13.3 `--jobs 4` (Clang) | Up to 4 | 6.074 ms |
-| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 42.178 ms |
-| Python (CPython 3.9.6) | 1 | 6,946.834 ms |
+| Implementation | Threads | Median, ms | Min–max, ms |
+| --- | ---: | ---: | ---: |
+| Lispect 0.16.0 (direct ARM64) | 1 | 7.005 | 6.865–7.339 |
+| Lispect 0.16.0 `--c` (Clang) | 1 | 13.891 | 13.511–13.986 |
+| Lispect 0.16.0 `--jobs 4` (Clang) | Up to 4 | 5.821 | 5.656–5.981 |
+| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 40.840 | 40.084–41.425 |
+| Python (CPython 3.9.6) | 1 | 6,251.525 | 6,152.149–6,386.730 |
 
-We built Lispect from source (`1a6a0dd`) on an Apple M6 running macOS 27.3.1
+We built Lispect from source (`771536b`) on an Apple M6 running macOS 27.3.1
 with Apple Clang 21.0.0. After one warmup per implementation, we rotated
 the execution order over seven trials. Each trial used a fresh process.
 Times include startup and output but exclude compilation and proof.
