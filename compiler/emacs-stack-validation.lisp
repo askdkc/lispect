@@ -49,17 +49,30 @@
     (pos v)))
 ; Recognize the checked variable-size path including count operand,
 ; multiply/round overflow traps, the probing loop and final SP move.
+(defun av-constant-reg ((code node) (pc node) (reg i64)) i64
+  (let* ((first (av-word code pc)) (v (iv-num 0)))
+    (require (= (logand first 4292870175) (+ 3531603968 reg)) "E_TRANSLATION: expected allocation constant")
+    (move v (logand (shr first 5) 65535))
+    (fold (i 1 4) (k 0)
+      (when (= (logand (pos (at code (pos pc))) 4292870175) (+ 4068474880 reg (shl i 21)))
+        (mo-step v (shl (logand (shr (av-word code pc) 5) 65535) (* i 16)))) 0)
+    (pos v)))
 (defun av-variable ((f node) (code node) (pc node) (x node)) unit
-  (let ((count0 (at x 4)) (ty (eu-text (at x 1))))
+  (let* ((count0 (at x 4)) (ty (eu-text (at x 1))) (stride (eu-stride (ea-records f) ty)))
     (if (= (tag count0) "\"")
       (require (= (av-constant code pc) (ea-scalar (get x 3) (eu-text count0)))
                "E_TRANSLATION: changed allocation count")
       (av-memory code pc true (ea-off f (eu-num count0))))
-    (if (= ty "i64")
-      (progn
-        (av-expect code pc 3548249386) (av-expect code pc 3019898954)
-        (av-expect code pc 3558866944) (av-expect code pc 3548246313))
-      (require (= ty "i8") "E_TRANSLATION: allocation stride"))
+    (cond
+      ((= stride 1) (progn0))
+      ((= stride 8)
+       (av-expect code pc 3548249386) (av-expect code pc 3019898954)
+       (av-expect code pc 3558866944) (av-expect code pc 3548246313))
+      (else
+       (require (> stride 0) "E_TRANSLATION: allocation stride")
+       (require (= (av-constant-reg code pc 10) stride) "E_TRANSLATION: allocation stride")
+       (av-expect code pc 2613738795) (av-expect code pc 3019898955)
+       (av-expect code pc 3558866944) (av-expect code pc 2601155881)))
     (av-expect code pc 2969582889) (av-expect code pc 1409286211)
     (av-expect code pc 3558866944) (av-expect code pc 2457660713)
     (av-expect code pc 4047507775) (av-expect code pc 1409286307)

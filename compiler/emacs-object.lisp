@@ -68,6 +68,11 @@
   (ow-text-rel obj name (if local 1023410176 1560281088) (+ 2415919104 reg))
   (ow-text-rel obj name (if local 1275068416 1811939328)
     (+ (if local 2432696320 4181721088) (* 33 reg))))
+(defun ow-tlv-address ((obj node) (name str)) unit
+  (ow-text-rel obj name 2365587456 2415919104)
+  (ow-text-rel obj name 2617245696 4181721088)
+  (arm-word obj 4181721096)
+  (arm-word obj 3594453248))
 (defun ow-section-layout ((obj node) (start i64)) i64
   (let ((sections (at obj 2)))
     (fold (i 0 (size sections)) (cursor 0)

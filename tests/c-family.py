@@ -232,10 +232,13 @@ int main() { return value != 51; }
     assert "__mod_init_func" in output("otool", "-l", obj)
     compile_file(init, "--no-clang-opt")
     subprocess.run([exe], check=True)
-    init.write_text('void init() __attribute__((constructor(201))); void init() {}')
-    rejected = subprocess.run([cli, "compile", init, "--no-clang-opt", "-c", "-o", obj],
-                              cwd=root, env=env, capture_output=True)
-    assert rejected.returncode and b"initializer priority" in rejected.stderr, rejected
+    init.write_text('''int order = 0;
+void late() __attribute__((constructor(201))); void late() { order = order * 10 + 2; }
+void early() __attribute__((constructor(101))); void early() { order = order * 10 + 1; }
+int main() { return order != 12; }
+''')
+    compile_file(init, "--no-clang-opt")
+    subprocess.run([exe], check=True)
     # Global aggregate access may combine an initial field and a nested
     # constant GEP under the opaque-pointer ABI.
     fields = root / "subobject.c"
@@ -419,13 +422,16 @@ int main(void) {
     subprocess.run([ref], check=True)
     for code, reason in (("int main( {", "broken.cpp"),
                          ('int main() { __asm__ volatile("nop"); }', "cannot translate"),
-                         (twice, "link: missing main"),
-                         ("thread_local int x = 0; int main() { return ++x; }", "cannot translate")):
+                         (twice, "link: missing main")):
         broken.write_text(code)
         result = subprocess.run([cli, "compile", broken, "--arm64", "-o", exe], text=True,
                                 cwd=root, capture_output=True, env=env)
         assert result.returncode and reason in result.stderr, result
         assert exe.read_bytes() == previous and not list(root.glob(".lispect-apple-*"))
+    tls_cpp = root / "tls.cpp"
+    tls_cpp.write_text("thread_local int x = 41; int main() { return ++x != 42; }\n")
+    compile_file(tls_cpp, "--arm64")
+    subprocess.run([exe], check=True)
     for dest in (text, root / "alias", root / "link"):
         if dest.name == "alias":
             os.link(text, dest)

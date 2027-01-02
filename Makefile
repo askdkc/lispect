@@ -397,6 +397,7 @@ test-native-ir: test-ir-rewrite
 	python3 -B tests/native-unwind.py "$(ARM_OUT)/lispect-unit"
 	python3 -B tests/native-wide.py "$(ARM_OUT)/lispect-unit"
 	python3 -B tests/native-conditional.py "$(ARM_OUT)/lispect-unit"
+	python3 -B tests/cpython-abi.py "$(ARM_OUT)/lispect-unit"
 
 # Replay a saved, checked 181-unit IR corpus without a host code generator.
 .PHONY: test-emacs-direct-ir
