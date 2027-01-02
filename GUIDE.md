@@ -300,41 +300,36 @@ The [verified optimizer guide](docs/verified-optimizer.ja.md) includes
 per-rule opt-ins, fallback conditions and offline replay instructions.
 
 See the [application measurements](docs/application-performance.ja.md) for
-Emacs and Groonga execution times, direct ARM64 and checked LLVM results,
-and comparisons with C11 and C++20. The [validation guide](docs/validation.md#application-benchmarks)
+historical Emacs and Groonga execution times (not re-measured in v0.17.0
+because those benchmarks require external source trees outside this
+repository). The [validation guide](docs/validation.md#application-benchmarks)
 links the raw samples and reproduction commands.
 
-### Text processing on repository files
-
-These are same-source comparisons with the previous Lispect build
-(`7093b5a`) on macOS 27.3.1 ARM64. Both compilers used `--arm64`.
-Each median covers five fresh processes per compiler after one warmup.
-Measurements include input and output. Python independently checked
-every output byte.
-
-| Workload | Previous | Updated | Speedup |
-| --- | ---: | ---: | ---: |
-| [Escape compiler source for HTML](bench/native/escape-html.lisp), 468,855 bytes | 3,442.11 ms | 4.20 ms | 819× |
-| [Encode the ANSI report as a JSON string](bench/native/escape-json.lisp), 711,217 bytes | 8,573.11 ms | 6.48 ms | 1,322× |
-
-The old loops copied the entire growing prefix on every iteration. The
-new [ARM64 byte substitution](docs/arm64.md#text-processing) sizes the
-output once and fills a single allocation. The ratio depends on input
-size and loop shape. See [raw samples](bench/native/text-results.json)
-and [reproduction instructions](docs/validation.md#runtime-regression-measurement).
+Unless marked **Historical**, the tables below were measured on **2027-01-02**
+using the published **Lispect 0.17.0** macOS ARM64 release binary
+(`9cc7520`, SHA-256 `def0639a6ffeefbf289e5245e17429e53cec27a4c7ec99933363a79f52ba2e11`)
+on an Apple M6 Mac mini (12 cores, 32 GB RAM, AC power) running macOS 27.3.1
+with Apple Clang 21.0.0 and Z3 5.4.1.
 
 ### Direct ARM64 vs. hand-written C
 
-We ran Lispect 0.16.0 (`771536b`) on an Apple M6 with macOS 27.3.1. Both
+We ran Lispect 0.17.0 (`9cc7520`) on an Apple M6 with macOS 27.3.1. Both
 programs used one CPU thread. Lispect generated ARM64 directly with
 `--arm64`. Apple Clang 21.0.0 compiled the C code with `-O3 -march=native`.
 
-| Workload | Lispect median (min–max), ms | C median (min–max), ms | C time ÷ Lispect time |
+| Workload | Lispect 0.17.0 median (min–max), ms | C median (min–max), ms | C time ÷ Lispect time |
 | --- | ---: | ---: | ---: |
-| Checksum of 100 million integers | 6.993 (6.682–10.159) | 13.545 (13.261–23.869) | 1.94× |
-| 256³ volume, voxel scan in both sources | 1.720 (1.486–2.814) | 12.465 (12.295–21.332) | 7.25× |
-| Recursive Fibonacci(32) | 1.734 (1.583–4.381) | 4.336 (4.013–12.562) | 2.50× |
-| 512³ volume, C tuned to count columns, per model | 0.117 (0.116–0.119) | 0.171 (0.170–0.174) | 1.47× |
+| Checksum of 100 million integers | 7.156 (6.893–9.428) | 13.843 (13.555–23.213) | 1.93× |
+| 256³ volume, voxel scan in both sources | 1.793 (1.466–2.726) | 12.577 (12.355–20.771) | 7.02× |
+| Recursive Fibonacci(32) | 1.719 (1.458–4.834) | 4.544 (4.144–12.361) | 2.64× |
+| 512³ volume, C tuned to count columns, per model | 0.120 (0.119–0.128) | 0.174 (0.173–0.175) | 1.45× |
+
+In the companion `--cxx` run (C11, C++20 `-std=c++20 -O3 -march=native`, and
+explicit-NEON `mix-neon`), Lispect 0.17.0 medians were 7.297 ms vs. 13.954 ms C
+/ 13.963 ms C++ (`mix`, 1.91×), 1.970 ms vs. 12.715 ms C / 13.064 ms C++
+(`volume`, 6.45× / 6.63×), 1.728 ms vs. 4.384 ms C / 4.358 ms C++ (`fib`,
+2.54× / 2.52×), 0.121 ms vs. 0.175 ms C / 0.175 ms C++ (`batch`, 1.45×), and
+7.346 ms vs. 17.682 ms C / 17.745 ms C++ (`mix-neon`, 2.41× / 2.42×).
 
 The two volume rows show why the algorithm matters. Lispect used Z3 to
 [verify a rewrite from voxels to columns](docs/intervals.md). The last
@@ -348,14 +343,18 @@ compilation and proofs. For the last row, each process evaluated 16 models
 16 times each, and we divided the elapsed time by 256. All outputs matched.
 These results apply to the [tested programs](bench/native/) and inputs.
 
-To reproduce the [recorded measurements](bench/native/results.json), run
-the following from the repository root with Python 3, Clang and Z3 on
-your PATH. The runner writes your results to `target/native-results.json`.
+To reproduce the measurements, run the following from the repository root
+with Python 3, Clang and Z3 on your PATH. The runner writes your results to
+`target/native-results.json` (or `target/native-cxx-results.json` with `--cxx`).
 
 ```sh
 make bootstrap
 python3 bench/native/run.py
 ```
+
+*Historical (Lispect 0.16.0, `771536b`, recorded in [bench/native/results.json](bench/native/results.json)):*
+checksum 6.993 ms vs. 13.545 ms C (1.94×); 256³ volume 1.720 ms vs. 12.465 ms C (7.25×);
+Fibonacci(32) 1.734 ms vs. 4.336 ms C (2.50×); 512³ column-tuned batch 0.117 ms vs. 0.171 ms C (1.47×).
 
 ### Checksum of 100 million integers in Lispect, SBCL and Python
 
@@ -365,16 +364,19 @@ The [checksum benchmark](bench/bench.py) applies the same bitwise operations to
 
 | Implementation | Threads | Median, ms | Min–max, ms |
 | --- | ---: | ---: | ---: |
-| Lispect 0.16.0 (direct ARM64) | 1 | 7.005 | 6.865–7.339 |
-| Lispect 0.16.0 `--c` (Clang) | 1 | 13.891 | 13.511–13.986 |
-| Lispect 0.16.0 `--jobs 4` (Clang) | Up to 4 | 5.821 | 5.656–5.981 |
-| Common Lisp (SBCL 2.6.11, typed and precompiled) | 1 | 40.840 | 40.084–41.425 |
-| Python (CPython 3.9.6) | 1 | 6,251.525 | 6,152.149–6,386.730 |
+| Lispect 0.17.0 (direct ARM64) | 1 | 7.361 | 7.194–7.501 |
+| Lispect 0.17.0 `--c` (Clang) | 1 | 14.167 | 13.956–14.293 |
+| Lispect 0.17.0 `--jobs 4` (Clang) | Up to 4 | 5.885 | 5.672–6.220 |
+| Common Lisp (SBCL 2.7.0, typed and precompiled) | 1 | 44.965 | 43.820–45.705 |
+| Python (CPython 3.9.6) | 1 | 6,521.677 | 6,305.395–6,637.413 |
 
-We built Lispect from source (`771536b`) on an Apple M6 running macOS 27.3.1
-with Apple Clang 21.0.0. After one warmup per implementation, we rotated
-the execution order over seven trials. Each trial used a fresh process.
-Times include startup and output but exclude compilation and proof.
+We ran the published Lispect 0.17.0 binary (`9cc7520`) on an Apple M6 running
+macOS 27.3.1 with Apple Clang 21.0.0 and SBCL 2.7.0. After one warmup per
+implementation, we rotated the execution order over seven trials. Each trial
+used a fresh process. Times include startup and output but exclude compilation
+and proof. In the same run, C `-O3` took 14.197 ms (13.874–14.263), C `-O3`
+without auto-vectorization took 30.151 ms (25.632–30.380), and C `-O3` with
+manual NEON took 17.823 ms (17.445–18.170).
 
 With SBCL on your PATH, run these commands from the repository root to repeat the comparison.
 
@@ -383,20 +385,60 @@ make bootstrap
 python3 bench/bench.py --iterations 100000000 --runs 7 --script-iterations 0 --compare-c
 ```
 
+*Historical (Lispect 0.16.0, `771536b`, SBCL 2.6.11):*
+direct ARM64 7.005 ms (6.865–7.339), `--c` 13.891 ms (13.511–13.986),
+`--jobs 4` 5.821 ms (5.656–5.981), SBCL 2.6.11 40.840 ms (40.084–41.425),
+CPython 3.9.6 6,251.525 ms (6,152.149–6,386.730).
+
+### Text processing on repository files
+
+Running [bench/native/text.py](bench/native/text.py) with the published Lispect
+0.17.0 (`9cc7520`) compiler (`--arm64`, 5 runs after 1 warmup, byte-for-byte
+verified against Python's standard library) measured **3.67 ms** / **4.60 ms**
+(two paired passes) to [HTML-escape `compiler/lispect.lisp`](bench/native/escape-html.lisp)
+(602,969 bytes in v0.17.0) and **4.19 ms** / **3.87 ms** to
+[JSON-encode `bench/sbcl/ansi.tsv`](bench/native/escape-json.lisp) (711,217 bytes).
+
+*Historical before/after comparison (`7093b5a` vs. updated build on macOS 27.3.1 ARM64;
+not directly comparable to v0.17.0 because `7093b5a` is an earlier baseline and
+`compiler/lispect.lisp` was 468,855 bytes at that revision):*
+
+| Workload (Historical, `7093b5a` baseline) | Previous | Updated | Speedup |
+| --- | ---: | ---: | ---: |
+| [Escape compiler source for HTML](bench/native/escape-html.lisp), 468,855 bytes | 3,442.11 ms | 4.20 ms | 819× |
+| [Encode the ANSI report as a JSON string](bench/native/escape-json.lisp), 711,217 bytes | 8,573.11 ms | 6.48 ms | 1,322× |
+
+The old loops copied the entire growing prefix on every iteration. The
+new [ARM64 byte substitution](docs/arm64.md#text-processing) sizes the
+output once and fills a single allocation. The ratio depends on input
+size and loop shape. See [historical raw samples](bench/native/text-results.json)
+and [reproduction instructions](docs/validation.md#runtime-regression-measurement).
+
 ### Native compiler rebuild
 
-The [rebuild benchmark](bench/arm64.py) used the same v0.9.0 binary and
-compiler source for six paired builds on the same Mac. Median time was
-**8.708 ms** for direct ARM64 and **7,940.565 ms** for C via Clang.
-The 912× difference covers everything from compiler launch to the finished
-executable, including the different checks each pipeline performs.
+Running the [rebuild benchmark](bench/arm64.py) with the published Lispect
+0.17.0 (`9cc7520`) binary and v0.17.0 `compiler/lispect.lisp` (602,969 bytes)
+for six paired builds on the same Mac gave a median of **609.109 ms**
+(604.135–612.418 ms) for direct ARM64 and **9,938.613 ms**
+(9,907.757–9,968.971 ms) for C via Clang (**16.32×**). The time covers
+everything from compiler launch to the finished executable, including the
+different checks each pipeline performs.
+
+*Historical (Lispect v0.9.0 binary and smaller v0.9.0 compiler source):*
+median **8.708 ms** for direct ARM64 and **7,940.565 ms** for C via Clang (912×).
 
 ### 3D volume calculation
 
-In the [Lispect 0.7 benchmark](bench/solid/README.md), Lispect automatically
-converted a 512³ voxel scan into column counts. It took **0.0947 ms** per
-model with up to four CPU threads. Hand-tuned four-thread C++ using the
-same method took **0.0867 ms**. These are medians of 15 interleaved trials
-on an Apple M6, excluding process startup.
+Re-running the [3D solid benchmark](bench/solid/README.md) (`make benchmark-metal`)
+with the published Lispect 0.17.0 (`9cc7520`) compiler on Apple M6 (15 rotating
+trials, excluding process startup; aggregate min/median/max output only, without
+per-trial raw samples) gave **0.0945 ms** per 512³ model (0.0880–0.1144 ms) for
+automatic up-to-4-thread CPU and **0.0887 ms** (0.0829–0.1017 ms) for
+hand-tuned four-thread C++ with hardware square root. For the 16-model 512³
+batch (10 trials), automatic CPU took **0.0951 ms**/model, tuned C++ took
+**0.0891 ms**/model, and automatic Metal GPU took **0.0358 ms**/model. All runs
+matched the coordinate oracle.
 
+*Historical (Lispect 0.7):* **0.0947 ms** per 512³ model for automatic
+up-to-4-thread CPU and **0.0867 ms** for hand-tuned four-thread C++.
 [MIT License](LICENSE) © 2026 dkc
