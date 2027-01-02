@@ -247,7 +247,7 @@ to exit.
 ## Optional MLX support on Apple silicon
 
 Lispect can run tensor operations with MLX, load SafeTensors weights,
-crop and resize JPEG images, and read JSON. The v0.16.0 archive includes
+crop and resize JPEG images, and read JSON. The v0.17.0 archive includes
 the MLX build driver, runtime headers and [vision test](tests/vision.lisp).
 
 To build the example, install Clang, Z3, MLX (including its headers,
